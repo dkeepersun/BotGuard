@@ -128,6 +128,15 @@ PHP、Laravel、Go SDK 不需要跟着升级。
 4. **被刷模式**：某个应用两分钟内答题失败 100 次以上、且占答题数七成以上时，该应用 15 分钟内所有请求的风险等级上调一级（低风险也要做题）。平时失败就多的大流量应用，按需调高 `gateway.yaml` 的 `Risk.AttackFailures`；设为 0 关闭。见 [challenge-types.md](challenge-types.md) §5.1。
 5. **新的风险原因码**：`CDP`、`NATIVE_TAMPERED`、`TRAJECTORY_SMOOTH`、`APP_UNDER_ATTACK`，会出现在 verify 的 `risk_reasons` 里。按原因码做二次判断的业务方可以把它们加进规则。
 
+### v0.7.x 之后的行为变化
+
+下一个版本（事件入库、风险信号页）升级后：
+
+1. **迁移 0010**：新增事件表 `botguard_event`。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
+2. **事件写进数据库**：gateway 把每次 solve 和 verify 的事件放进 Redis 队列，管理后台每 2 秒写入数据库，保留 30 天（`admin-web.yaml` 的 `Cleanup.EventDays`）。数据库按每天 10 万次验证估算每天多约 40 MB；用量大的部署可以调短保留天数，或在 `admin-web.yaml` 设 `EventLog.Enabled: false`、在 `gateway.yaml` 设 `EventQueueLimit: 0` 关闭。Redis 每个应用最多多占约 20000 条事件（约 6 MB），只在管理后台停止期间才会积满。
+3. **gateway 仍然不写数据库**，只读账号照常可用；写数据库的是管理后台，它本来就需要写权限。
+4. **配置不用改**：新增的配置项都有默认值。
+
 ### 更换 KEK
 
 1. 生成新值：`echo "k1:$(openssl rand -base64 32)"`（`k1` 换成新的编号，例如 `k2`）。

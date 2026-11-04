@@ -82,7 +82,7 @@ BotGuard/
 
 ## 5. MySQL 数据模型草案
 
-默认 `utf8mb4`；ID 使用 bigint，外部 app_key 使用不可枚举的随机字符串；时间统一 UTC（连接设置 `time_zone='+00:00'`）。`botguard_app`、`botguard_app_origin`、`botguard_app_action`、`botguard_app_secret` 由 `internal/migration/sql/0001`、`0002` 建立（0002 把 0001 的 site 表改名为 app，并把 Bearer 密钥表改造为密钥对表），迁移执行器见 `internal/migration`；`botguard_admin`、`botguard_audit_log` 由 0005 建立，其余表（策略版本、名单、事件持久化）尚未建立。
+默认 `utf8mb4`；ID 使用 bigint，外部 app_key 使用不可枚举的随机字符串；时间统一 UTC（连接设置 `time_zone='+00:00'`）。`botguard_app`、`botguard_app_origin`、`botguard_app_action`、`botguard_app_secret` 由 `internal/migration/sql/0001`、`0002` 建立（0002 把 0001 的 site 表改名为 app，并把 Bearer 密钥表改造为密钥对表），迁移执行器见 `internal/migration`；`botguard_admin`、`botguard_audit_log` 由 0005 建立，事件表 `botguard_event` 由 0010 建立（由管理后台从 Redis 队列写入，见 `docs/admin.md`「事件检索」），其余表（策略版本、名单）尚未建立。
 
 | 表 | 主要字段与约束 |
 |---|---|
@@ -109,6 +109,7 @@ MVP 单平台管理多个应用，所有业务查询都必须带 app_id；不声
 - `bg:{appID}:token:<sha256(token)>`：证明通过后的随机 token 摘要，绑定 app/action/origin，TTL 60 秒。原始 token 不存日志。
 - `bg:{appID}:verify:<requestID>`：规范化请求摘要、消费结果，建议 TTL 10 分钟，服务端认证后才允许读取。
 - `bg:{appID}:rate:<dimension>:<bucket>`：应用/IP/action 配额；Lua 原子计数和设置 TTL。每个进程记住 Redis 已报告超限的 key，同一窗口内后续请求直接拒绝，不再访问 Redis；Redis 计数在窗口内只增不减，所以这不会拒绝 Redis 本会放行的请求，多副本也成立。
+- `bg:{appID}:stat:h:<小时>`、`bg:{appID}:events`、`bg:{appID}:eventq`：后台统计的按小时计数、最近事件列表、等待写入数据库的事件队列（有上限），见 `docs/admin.md` §4。
 - `bg:admin:session:<hash>`：管理员 ID、会话版本、CSRF、空闲/绝对过期；建议 30 分钟/8 小时，后续配置化。
 
 为什么签发无状态：`/v1/challenges` 是无需认证的公开接口，也是调用量最大的接口。若每次签发都写 Redis，攻击者只要刷签发就能打满 Redis 内存。改为签名后，签发只更新有界的限流计数；Redis 写入推迟到 solve，且 solve 先限流、先校验签名，伪造或过期的 challenge 不会产生写入。代价是多了一组需要轮换和保护的签名密钥：它由部署配置注入，所有 gateway 副本共享，泄露即 PoW 失效（轮换流程见契约）。

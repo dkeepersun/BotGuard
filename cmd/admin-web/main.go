@@ -150,7 +150,10 @@ func main() {
 	app := &logic.AppAdmin{Repo: repo, Sealer: seal, Now: time.Now}
 	server := rest.MustNewServer(c.RestConf)
 	defer server.Stop()
-	web := &adminweb.Server{Console: console, Apps: app, Repo: repo, Photos: photos.Library(), Stats: repository.NewStats(rds), Health: repository.NewHealthStore(rds), IPs: ips, Checks: checks,
+	stats := repository.NewStats(rds)
+	eventLog := repository.NewEventLog(db)
+	web := &adminweb.Server{Console: console, Apps: app, Repo: repo, Photos: photos.Library(), Stats: stats, Events: eventLog,
+		EventDays: c.Cleanup.EventDays, Health: repository.NewHealthStore(rds), IPs: ips, Checks: checks,
 		PublicEndpoint: strings.TrimRight(c.PublicEndpoint, "/"), CookieSecure: c.CookieSecure, SessionTTL: absolute, Info: info,
 		Version: version.String(), Started: time.Now()}
 	if c.Update.Check {
@@ -168,9 +171,20 @@ func main() {
 	if err := web.Register(server); err != nil {
 		log.Fatal(err)
 	}
+	if c.EventLog.Enabled {
+		sync := &repository.EventSync{Stats: stats, Log: eventLog, Batch: 1000, PassLimit: 20000, Apps: func(ctx context.Context) ([]int64, error) {
+			apps, err := repo.ListApps(ctx)
+			ids := make([]int64, len(apps))
+			for i, a := range apps {
+				ids[i] = a.ID
+			}
+			return ids, err
+		}}
+		go sync.Run(context.Background(), time.Duration(c.EventLog.IntervalSeconds)*time.Second)
+	}
 	if c.Cleanup.Enabled {
 		days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
-		retention := repository.NewRetention(db, days(c.Cleanup.AuditLogDays), days(c.Cleanup.RetiredSecretDays))
+		retention := repository.NewRetention(db, days(c.Cleanup.AuditLogDays), days(c.Cleanup.RetiredSecretDays), days(c.Cleanup.EventDays))
 		go retention.Run(context.Background(), time.Duration(c.Cleanup.IntervalMinutes)*time.Minute, time.Now)
 	}
 	log.Printf("BotGuard admin console on %s:%d", c.Host, c.Port)
@@ -187,8 +201,8 @@ func cleanupInfo(c config.AdminConfig) string {
 		}
 		return fmt.Sprintf("%d 天", n)
 	}
-	return fmt.Sprintf("每 %d 分钟；审计日志保留 %s，失效密钥对保留 %s", c.Cleanup.IntervalMinutes,
-		keep(c.Cleanup.AuditLogDays), keep(c.Cleanup.RetiredSecretDays))
+	return fmt.Sprintf("每 %d 分钟；审计日志保留 %s，失效密钥对保留 %s，事件保留 %s", c.Cleanup.IntervalMinutes,
+		keep(c.Cleanup.AuditLogDays), keep(c.Cleanup.RetiredSecretDays), keep(c.Cleanup.EventDays))
 }
 
 func orDash(s string) string {

@@ -45,7 +45,7 @@ func TestRetentionPurgesOnlyExpiredRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := repository.NewRetention(db, 180*day, 30*day)
+	r := repository.NewRetention(db, 180*day, 30*day, 0)
 	p, err := r.Purge(ctx, now)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestRetentionPurgesOnlyExpiredRows(t *testing.T) {
 	}
 
 	// Zero keeps everything.
-	if p, err = repository.NewRetention(db, 0, 0).Purge(ctx, now.Add(10000*day)); err != nil || p.AuditLog+p.Secrets != 0 {
+	if p, err = repository.NewRetention(db, 0, 0, 0).Purge(ctx, now.Add(10000*day)); err != nil || p.AuditLog+p.Secrets != 0 {
 		t.Fatalf("disabled retention: %+v %v", p, err)
 	}
 }

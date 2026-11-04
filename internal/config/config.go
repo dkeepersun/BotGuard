@@ -52,6 +52,15 @@ type AdminConfig struct {
 		// 0 keeps rows forever.
 		AuditLogDays      int `json:",default=180"`
 		RetiredSecretDays int `json:",default=30"`
+		// EventDays keeps solve and verify events in the database.
+		EventDays int `json:",default=30"`
+	}
+	// EventLog moves the events the gateway queues in Redis into the
+	// database every IntervalSeconds (docs/admin.md 事件检索). Every
+	// console runs it; taking from the queue is atomic.
+	EventLog struct {
+		Enabled         bool `json:",default=true"`
+		IntervalSeconds int  `json:",default=2"`
 	}
 	// Update looks for new releases for the console's update notice
 	// (docs/admin.md 版本更新). Turn Check off where the server cannot or
@@ -99,7 +108,10 @@ func (c AdminConfig) Validate() error {
 	if c.Cleanup.IntervalMinutes < 5 || c.Cleanup.IntervalMinutes > 1440 {
 		return errors.New("Cleanup.IntervalMinutes must be within [5, 1440]")
 	}
-	if c.Cleanup.AuditLogDays < 0 || c.Cleanup.RetiredSecretDays < 0 {
+	if c.EventLog.IntervalSeconds < 1 || c.EventLog.IntervalSeconds > 60 {
+		return errors.New("EventLog.IntervalSeconds must be within [1, 60]")
+	}
+	if c.Cleanup.AuditLogDays < 0 || c.Cleanup.RetiredSecretDays < 0 || c.Cleanup.EventDays < 0 {
 		return errors.New("Cleanup days must not be negative (0 keeps rows forever)")
 	}
 	if ip := net.ParseIP(c.Host); !c.CookieSecure && (ip == nil || !ip.IsLoopback()) {
@@ -201,6 +213,10 @@ type GatewayConfig struct {
 		AttackRatioPercent int `json:",default=70"`
 		AttackHoldSeconds  int `json:",default=900"`
 	}
+	// EventQueueLimit bounds each app's queue of events waiting for the
+	// console to store them in the database; past it the oldest are dropped
+	// and counted. 0 queues nothing, so the database gets no events.
+	EventQueueLimit int `json:",default=20000"`
 	// Monitor writes a per-minute summary to Redis for the admin health page.
 	// Instance defaults to hostname:port; RateLimitedPerMinute is the
 	// RATE_LIMITED count that records an anomaly (0 never does).
@@ -281,6 +297,7 @@ func (c GatewayConfig) Validate() error {
 		inRange("SignatureWindowSeconds", c.SignatureWindowSeconds, 30, 900),
 		inRange("AppCache.TTLSeconds", c.AppCache.TTLSeconds, 1, 300),
 		inRange("AppCache.Limit", c.AppCache.Limit, 100, 1_000_000),
+		inRange("EventQueueLimit", c.EventQueueLimit, 0, 1_000_000),
 		inRange("RateLimit.ChallengePerIPPerMinute", c.RateLimit.ChallengePerIPPerMinute, 1, 1_000_000),
 		inRange("RateLimit.SolvePerIPPerMinute", c.RateLimit.SolvePerIPPerMinute, 1, 1_000_000),
 		inRange("RateLimit.VerifyPerKeyPerMinute", c.RateLimit.VerifyPerKeyPerMinute, 1, 10_000_000),

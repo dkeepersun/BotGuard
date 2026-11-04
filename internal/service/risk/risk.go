@@ -294,3 +294,64 @@ func CleanUA(ua string) string {
 	}
 	return strings.TrimSpace(ua)
 }
+
+// Contradictions are combinations of signals that one browser should not
+// report together. Each signal on its own already scores; these are counted
+// for the console only (docs/sdk-hardening.md §6 step 2): when one of them
+// grows on an app, someone is likely editing the widget's report rather than
+// running a real browser, and the single-signal rules are being dodged.
+const (
+	// The page is driven over the DevTools protocol, yet navigator.webdriver
+	// reads false: hidden by a stealth plugin, or a person with DevTools open.
+	ComboCDPNoWebdriver = "CDP_NO_WEBDRIVER"
+	// Native functions were redefined, yet navigator.webdriver reads false:
+	// the usual way to fake that flag.
+	ComboTamperedNoWebdriver = "TAMPERED_NO_WEBDRIVER"
+	// Every environment signal is clean, but the click came with no pointer
+	// move before it: a copied environment with a scripted click.
+	ComboCleanNoMove = "CLEAN_NO_MOVE"
+	// Every environment signal is clean, but the events were dispatched by
+	// script.
+	ComboCleanUntrusted = "CLEAN_UNTRUSTED"
+	// Every environment signal is clean, but the user agent the page reports
+	// is not the one in the request header.
+	ComboCleanUAMismatch = "CLEAN_UA_MISMATCH"
+	// Every environment signal is clean, but there is no interaction
+	// telemetry at all: a report put together by hand.
+	ComboCleanNoInteraction = "CLEAN_NO_INTERACTION"
+)
+
+// Combos lists the contradictions in display order.
+var Combos = []string{ComboCDPNoWebdriver, ComboTamperedNoWebdriver, ComboCleanNoMove,
+	ComboCleanUntrusted, ComboCleanUAMismatch, ComboCleanNoInteraction}
+
+// EnvFlagged reports whether any environment signal (collected when the
+// widget loads) is set.
+func (s *Signals) EnvFlagged() bool {
+	return s.Webdriver || s.HeadlessUA || s.AutomationGlobals || s.CDP || s.NativeTampered || s.SoftwareGL ||
+		s.ZeroOuter || s.PermissionMismatch || s.UAPlatformMismatch || s.NoLanguages || s.DesktopNoPlugins
+}
+
+// Contradictions returns the combos s matches. headerUA is the request's
+// User-Agent header, already through CleanUA.
+func Contradictions(s *Signals, headerUA string) []string {
+	if s == nil {
+		return nil
+	}
+	var out []string
+	add := func(cond bool, c string) {
+		if cond {
+			out = append(out, c)
+		}
+	}
+	add(s.CDP && !s.Webdriver, ComboCDPNoWebdriver)
+	add(s.NativeTampered && !s.Webdriver, ComboTamperedNoWebdriver)
+	if !s.EnvFlagged() {
+		add(!s.AutoStart() && NormalizePointer(s.PointerType) == PointerMouse && s.MsToClick > 0 && s.PointerMovesBeforeClick == 0, ComboCleanNoMove)
+		add(s.UntrustedEvent, ComboCleanUntrusted)
+		ua := CleanUA(s.UserAgent)
+		add(ua != "" && headerUA != "" && ua != headerUA, ComboCleanUAMismatch)
+		add(s.MsToClick <= 0, ComboCleanNoInteraction)
+	}
+	return out
+}

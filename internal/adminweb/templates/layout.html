@@ -8,3 +8,5 @@
 {{define "foot"}}<script src="{{asset "/static/admin/js/console.js"}}" nonce="{{.Nonce}}"></script></body></html>{{end}}
 
 {{define "csrf"}}<input type="hidden" name="_csrf" value="{{.}}">{{end}}
+
+{{define "event-tabs"}}<nav class="tabs" aria-label="事件"><a href="/events"{{if eq . "live"}} aria-current="page"{{end}}>实时</a><a href="/events/history"{{if eq . "history"}} aria-current="page"{{end}}>检索</a></nav>{{end}}

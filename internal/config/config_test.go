@@ -18,6 +18,7 @@ func TestAdminConfigValidation(t *testing.T) {
 		c.MySQL.DataSource = "u:p@tcp(127.0.0.1:3306)/botguard"
 		c.Session.IdleMinutes, c.Session.AbsoluteHours = 30, 8
 		c.Cleanup.IntervalMinutes = 60
+		c.EventLog.IntervalSeconds = 2
 		c.Update.IntervalHours = 6
 		return c
 	}

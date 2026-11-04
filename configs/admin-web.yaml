@@ -65,6 +65,15 @@ Cleanup:
   AuditLogDays: 180
   # Secret pairs whose rotation grace ended, or that were revoked, this long ago.
   RetiredSecretDays: 30
+  # Solve and verify events in the database (事件 → 检索).
+  EventDays: 30
+
+# The gateway queues each solve and verify event in Redis; the console moves
+# them into the database every IntervalSeconds, for 事件 → 检索. Several
+# consoles may run it at once.
+EventLog:
+  Enabled: true
+  IntervalSeconds: 2
 
 # The console looks up the latest release on GitHub every IntervalHours and,
 # when a newer one exists, tells owners on the dashboard and the system page

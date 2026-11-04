@@ -39,7 +39,7 @@
 | 路由 | 说明 | 权限 |
 |---|---|---|
 | `GET /login`、`POST /login`、`POST /logout` | 登录、退出 | 无 / 已登录 |
-| `GET /`、`/console`、`/apps`、`/apps/:key`、`/apps/:key/backgrounds/:id`、`/stats`、`/events`、`/preview`、`/system` | 查看页面（`backgrounds/:id` 是上传的背景图） | view（所有角色） |
+| `GET /`、`/console`、`/apps`、`/apps/:key`、`/apps/:key/backgrounds/:id`、`/stats`、`/signals`、`/events`、`/events/history`、`/preview`、`/system` | 查看页面（`backgrounds/:id` 是上传的背景图） | view（所有角色） |
 | `POST /apps/create`、`/apps/:key/update`、`/apps/:key/status`、`/apps/:key/origins/*`、`/apps/:key/actions/*` | 应用、来源、策略 | apps.manage |
 | `POST /apps/:key/backgrounds/mode`、`/upload`、`/delete` | 背景来源、上传和删除背景图 | apps.manage |
 | `POST /apps/:key/ui` | 外观与文案 | apps.manage |
@@ -55,13 +55,46 @@
 | 控制台 | 今日与近 24 小时的签发量、通过率、拦截量、verify 通过/拒绝；按题型、风险等级、原因码的分布；按小时的趋势图；各应用排行；gateway 与存储状态 |
 | 应用管理 | 应用列表（搜索、状态）、新建、改名、启用/停用；详情页的标签：概览与接入代码、允许来源、action 策略（模式、题型多选、PoW 难度和预估耗时）、密钥对（创建时弹窗只显示一次 secret_key、轮换、吊销）、背景图、外观与文案（见下文） |
 | 数据统计 | 选择应用、时间范围（24 小时 / 7 天 / 30 天），看趋势与分布 |
-| 实时事件 | 最近的 solve 与 verify 事件（每个应用保留最近 2000 条，在 Redis 中）：时间、action、题型、结果、原因码、风险等级、IP 摘要 |
+| 风险信号 | 浏览器组件上报的各项信号的命中率、一台真实浏览器不该同时出现的“矛盾组合”、作答时发现的信号、输入方式，以及按应用的对比（见下文「风险信号」） |
+| 事件 | 「实时」：最近的 solve 与 verify 事件（每个应用最近 2000 条，在 Redis 中），自动刷新；「检索」：数据库里保存的事件（默认 30 天），按时间、应用、阶段、结果或具体原因码、风险等级、风险原因、题型、action、客户端（IP 哈希）、request_id 查找（见下文「事件检索」）。两者都只有时间、action、题型、结果、原因码、风险等级、IP 摘要，没有 token 和请求内容 |
 | 运行状况 | 各 gateway 每分钟上报的请求数、限流、503、降级、题库余量、协程数和内存（保留 24 小时）；近 60 分钟趋势；失联实例；异常记录（只记录，不通知）。见 [deploy.md](deploy.md)「运行监控」 |
 | 题型预览 | 直接调用服务端生成器，现场生成各题型的样例图，方便配置前直观比较；`/preview?bg=photo` 只用内置照片，`bg=procedural` 只用程序生成 |
 | 审计日志 | 所有管理操作（含 `botguard-ctl`）：操作人、操作、对象、脱敏后的变更内容、IP、时间；可按人和操作筛选 |
 | 管理员 | 新建、停用、重置密码、修改角色（仅超级管理员） |
 | 个人设置 | 修改密码、绑定或解绑 TOTP |
 | 系统状态 | 依赖检查、运行配置；版本更新：管理后台和各 gateway 的版本、最新正式版本（见下文「版本更新」） |
+
+### 风险信号
+
+用来回答“有没有人在伪造组件的上报”（[sdk-hardening.md](sdk-hardening.md) §6 第 2 步）。数字来自 Redis 的按小时计数，和统计报表一样可以按应用、24 小时 / 7 天 / 30 天查看：
+
+- **环境信号、交互信号**：签发时组件上报的每一项（`webdriver`、`cdp`、`native_tampered`、点击前无移动等）命中了多少次，占带信号的签发多少。真实用户里通常只有零星命中。
+- **矛盾组合**：单个信号都能骗过，组合起来就对不上：
+
+  | 代码 | 组合 | 通常意味着 |
+  |---|---|---|
+  | `CDP_NO_WEBDRIVER` | 调试协议在控制页面，`webdriver` 却为 false | 隐身插件抹掉了 webdriver 标记；开着开发者工具的真人也会出现 |
+  | `TAMPERED_NO_WEBDRIVER` | 原生函数被改写，`webdriver` 却为 false | 伪造 webdriver 的常见做法 |
+  | `CLEAN_NO_MOVE` | 环境信号全部正常，鼠标点击前却没有移动 | 复制了真实浏览器的环境信号，再用脚本点击 |
+  | `CLEAN_UNTRUSTED` | 环境信号全部正常，事件却由脚本派发 | 在真实浏览器里注入脚本模拟点击 |
+  | `CLEAN_UA_MISMATCH` | 环境信号全部正常，页面上报的 UA 与请求头不一致 | 只改了 `navigator.userAgent` 或请求头中的一边 |
+  | `CLEAN_NO_INTERACTION` | 环境信号全部正常，却没有任何交互记录 | 手工拼出的信号报告 |
+
+  矛盾组合只用于统计，不加风险分：组合里的单个信号本来就各自计分。
+- **作答时发现的信号**：通过的提交里，作答阶段新增的原因（拖动轨迹过于平滑、作答过快、换了网段等）占多少。轨迹平滑只对滑块、旋转和推理拼图判断，分母也只算这几种题型，可以用来校准 `TRAJECTORY_SMOOTH` 的阈值。
+- **按应用**：各应用的环境信号命中率、几个关键信号的占比和矛盾组合，矛盾组合多的在前。
+
+矛盾组合持续上升、又集中在少数客户端（到「事件 → 检索」按风险原因和 IP 哈希查）时，再考虑 sdk-hardening.md §6 第 3 步。矛盾组合、输入方式和作答新增原因从 v0.8.0 开始统计，查询范围包含升级前的时段时占比会偏低。
+
+### 事件检索
+
+每次 solve 和 verify 的事件，除了进 Redis 的最近列表，还会进一个按应用的 Redis 队列（`bg:{appID}:eventq`）。管理后台每 `EventLog.IntervalSeconds` 秒（默认 2）把队列里的事件批量写进数据库的 `botguard_event` 表（迁移 0010），「事件 → 检索」查的就是这张表：
+
+- gateway 自己不写数据库：它可能只有只读的数据库账号，数据库变慢也不会拖慢验证请求。多个管理后台可以同时运行，从队列取事件是原子的，每条只会被写一次。
+- 每个应用的队列最多 `EventQueueLimit` 条（`gateway.yaml`，默认 20000，设为 0 不排队）。管理后台停了太久或流量超出时，最旧的事件被丢弃并计数，检索页顶部会提示近 24 小时丢了多少条。统计报表的计数不受影响。
+- 写库失败（例如 MySQL 还没执行 `botguard-ctl migrate up`）时，这批事件放回队列，下次再写。
+- 结果按时间倒序，每页 50 条，用“更早的事件”翻页；不统计总数，免得在大表上全表扫描。默认查最近 24 小时，点 IP 哈希可以查这个客户端在保留期内的全部事件。
+- 保留天数由 `Cleanup.EventDays` 控制（默认 30），见下文「数据清理」。按每天 10 万次验证估算，每天约 20 万行、40 MB 左右。
 
 ### 背景图
 
@@ -125,8 +158,9 @@ deb/rpm 包和发布包安装的 Linux 服务器（systemd），「系统状态 
 
 gateway 在签发、solve、verify 时更新 Redis 计数，写入失败不影响主流程，只记日志：
 
-- `bg:stat:{appID}:h:<yyyymmddHH>`：按小时的 hash，字段如 `issue:slider`、`solve_ok:rotate`、`solve_fail:ANSWER_INVALID`、`verify_pass`、`verify_reject:TOKEN_EXPIRED`、`risk:high`、`reason:WEBDRIVER`。保留 32 天。
-- `bg:events:{appID}`：最近事件列表（LPUSH + LTRIM 2000），每条是脱敏后的 JSON：IP 只存加盐哈希的前 12 位，不存 token、签名或请求体。
+- `bg:{appID}:stat:h:<yyyymmddHH>`：按小时的 hash，字段如 `issue:slider`、`solve_ok:rotate`、`solve_fail:ANSWER_INVALID`、`verify_pass`、`verify_reject:TOKEN_EXPIRED`、`risk:high`、`reason:WEBDRIVER`；风险信号页用到的 `combo:<代码>`、`combo_any`（至少一种组合的签发）、`signals_flagged`、`pointer:<输入方式>`、`activation:auto`、`solve_reason:<代码>`、`solve_ok_drag`；以及队列丢弃数 `events_dropped`。保留 32 天。
+- `bg:{appID}:events`：最近事件列表（LPUSH + LTRIM 2000），每条是脱敏后的 JSON：IP 只存加盐哈希的前 12 位，不存 token、签名或请求体。
+- `bg:{appID}:eventq`：等待写入数据库的事件，内容同上，最多 `EventQueueLimit` 条，7 天没有新事件就过期（见上文「事件检索」）。
 
 统计是近似值：Redis 写入失败时会少计。不用于计费。
 
@@ -144,11 +178,12 @@ gateway 在签发、solve、verify 时更新 Redis 计数，写入失败不影�
 |---|---|---|
 | 审计日志 | 180 天 | `Cleanup.AuditLogDays` |
 | 宽限期已结束或已吊销的密钥对 | 30 天 | `Cleanup.RetiredSecretDays` |
+| solve 与 verify 事件 | 30 天 | `Cleanup.EventDays` |
 
 - 天数为 0 表示永久保留；`Cleanup.Enabled: false` 关闭清理。
 - 每次最多删除 1000 行，分批进行，不会长时间锁住 SQLite。删除后执行 `PRAGMA incremental_vacuum` 归还空间，并截断 WAL 文件。
 - 清理不写审计；有删除时在日志中记一行数量。「系统状态」页显示当前使用的数据库和清理策略。
-- 不运行后台的部署，可以用 `botguard-ctl data purge [-audit-days 180] [-secret-days 30]` 配合 cron 定时执行。
+- 不运行后台的部署，可以用 `botguard-ctl data purge [-audit-days 180] [-secret-days 30] [-event-days 30]` 配合 cron 定时执行。
 
 ## 7. 首次使用
 

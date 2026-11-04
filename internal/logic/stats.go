@@ -14,6 +14,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/errx"
 	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
+	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
@@ -56,6 +57,66 @@ func reasonFields(prefix string, reasons []string) []string {
 	out := make([]string, 0, len(reasons))
 	for _, r := range reasons {
 		out = append(out, prefix+r)
+	}
+	return out
+}
+
+// Stats fields about the signals behind issued challenges, for the
+// console's signal page (docs/sdk-hardening.md §6 step 2). Single signals
+// need no fields of their own: each already counts as "reason:<code>".
+const (
+	// The denominator is FieldWidgetCurrent + FieldWidgetOutdated: both
+	// count exactly the issues that carried signals.
+	//
+	// FieldSignalsFlagged counts those with any environment signal set.
+	FieldSignalsFlagged = "signals_flagged"
+	// FieldCombo prefixes risk.Combos ("combo:<code>"); FieldComboAny
+	// counts issues with at least one, since one issue can match several.
+	FieldCombo    = "combo"
+	FieldComboAny = "combo_any"
+	// FieldPointer prefixes the pointer the widget reported at issue.
+	FieldPointer = "pointer"
+	// FieldAutoStart counts widgets that started without a click.
+	FieldAutoStart = "activation:auto"
+	// FieldSolveReason prefixes reasons a passing solve added to the
+	// issue's ("solve_reason:<code>"), such as TRAJECTORY_SMOOTH.
+	FieldSolveReason = "solve_reason:"
+	// FieldSolveDrag counts passing solves of drag kinds and the jigsaw,
+	// the only ones whose trajectory is judged.
+	FieldSolveDrag = "solve_ok_drag"
+)
+
+// signalFields are the counter fields for one issue's signals. s has its
+// pointer normalised; headerUA has been through risk.CleanUA.
+func signalFields(s *risk.Signals, headerUA string) []string {
+	out := []string{FieldPointer + ":" + s.PointerType}
+	if s.EnvFlagged() {
+		out = append(out, FieldSignalsFlagged)
+	}
+	if s.AutoStart() {
+		out = append(out, FieldAutoStart)
+	}
+	combos := risk.Contradictions(s, headerUA)
+	if len(combos) > 0 {
+		out = append(out, FieldComboAny)
+	}
+	return append(out, reasonFields(FieldCombo+":", combos)...)
+}
+
+// newReasons lists the reasons in final that issued did not have.
+func newReasons(issued, final []string) []string {
+	var out []string
+	for _, r := range final {
+		found := false
+		for _, o := range issued {
+			if o == r {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, r)
+		}
 	}
 	return out
 }

@@ -36,6 +36,10 @@ type Server struct {
 	Apps    *logic.AppAdmin
 	Repo    *repository.AppAdmin
 	Stats   *repository.Stats
+	// Events is the event log in the database, for the history search;
+	// nil hides it. EventDays is its retention, shown on the page.
+	Events    *repository.EventLog
+	EventDays int
 	// Health holds the gateways' per-minute summaries.
 	Health *repository.HealthStore
 	IPs    *clientip.Resolver
@@ -308,6 +312,8 @@ func (s *Server) Register(srv *rest.Server) error {
 		get("/events", s.page(logic.PermView, s.eventsPage)),
 		get("/health", s.page(logic.PermView, s.healthPage)),
 		get("/api/events", s.page(logic.PermView, s.eventsAPI)),
+		get("/events/history", s.page(logic.PermView, s.historyPage)),
+		get("/signals", s.page(logic.PermView, s.signalsPage)),
 		get("/preview", s.page(logic.PermView, s.previewPage)),
 		get("/api/preview", s.page(logic.PermView, s.previewAPI)),
 
@@ -481,7 +487,8 @@ func (s *Server) menus(w http.ResponseWriter, r *http.Request, p *logic.Principa
 		item("apps", "应用管理", "layui-icon-app", "/apps"),
 		{ID: "analysis", Title: "数据分析", Type: 0, Icon: "layui-icon layui-icon-chart", Children: []menu{
 			item("stats", "统计报表", "layui-icon-chart-screen", "/stats"),
-			item("events", "实时事件", "layui-icon-list", "/events"),
+			item("signals", "风险信号", "layui-icon-survey", "/signals"),
+			item("events", "事件", "layui-icon-list", "/events"),
 			item("health", "运行状况", "layui-icon-chart", "/health"),
 		}},
 		item("preview", "题型预览", "layui-icon-picture", "/preview"),

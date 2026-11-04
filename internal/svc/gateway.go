@@ -74,11 +74,13 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
+	stats := repository.NewStats(rds)
+	stats.QueueLimit = c.EventQueueLimit
 	gw := &Gateway{
 		Logic: &logic.Gateway{
 			Apps:    apps,
 			State:   repository.NewState(rds),
-			Stats:   repository.NewStats(rds),
+			Stats:   stats,
 			Limiter: repository.NewRateLimiter(rds),
 			Keys:    keys,
 			Settings: logic.Settings{

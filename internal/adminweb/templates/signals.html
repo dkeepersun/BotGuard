@@ -1,0 +1,54 @@
+{{template "head" .}}{{$d := .Data}}
+<div class="wrap">
+  <div class="page-head">
+    <div><h1>风险信号</h1><div class="sub">浏览器组件上报的各项信号多常出现，以及一台真实浏览器不该同时出现的“矛盾组合”。用来判断有没有人在伪造组件的上报：单个信号偏高多半是真的自动化工具，矛盾组合成规模出现才说明有人在改上报内容。</div></div>
+    <form class="tools form-inline" method="get" action="/signals">
+      <select class="input sm" name="app"><option value="">全部应用</option>{{range $d.Apps}}<option value="{{.AppKey}}" {{if eq $d.App .AppKey}}selected{{end}}>{{.Name}}</option>{{end}}</select>
+      <select class="input sm" name="range"><option value="24h" {{if eq $d.Range "24h"}}selected{{end}}>近 24 小时</option><option value="7d" {{if eq $d.Range "7d"}}selected{{end}}>近 7 天</option><option value="30d" {{if eq $d.Range "30d"}}selected{{end}}>近 30 天</option></select>
+      <button class="btn sm">查询</button>
+    </form>
+  </div>
+  <div class="grid g-4">
+    <div class="card stat"><div class="label">带信号的签发</div><div class="value">{{num $d.Counts.Signals}}</div><div class="foot">共签发 {{num ($d.Counts.Get "issue")}}</div></div>
+    <div class="card stat"><div class="label">未上报信号</div><div class="value">{{$d.NoSignals}}</div><div class="foot">直接调用接口、没有经过组件</div></div>
+    <div class="card stat"><div class="label">命中环境信号</div><div class="value">{{$d.Flagged}}</div><div class="foot">至少一项环境信号为真</div></div>
+    <div class="card stat"><div class="label">出现矛盾组合</div><div class="value">{{$d.ComboAll}}</div><div class="foot">{{num $d.Counts.Combos}} 次签发，至少一种组合</div></div>
+  </div>
+
+  <div class="card mt"><div class="card-head"><h2>矛盾组合</h2><span class="hint">占带信号的签发；一次签发可能同时出现几种</span></div>
+    <div class="card-body flush table-wrap"><table class="table">
+      <thead><tr><th>组合</th><th>通常意味着</th><th class="num">次数</th><th class="num">占比</th><th style="width:22%"></th></tr></thead><tbody>
+      {{range $d.Combos}}<tr><td>{{.Label}}<div class="cell-sub mono">{{.Code}}</div></td><td class="cell-sub">{{.Note}}</td><td class="num">{{num .Count}}</td><td class="num">{{.Rate}}</td>
+        <td><ul class="bars red"><li><span class="track"><i style="width:{{printf "%.1f" .Bar}}%"></i></span></li></ul></td></tr>{{end}}
+      </tbody></table></div></div>
+
+  <div class="grid g-2 mt">
+    <div class="card"><div class="card-head"><h2>环境信号</h2><span class="hint">组件加载时采集，占带信号的签发</span></div><div class="card-body flush table-wrap"><table class="table">
+      <thead><tr><th>信号</th><th class="num">次数</th><th class="num">占比</th></tr></thead><tbody>
+      {{range $d.Env}}<tr><td>{{.Label}} <span class="cell-sub mono">{{.Code}}</span></td><td class="num">{{num .Count}}</td><td class="num">{{.Rate}}</td></tr>{{end}}
+      </tbody></table></div></div>
+    <div class="card"><div class="card-head"><h2>交互信号</h2><span class="hint">点击时采集，占带信号的签发</span></div><div class="card-body flush table-wrap"><table class="table">
+      <thead><tr><th>信号</th><th class="num">次数</th><th class="num">占比</th></tr></thead><tbody>
+      {{range $d.Interaction}}<tr><td>{{.Label}} <span class="cell-sub mono">{{.Code}}</span></td><td class="num">{{num .Count}}</td><td class="num">{{.Rate}}</td></tr>{{end}}
+      </tbody></table></div>
+      <div class="card-head"><h2>输入方式</h2></div><div class="card-body">{{if $d.Pointers}}<ul class="bars">{{range $d.Pointers}}<li><span class="name">{{.Label}}</span><span class="val">{{num .Count}} · {{printf "%.1f" .Share}}%</span><span class="track"><i style="width:{{printf "%.1f" .Bar}}%"></i></span></li>{{end}}</ul>
+        <div class="cell-sub mt">没有点击、自动开始的组件（嵌入式）{{num ($d.Counts.Get "activation:auto")}} 次</div>{{else}}<div class="empty">暂无</div>{{end}}</div></div>
+  </div>
+
+  <div class="card mt"><div class="card-head"><h2>作答时发现的信号</h2><span class="hint">占通过的提交；拖动轨迹过于平滑只统计滑块、旋转和推理拼图</span></div>
+    <div class="card-body flush table-wrap"><table class="table">
+      <thead><tr><th>信号</th><th class="num">次数</th><th class="num">分母</th><th class="num">占比</th></tr></thead><tbody>
+      {{range $d.Solve}}<tr><td>{{.Label}} <span class="cell-sub mono">{{.Code}}</span></td><td class="num">{{num .Count}}</td><td class="num">{{num .Of}}</td><td class="num">{{.Rate}}</td></tr>{{end}}
+      </tbody></table></div></div>
+
+  <div class="card mt"><div class="card-head"><h2>按应用</h2><span class="hint">矛盾组合多的在前</span></div>
+    <div class="card-body flush table-wrap"><table class="table">
+      <thead><tr><th>应用</th><th class="num">带信号的签发</th><th class="num">命中环境信号</th>{{range $d.KeyLabels}}<th class="num">{{.}}</th>{{end}}<th class="num">出现矛盾组合</th></tr></thead><tbody>
+      {{range $d.PerApp}}<tr><td>{{.App.Name}}<div class="cell-sub mono">{{.App.AppKey}}</div></td><td class="num">{{num .Signals}}</td><td class="num">{{.Flagged}}</td>
+        {{range .Rates}}<td class="num">{{.}}</td>{{end}}<td class="num">{{num .Combos}} · {{.Rate}}</td></tr>
+      {{else}}<tr><td colspan="8" class="muted">暂无数据</td></tr>{{end}}
+      </tbody></table></div></div>
+
+  <div class="alert info mt"><span><b>怎么看：</b>真实用户里，环境信号通常只有零星命中（例如少数用户关了 WebGL 硬件加速）。某个应用的矛盾组合持续上升、而且集中在少数客户端（到「事件 → 检索」按风险原因和 IP 哈希查），说明有人在改组件的上报。到那时再考虑给托管的信号脚本加轻度混淆，见 <code>docs/sdk-hardening.md</code> 第 6 节。矛盾组合、输入方式和作答时发现的信号从 v0.8.0 开始统计，范围覆盖升级前的时段时，占比会偏低。</span></div>
+</div>
+{{template "foot" .}}
