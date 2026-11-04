@@ -434,28 +434,12 @@ func (s *Server) statsPage(w http.ResponseWriter, r *http.Request, p *logic.Prin
 		s.serverError(w, r, err)
 		return
 	}
-	v := statsView{Apps: apps, App: r.URL.Query().Get("app"), Range: r.URL.Query().Get("range")}
-	selected := apps
-	if v.App != "" {
-		selected = nil
-		for _, a := range apps {
-			if a.AppKey == v.App {
-				selected = append(selected, a)
-			}
-		}
-	}
+	v := statsView{Apps: apps, App: r.URL.Query().Get("app")}
 	now := s.Now()
-	from, daily := now.Add(-23*time.Hour), false
-	switch v.Range {
-	case "7d":
-		from = now.Add(-7*24*time.Hour + time.Hour)
-		daily = true
-	case "30d":
-		from = now.Add(-30*24*time.Hour + time.Hour)
-		daily = true
-	default:
-		v.Range = "24h"
-	}
+	var from time.Time
+	var daily bool
+	v.Range, from, daily = statsRange(r.URL.Query().Get("range"), now)
+	selected := selectApps(apps, v.App)
 	perApp, all, trend, err := s.collect(ctx, selected, from, now, daily)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -485,15 +469,7 @@ func (s *Server) loadEvents(r *http.Request) (eventsView, error) {
 	}
 	q := r.URL.Query()
 	v := eventsView{Apps: apps, App: q.Get("app"), Type: q.Get("type"), Result: q.Get("result")}
-	selected := apps
-	if v.App != "" {
-		selected = nil
-		for _, a := range apps {
-			if a.AppKey == v.App {
-				selected = append(selected, a)
-			}
-		}
-	}
+	selected := selectApps(apps, v.App)
 	v.Events, err = s.recentEvents(ctx, selected, 200, func(e repository.Event) bool {
 		if v.Type != "" && e.Type != v.Type {
 			return false

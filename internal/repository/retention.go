@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/dkeepersun/BotGuard/internal/store"
@@ -10,7 +11,8 @@ import (
 
 // Retention deletes database rows that have outlived their use, so a
 // long-running install does not grow without bound. Redis needs no such job:
-// every key BotGuard writes there has a TTL, and event lists are capped.
+// every key BotGuard writes there has a TTL, and event lists and queues are
+// capped.
 //
 // A zero duration keeps those rows forever.
 type Retention struct {
@@ -20,16 +22,21 @@ type Retention struct {
 	// RetiredSecrets is how long a secret pair is kept after it expired
 	// (rotation grace ended) or was revoked.
 	RetiredSecrets time.Duration
+	// Events is how long solve and verify events are kept.
+	Events time.Duration
 }
 
-func NewRetention(db *store.DB, auditLog, retiredSecrets time.Duration) *Retention {
-	return &Retention{db: db, AuditLog: auditLog, RetiredSecrets: retiredSecrets}
+func NewRetention(db *store.DB, auditLog, retiredSecrets, events time.Duration) *Retention {
+	return &Retention{db: db, AuditLog: auditLog, RetiredSecrets: retiredSecrets, Events: events}
 }
 
 type Purged struct {
 	AuditLog int64
 	Secrets  int64
+	Events   int64
 }
+
+func (p Purged) total() int64 { return p.AuditLog + p.Secrets + p.Events }
 
 // purgeBatch bounds each DELETE, so the console and SQLite readers are never
 // blocked for long behind one huge statement.
@@ -75,10 +82,44 @@ func (r *Retention) Purge(ctx context.Context, now time.Time) (Purged, error) {
 		}
 		p.Secrets, _ = res.RowsAffected()
 	}
+	if r.Events > 0 {
+		n, err := r.purgeEvents(ctx, now.Add(-r.Events).UnixMilli())
+		p.Events = n
+		if err != nil {
+			return p, err
+		}
+	}
 	if r.db.Driver == store.SQLite {
-		r.compactSQLite(ctx, p.AuditLog+p.Secrets > 0)
+		r.compactSQLite(ctx, p.total() > 0)
 	}
 	return p, nil
+}
+
+// purgeEvents deletes events older than beforeMs in batches. Ids follow
+// arrival at the console, not event time, so each batch names its rows.
+func (r *Retention) purgeEvents(ctx context.Context, beforeMs int64) (int64, error) {
+	var total int64
+	for {
+		var ids []int64
+		if err := r.db.QueryRowsCtx(ctx, &ids, "SELECT id FROM botguard_event WHERE at_ms < ? ORDER BY at_ms LIMIT ?", beforeMs, purgeBatch); err != nil {
+			if r.db.IsMissingTable(err) {
+				return total, nil // not migrated yet: nothing to purge
+			}
+			return total, err
+		}
+		if len(ids) == 0 {
+			return total, nil
+		}
+		res, err := r.db.ExecCtx(ctx, "DELETE FROM botguard_event WHERE id IN ("+strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")+")", int64sToAny(ids)...)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+		if len(ids) < purgeBatch {
+			return total, nil
+		}
+	}
 }
 
 // compactSQLite returns freed pages to the filesystem and keeps the WAL file
@@ -104,8 +145,8 @@ func (r *Retention) Run(ctx context.Context, every time.Duration, now func() tim
 		switch {
 		case err != nil:
 			logx.WithContext(ctx).Errorf("data cleanup failed: %v", err)
-		case p.AuditLog+p.Secrets > 0:
-			logx.WithContext(ctx).Infof("data cleanup: deleted %d audit rows, %d retired secret pairs", p.AuditLog, p.Secrets)
+		case p.total() > 0:
+			logx.WithContext(ctx).Infof("data cleanup: deleted %d audit rows, %d retired secret pairs, %d events", p.AuditLog, p.Secrets, p.Events)
 		}
 		select {
 		case <-ctx.Done():

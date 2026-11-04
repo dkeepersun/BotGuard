@@ -17,6 +17,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/logic"
 	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/password"
+	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/sealer"
 	"github.com/dkeepersun/BotGuard/internal/store"
 	"github.com/dkeepersun/BotGuard/internal/testdb"
@@ -65,6 +66,7 @@ func newEnv(t *testing.T) *env {
 	stats := repository.NewStats(rds)
 	health := repository.NewHealthStore(rds)
 	web := &Server{Console: console, Apps: &logic.AppAdmin{Repo: repo, Sealer: seal, Now: time.Now}, Repo: repo, Stats: stats, Health: health,
+		Events: repository.NewEventLog(conn), EventDays: 30,
 		Checks:         func(context.Context) []Check { return []Check{{Name: "MySQL", OK: true}, {Name: "Redis", OK: true}} },
 		PublicEndpoint: "https://gw.example", SessionTTL: 8 * time.Hour, Info: map[string]string{"KEK": "k1"}}
 	rs := rest.MustNewServer(rest.RestConf{Host: "127.0.0.1", Port: 0})
@@ -193,7 +195,8 @@ func TestConsoleEndToEnd(t *testing.T) {
 	b.login("root", "Strong-Pass-2026")
 
 	// Every page renders for the owner.
-	for _, page := range []string{"/", "/console", "/apps", "/stats", "/stats?range=7d", "/stats?range=30d", "/events", "/health", "/preview", "/audit", "/admins", "/profile", "/system", "/menus", "/pear-config"} {
+	for _, page := range []string{"/", "/console", "/apps", "/stats", "/stats?range=7d", "/stats?range=30d", "/events", "/events/history", "/events/history?from=&level=high&reason=CDP&after=1-2",
+		"/signals", "/signals?range=7d", "/health", "/preview", "/audit", "/admins", "/profile", "/system", "/menus", "/pear-config"} {
 		if resp, body := b.get(page); resp.StatusCode != 200 || strings.Contains(body, "页面渲染失败") {
 			t.Fatalf("%s: %d %.300s", page, resp.StatusCode, body)
 		}
@@ -276,6 +279,19 @@ func TestConsoleEndToEnd(t *testing.T) {
 	if _, body := b.get("/console"); !strings.Contains(body, "100.0%") {
 		t.Fatal("dashboard pass rate missing")
 	}
+	// The queued event reaches the database and the history search; the
+	// signal page shows the combinations.
+	sync := &repository.EventSync{Stats: e.stats, Log: e.web.Events, Batch: 10, PassLimit: 10,
+		Apps: func(context.Context) ([]int64, error) { return []int64{app.ID}, nil }}
+	if n, err := sync.Once(context.Background()); err != nil || n != 1 {
+		t.Fatalf("sync %d %v", n, err)
+	}
+	if _, body := b.get("/events/history?app=" + key + "&result=pass&kind=rotate"); !strings.Contains(body, "旋转对齐") || !strings.Contains(body, "保留 30 天") {
+		t.Fatalf("history: %.300s", body)
+	}
+	if _, body := b.get("/events/history?result=ANSWER_INVALID"); !strings.Contains(body, "没有匹配的事件") {
+		t.Fatal("history filter")
+	}
 	if _, body := b.get("/api/preview?kind=rotate"); !strings.Contains(body, `"disc":"data:image/png;base64,`) {
 		t.Fatal("rotate preview")
 	}
@@ -293,6 +309,16 @@ func TestConsoleEndToEnd(t *testing.T) {
 	_, body = b.get("/apps/" + key + "?tab=actions")
 	if !strings.Contains(body, "仍有旧版浏览器组件") || !strings.Contains(body, "25.0%") || strings.Count(body, "含新题型，旧版组件会失败") != 1 {
 		t.Fatalf("outdated widget warning: %.300s", body)
+	}
+	// The signal page rates against every issue that carried signals: the
+	// four counted above and two more here.
+	_ = e.stats.Record(context.Background(), app.ID, time.Now(), []string{logic.FieldWidgetCurrent, logic.FieldWidgetCurrent,
+		logic.FieldCombo + ":" + risk.ComboTamperedNoWebdriver, logic.FieldComboAny, "reason:" + risk.ReasonNativeTampered, repository.FieldEventsDropped}, nil)
+	if _, body := b.get("/signals"); !strings.Contains(body, "原生函数被改写，webdriver 却为 false") || !strings.Contains(body, "16.7%") {
+		t.Fatalf("signals: %.300s", body)
+	}
+	if _, body := b.get("/events/history"); !strings.Contains(body, "有 1 条事件没能写入数据库") {
+		t.Fatal("dropped events not shown")
 	}
 
 	// The audit log has the whole story, and no secret.

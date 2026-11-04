@@ -95,3 +95,39 @@ func TestAutoStartSkipsClickRules(t *testing.T) {
 		t.Fatal("no signals is not an auto start")
 	}
 }
+
+func TestContradictions(t *testing.T) {
+	ua := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140"
+	clean := func() *Signals {
+		return &Signals{UserAgent: ua, MsToClick: 1800, PointerMovesBeforeClick: 12, PointerType: PointerMouse}
+	}
+	cases := []struct {
+		name   string
+		edit   func(*Signals)
+		header string
+		want   []string
+	}{
+		{"clean", func(*Signals) {}, ua, nil},
+		{"cdp without webdriver", func(s *Signals) { s.CDP = true }, ua, []string{ComboCDPNoWebdriver}},
+		{"cdp with webdriver", func(s *Signals) { s.CDP, s.Webdriver = true, true }, ua, nil},
+		{"tampered without webdriver", func(s *Signals) { s.NativeTampered = true }, ua, []string{ComboTamperedNoWebdriver}},
+		{"clean, no move", func(s *Signals) { s.PointerMovesBeforeClick = 0 }, ua, []string{ComboCleanNoMove}},
+		{"touch, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.PointerType = 0, PointerTouch }, ua, nil},
+		{"auto start, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.Activation = 0, ActivationAuto }, ua, nil},
+		{"flagged env, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.SoftwareGL = 0, true }, ua, nil},
+		{"clean, untrusted", func(s *Signals) { s.UntrustedEvent = true }, ua, []string{ComboCleanUntrusted}},
+		{"clean, ua mismatch", func(*Signals) {}, "curl/8", []string{ComboCleanUAMismatch}},
+		{"clean, no header ua", func(*Signals) {}, "", nil},
+		{"clean, no interaction", func(s *Signals) { s.MsToClick, s.PointerMovesBeforeClick = 0, 0 }, ua, []string{ComboCleanNoInteraction}},
+	}
+	for _, c := range cases {
+		s := clean()
+		c.edit(s)
+		if got := Contradictions(s, c.header); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	if Contradictions(nil, ua) != nil {
+		t.Error("nil signals")
+	}
+}

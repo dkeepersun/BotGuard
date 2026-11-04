@@ -41,8 +41,9 @@ const usage = `用法：botguard-ctl <命令> [参数]
 
   migrate up                                        执行未执行的迁移（SQLite 在每次使用时自动迁移）
   migrate status                                    查看迁移状态
-  data purge [-audit-days 180] [-secret-days 30]    立即清理过期数据：超期审计日志、失效或吊销超期的密钥对；
-                                                    0 表示不清理。管理后台运行时每小时自动执行
+  data purge [-audit-days 180] [-secret-days 30] [-event-days 30]
+                                                    立即清理过期数据：超期审计日志、失效或吊销超期的密钥对、
+                                                    超期事件；0 表示不清理。管理后台运行时每小时自动执行
   app create  -name 名称 [-remark 备注]             创建应用，输出 app_key
   app list                                          列出应用
   app show    -app app_key                          查看应用的来源、action 和密钥对
@@ -776,10 +777,11 @@ func (a *App) dataPurge(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("data purge", flag.ContinueOnError)
 	auditDays := fs.Int("audit-days", 180, "")
 	secretDays := fs.Int("secret-days", 30, "")
+	eventDays := fs.Int("event-days", 30, "")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	if *auditDays < 0 || *secretDays < 0 {
+	if *auditDays < 0 || *secretDays < 0 || *eventDays < 0 {
 		return usageError("天数不能为负数")
 	}
 	db, err := a.conn(ctx)
@@ -787,10 +789,10 @@ func (a *App) dataPurge(ctx context.Context, args []string) error {
 		return err
 	}
 	day := 24 * time.Hour
-	p, err := repository.NewRetention(db, time.Duration(*auditDays)*day, time.Duration(*secretDays)*day).Purge(ctx, a.Now())
+	p, err := repository.NewRetention(db, time.Duration(*auditDays)*day, time.Duration(*secretDays)*day, time.Duration(*eventDays)*day).Purge(ctx, a.Now())
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Out, "已删除审计日志 %d 条、失效密钥对 %d 个\n", p.AuditLog, p.Secrets)
+	fmt.Fprintf(a.Out, "已删除审计日志 %d 条、失效密钥对 %d 个、事件 %d 条\n", p.AuditLog, p.Secrets, p.Events)
 	return nil
 }

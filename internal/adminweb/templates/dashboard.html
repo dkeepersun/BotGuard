@@ -55,7 +55,7 @@
     </div></div>
   </div>
 
-  <div class="card mt"><div class="card-head"><h2>最近事件</h2><a href="/events" data-tab-open="events" data-title="实时事件">实时事件 →</a></div>
+  <div class="card mt"><div class="card-head"><h2>最近事件</h2><a href="/events" data-tab-open="events" data-title="事件">实时事件 →</a></div>
     <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>时间</th><th>应用</th><th>阶段</th><th>action</th><th>题型</th><th>结果</th><th>风险</th></tr></thead><tbody>
     {{range $d.Recent}}<tr><td class="mono nowrap">{{ms .At}}</td><td>{{.AppName}}</td><td>{{if eq .Type "verify"}}<span class="badge plain violet">服务端核验</span>{{else}}<span class="badge plain blue">浏览器提交</span>{{end}}</td>
       <td class="mono">{{.Action}}</td><td>{{if .Kind}}{{kind .Kind}}{{else}}—{{end}}</td>

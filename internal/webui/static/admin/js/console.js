@@ -325,7 +325,7 @@
         <td class="mono">${esc(r.action)}</td><td class="nowrap">${esc(r.kind || '—')}</td>
         <td><span class="badge ${r.pass ? 'ok' : 'bad'}">${esc(r.label)}</span></td>
         <td>${r.level ? `<span class="badge ${r.level === '高' ? 'bad' : r.level === '中' ? 'warn' : 'ok'} plain">${esc(r.level)}</span>` : '—'}</td>
-        <td class="cell-sub">${(r.reasons || []).map((x) => `<span class="tag">${esc(x)}</span>`).join('') || '—'}</td>
+        <td class="cell-sub reasons">${(r.reasons || []).map((x) => `<span class="tag">${esc(x)}</span>`).join('') || '—'}</td>
         <td class="cell-sub nowrap">${esc(r.device || '—')}${r.pointer ? `<div>${esc(r.pointer)}</div>` : ''}</td>
         <td class="mono cell-sub">${esc(r.ip || r.request || '—')}</td></tr>`).join('')
         : '<tr><td colspan="10"><div class="empty"><div class="big">◎</div>暂无事件。完成一次验证后，这里会实时出现记录。</div></td></tr>';

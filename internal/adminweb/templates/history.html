@@ -1,0 +1,43 @@
+{{template "head" .}}{{$d := .Data}}
+<div class="wrap">
+  <div class="page-head">
+    <div><h1>事件检索</h1><div class="sub">数据库里保存的浏览器提交与服务端核验记录{{if $d.Days}}，保留 {{$d.Days}} 天{{else}}，永久保留{{end}}。管理后台每隔几秒把 gateway 排队的事件写入数据库，所以最新的几秒可能还查不到。IP 只有加盐哈希，没有 token 和请求内容。</div></div>
+  </div>
+  {{template "event-tabs" "history"}}
+  {{if not $d.Enabled}}<div class="alert warn"><span>这个管理后台没有接入事件库。</span></div>{{end}}
+  {{with $d.Error}}<div class="alert warn"><span>{{.}}</span></div>{{end}}
+  {{if $d.Dropped}}<div class="alert warn"><span><b>近 24 小时有 {{num $d.Dropped}} 条事件没能写入数据库。</b>它们在 Redis 队列里排满后被丢弃了，通常是管理后台停了太久，或流量超过了 gateway 的 <code>EventQueueLimit</code>。统计报表的计数不受影响。</span></div>{{end}}
+  <div class="card"><div class="card-body">
+    <form class="filters" method="get" action="/events/history">
+      <label>开始时间<input class="input sm" type="datetime-local" name="from" value="{{$d.From}}"></label>
+      <label>结束时间<input class="input sm" type="datetime-local" name="to" value="{{$d.To}}"></label>
+      <label>应用<select class="input sm" name="app"><option value="">全部应用</option>{{range $d.Apps}}<option value="{{.AppKey}}" {{if eq $d.App .AppKey}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+      <label>阶段<select class="input sm" name="type"><option value="">全部阶段</option><option value="solve" {{if eq $d.Type "solve"}}selected{{end}}>浏览器提交</option><option value="verify" {{if eq $d.Type "verify"}}selected{{end}}>服务端核验</option></select></label>
+      <label>结果<select class="input sm" name="result"><option value="">全部结果</option>
+        <option value="pass" {{if eq $d.Result "pass"}}selected{{end}}>通过</option><option value="fail" {{if eq $d.Result "fail"}}selected{{end}}>未通过（任何原因）</option>
+        <optgroup label="具体原因">{{range $d.Results}}<option value="{{.Code}}" {{if eq $d.Result .Code}}selected{{end}}>{{.Label}}</option>{{end}}</optgroup></select></label>
+      <label>风险等级<select class="input sm" name="level"><option value="">全部</option>{{range $l := split "low,medium,high"}}<option value="{{$l}}" {{if eq $d.Level $l}}selected{{end}}>{{level $l}}风险</option>{{end}}</select></label>
+      <label>风险原因<select class="input sm" name="reason"><option value="">全部</option>{{range $d.Reasons}}<option value="{{.Code}}" {{if eq $d.Reason .Code}}selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+      <label>题型<select class="input sm" name="kind"><option value="">全部</option>{{range $d.Kinds}}<option value="{{.}}" {{if eq $d.Kind .}}selected{{end}}>{{kind .}}</option>{{end}}</select></label>
+      <label>action<input class="input sm" name="action" value="{{$d.Action}}" placeholder="如 login"></label>
+      <label>客户端（IP 哈希）<input class="input sm mono" name="ip" value="{{$d.IP}}" placeholder="12 位"></label>
+      <label>request_id<input class="input sm mono" name="request" value="{{$d.Request}}"></label>
+      <div class="buttons"><button class="btn sm primary">查询</button><a class="btn sm ghost" href="/events/history">清除</a></div>
+    </form>
+  </div></div>
+  <div class="card mt"><div class="card-body flush table-wrap"><table class="table">
+    <thead><tr><th>时间</th><th>应用</th><th>阶段</th><th>action</th><th>题型</th><th>结果</th><th>风险</th><th>原因</th><th>设备 / 输入</th><th>客户端 / 请求</th></tr></thead><tbody>
+    {{range $d.Rows}}<tr><td class="nowrap mono">{{ms .At}}</td><td class="nowrap">{{.AppName}}</td>
+      <td class="nowrap">{{if eq .Type "verify"}}<span class="badge plain violet">服务端核验</span>{{else}}<span class="badge plain blue">浏览器提交</span>{{end}}</td>
+      <td class="mono">{{.Action}}</td><td class="nowrap">{{if .Kind}}{{kind .Kind}}{{else}}—{{end}}</td>
+      <td>{{if eq .Result "pass"}}<span class="badge ok">通过</span>{{else}}<span class="badge bad">{{reason .Result}}</span>{{end}}</td>
+      <td>{{with .Level}}<span class="badge plain {{if eq . "high"}}bad{{else if eq . "medium"}}warn{{else}}ok{{end}}">{{level .}}</span>{{else}}—{{end}}</td>
+      <td class="cell-sub reasons">{{range .Reasons}}<span class="tag">{{reason .}}</span>{{else}}—{{end}}</td>
+      <td class="cell-sub nowrap">{{if .Device}}{{.Device}}{{else}}—{{end}}{{with .Pointer}}<div>{{pointer .}}</div>{{end}}</td>
+      <td class="mono cell-sub">{{if .IP}}<a href="/events/history?ip={{query .IP}}&from=">{{.IP}}</a>{{end}}{{if and .IP .RequestID}}<br>{{end}}{{if .RequestID}}{{.RequestID}}{{end}}{{if not (or .IP .RequestID)}}—{{end}}</td></tr>
+    {{else}}<tr><td colspan="10"><div class="empty">没有匹配的事件</div></td></tr>{{end}}
+    </tbody></table></div>
+    <div class="pager"><span>{{if $d.Paged}}<a class="btn sm" href="{{$d.FirstURL}}">回到最新</a>{{else}}最新的事件在前{{end}}</span><span class="pages">
+      {{with $d.NextURL}}<a class="btn sm" href="{{.}}">更早的事件</a>{{end}}</span></div></div>
+</div>
+{{template "foot" .}}

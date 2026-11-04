@@ -249,3 +249,44 @@ func TestSmoothTrajectory(t *testing.T) {
 		t.Fatalf("hand drag: %v", v.RiskReasons)
 	}
 }
+
+// The signal page's counters: contradictions and pointers at issue, and
+// what a passing solve added, against drag solves for the trajectory rule.
+// The solve event carries the final reasons.
+func TestSignalCounters(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	stealth := clean()
+	stealth.CDP = true
+	h.issueFor(t, "slide", stealth, false)
+	scripted := clean()
+	scripted.PointerMovesBeforeClick = 0
+	h.issueFor(t, "slide", scripted, false)
+	h.issueFor(t, "slide", touch(), false)
+
+	drag := &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)}
+	c := h.issueFor(t, "slide", clean(), false)
+	if _, err := h.solveFrom(c, netip.MustParseAddr("203.0.113.5"), drag, clean()); err != nil {
+		t.Fatal(err)
+	}
+
+	hours, err := h.g.Stats.Hours(context.Background(), 1, h.clock, h.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := hours[0].Counts
+	for field, want := range map[string]int64{
+		FieldCombo + ":" + risk.ComboCDPNoWebdriver: 1, FieldCombo + ":" + risk.ComboCleanNoMove: 1,
+		FieldComboAny: 2, FieldSignalsFlagged: 1, FieldPointer + ":mouse": 3, FieldPointer + ":touch": 1,
+		FieldSolveDrag: 1, FieldSolveReason + risk.ReasonIPChanged: 1, FieldSolveReason + risk.ReasonSolveTooFast: 1,
+		"reason:" + risk.ReasonCDP: 1, "reason:" + risk.ReasonClickWithoutMove: 1,
+	} {
+		if got[field] != want {
+			t.Errorf("%s = %d, want %d", field, got[field], want)
+		}
+	}
+	evs, _ := h.g.Stats.Events(context.Background(), 1, 1)
+	if len(evs) != 1 || !slices.Contains(evs[0].Reasons, risk.ReasonIPChanged) {
+		t.Fatalf("solve event: %+v", evs)
+	}
+}

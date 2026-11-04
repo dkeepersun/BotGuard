@@ -395,6 +395,7 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 			} else {
 				fields = append(fields, FieldWidgetOutdated)
 			}
+			fields = append(fields, signalFields(in.Signals, risk.CleanUA(in.HeaderUA))...)
 		}
 		g.record(ctx, st.appID, fields, nil)
 	}()
@@ -689,12 +690,15 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		appID                 int64
 		action, kind, pointer string
 		level                 string
+		// reasons are the issue's risk reasons, then the final ones once
+		// the answer passed; added lists what the solve itself added.
+		reasons, added []string
 	}
 	defer func() {
 		if st.appID == 0 {
 			return
 		}
-		ev := &repository.Event{Type: repository.EventSolve, Action: st.action, Kind: st.kind, Level: st.level,
+		ev := &repository.Event{Type: repository.EventSolve, Action: st.action, Kind: st.kind, Level: st.level, Reasons: st.reasons,
 			Pointer: st.pointer, IP: g.ipTag(in.ClientIP), Result: "pass", Device: risk.Device(risk.CleanUA(in.HeaderUA))}
 		fields := []string{"solve"}
 		if err != nil {
@@ -702,6 +706,10 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 			fields = append(fields, "solve_fail", "solve_fail:"+ev.Result, "solve_fail_kind:"+st.kind)
 		} else {
 			fields = append(fields, "solve_ok", "solve_ok:"+st.kind)
+			if domain.DragKind(st.kind) || st.kind == domain.KindJigsaw {
+				fields = append(fields, FieldSolveDrag)
+			}
+			fields = append(fields, reasonFields(FieldSolveReason, st.added)...)
 		}
 		g.record(ctx, st.appID, fields, ev)
 	}()
@@ -730,6 +738,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	}
 	st.appID, st.action, st.kind = app.ID, p.Action, p.Kind
 	st.level = risk.Level(state.Score, g.Settings.RiskMedium, g.Settings.RiskHigh)
+	st.reasons = state.Reasons
 	origin, ok := domain.NormalizeOrigin(in.Origin)
 	if !ok || !app.AllowsOrigin(origin) {
 		return nil, "", errx.ErrOriginNotAllowed
@@ -914,6 +923,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	}
 	exp := now.Add(g.Settings.TokenTTL).Unix()
 	st.level = risk.Level(final.Score, g.Settings.RiskMedium, g.Settings.RiskHigh)
+	st.reasons, st.added = final.Reasons, newReasons(state.Reasons, final.Reasons)
 	// Keep the record past expiry so verify can say EXPIRED/CONSUMED, not INVALID.
 	keyTTL := g.Settings.TokenTTL + g.Settings.ResultTTL
 	rec := repository.TokenRecord{Action: p.Action, Origin: p.Origin, ExpiresAt: exp, Kind: p.Kind,

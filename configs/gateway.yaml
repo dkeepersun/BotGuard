@@ -133,6 +133,13 @@ Risk:
   AttackRatioPercent: 70
   AttackHoldSeconds: 900
 
+# Each solve and verify event also goes onto a per-app Redis queue that the
+# admin console moves into the database (事件 → 检索); the gateway itself never
+# writes the database. Past EventQueueLimit events per app (the console was
+# down, or traffic outruns it) the oldest are dropped and counted. 0 queues
+# nothing.
+EventQueueLimit: 20000
+
 # Health summary: every minute each gateway writes its request, error-code,
 # degrade and puzzle-pool counts to Redis (kept 24 h) for the admin console's
 # 运行状况 page. A minute with any 503, any degrade, or at least

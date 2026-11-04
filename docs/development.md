@@ -56,7 +56,7 @@ make admin    # 另一个终端，管理后台 http://127.0.0.1:8091
 
 服务按无人值守长期运行设计，数据和日志都不会无限增长：
 
-- **数据库**：管理后台每小时清理一次（`configs/admin-web.yaml` 的 `Cleanup`），删除 180 天前的审计日志，以及宽限期结束或吊销满 30 天的密钥对；SQLite 随后回收空闲页、截断 WAL。天数设为 0 表示永久保留。没有运行管理后台时，可以用 `botguard-ctl data purge` 配合 cron 清理。gateway 不做清理，因为它可能只有只读的数据库账号。
+- **数据库**：管理后台每小时清理一次（`configs/admin-web.yaml` 的 `Cleanup`），删除 180 天前的审计日志、30 天前的事件，以及宽限期结束或吊销满 30 天的密钥对；SQLite 随后回收空闲页、截断 WAL。天数设为 0 表示永久保留。没有运行管理后台时，可以用 `botguard-ctl data purge` 配合 cron 清理。gateway 不做清理，因为它可能只有只读的数据库账号。
 - **Redis**：无需清理。token、限流、会话等每个键都有过期时间，每小时统计保留 32 天，实时事件每个应用最多保留 2000 条。
 - **日志**：默认写入 `logs/gateway`、`logs/admin-web`，单个文件超过 100 MB 就切分并压缩，7 天前的自动删除（`configs/*.yaml` 的 `Log`）。安装脚本生成的服务器配置改为 `Mode: console`，由 journald 收集和轮转。
 
