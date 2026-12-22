@@ -124,8 +124,9 @@ Risk:
   # the tier is forgotten this many seconds after the client's last solve.
   LadderDowngradePasses: 3
   LadderWindowSeconds: 1800
-  # Attack mode, per app: when an app sees this many failed solves within two
-  # minutes, and they are at least this percentage of its solves, every risk
+  # Attack mode, per app: when an app sees this many failed picture challenges
+  # within two minutes, and they are at least this percentage of the picture
+  # challenges answered (invisible and fallback do not count), every risk
   # level is raised one step for AttackHoldSeconds (low risk gets a puzzle,
   # medium the hardest kind with harder PoW) and verify reports
   # APP_UNDER_ATTACK. 0 failures disables it.

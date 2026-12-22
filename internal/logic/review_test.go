@@ -76,6 +76,34 @@ func TestUsedMarkOutlivesSkewedReplica(t *testing.T) {
 	}
 }
 
+// At the edge of the margin the challenge is still accepted through the whole
+// second exp+skew, so the same answer sent again then must not earn a second
+// token: with clocks a full skew apart, and with no skew allowed at all.
+func TestUsedMarkOutlivesLastSecond(t *testing.T) {
+	for _, skew := range []int64{0, 5} {
+		h := newHarness(t)
+		h.g.Settings.ClockSkew = time.Duration(skew) * time.Second
+		c := h.issue(t)
+		nonces, _ := pow.Solve(c.Algorithm, c.ChallengeID, c.Params)
+		slow := h.clock // the lagging replica; the first answer reaches one skew ahead
+		h.clock = slow.Add(time.Duration(skew) * time.Second)
+		if _, err := h.solve(c, nonces); err != nil {
+			t.Fatalf("skew %d: %v", skew, err)
+		}
+		last := time.Unix(c.ExpiresAt+skew, 999_000_000)
+		h.redis.FastForward(last.Sub(slow))
+		h.clock = last
+		if _, err := h.solve(c, nonces); code(err) != "CHALLENGE_USED" {
+			t.Fatalf("skew %d, last second: %v", skew, err)
+		}
+		h.redis.FastForward(time.Millisecond)
+		h.clock = last.Add(time.Millisecond)
+		if _, err := h.solve(c, nonces); code(err) != "CHALLENGE_EXPIRED" {
+			t.Fatalf("skew %d, after the last second: %v", skew, err)
+		}
+	}
+}
+
 func TestEarlyErrorsCarryCORSForKnownApps(t *testing.T) {
 	h := newHarness(t)
 	h.g.Settings.ChallengePerIPPerMinute = 1

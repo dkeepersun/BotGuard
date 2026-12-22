@@ -206,9 +206,9 @@ type GatewayConfig struct {
 		// and how long a client's rung lasts after its last solve.
 		LadderDowngradePasses int `json:",default=3"`
 		LadderWindowSeconds   int `json:",default=1800"`
-		// Attack mode per app: this many failed solves within two minutes,
-		// at least this share of them, raise every risk level one step for
-		// AttackHoldSeconds. 0 failures disables it.
+		// Attack mode per app: this many failed picture challenges within
+		// two minutes, at least this share of those answered, raise every
+		// risk level one step for AttackHoldSeconds. 0 failures disables it.
 		AttackFailures     int `json:",default=100"`
 		AttackRatioPercent int `json:",default=70"`
 		AttackHoldSeconds  int `json:",default=900"`

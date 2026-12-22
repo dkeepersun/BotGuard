@@ -86,12 +86,20 @@ $result->riskLevel;      // low / medium / high
 $result->riskReasons;    // 例如 ['NO_SIGNALS', 'IP_RECENT_FAILURES', 'FALLBACK_CHOSEN']
 $result->origin;         // 签发 token 的页面来源，如 https://shop.example.com；应用允许来源用了通配或 * 时，在这里核对自己的域名
 
-if ($result->passed() && ($result->riskLevel === 'high' || $result->challengeKind === 'fallback')) {
-    // 业务自行决定是否追加验证，例如短信验证码
+if ($result->passed() && $result->stepUp() !== null) {
+    // 必须再验一次，例如短信验证码，验过才放行
 }
 ```
 
-这些字段不改变“通过”这一结论，只供业务方二次决策。
+这些字段不改变“通过”这一结论。但有三类 token 机器人拿到的成本很低，`stepUp()` 会返回原因码，业务方要再验一次，不能只看 `passed()`：
+
+| 原因码 | 情况 |
+|---|---|
+| `STEP_UP_FALLBACK` | 用户选了无障碍备用路径，只有工作量证明，脚本自称看不了图就能走 |
+| `STEP_UP_DEGRADED` | 网关图片题容量不足，降级为工作量证明 |
+| `STEP_UP_HIGH_RISK` | 风险等级为高，很可能是自动化 |
+
+不要直接拒绝 `STEP_UP_FALLBACK`：看不了图的用户只有这条路。
 
 ## 一行式调用
 

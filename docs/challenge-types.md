@@ -180,7 +180,7 @@
 | `POINTER_MISMATCH` | 激活时不是触摸或笔，解题却声称触摸或笔（+15）；这时按鼠标规则校验，触摸的宽松规则不生效 |
 | `TRAJECTORY_SMOOTH` | 拖动类（滑块、旋转、推理拼图）的轨迹步长变化太均匀（+15）：相邻两次采样之间，手的移动量忽大忽小（修正、传感器取整、帧延迟），步长变化与步长本身同一量级；程序生成的缓动曲线每步只变一点，加上随机时间间隔也一样。粗糙度（相邻步长变化的均值 / 步长均值）低于 0.15 视为平滑，至少 15 个采样才判断。只加分，不拒绝；真实用户的误报率还没有线上数据。2026-10-29 加入 |
 
-**应用级“被刷模式”**（2026-10-29 加入）：某个应用在两分钟内答题失败（PoW 或答案不对）达到 `Risk.AttackFailures`（默认 100）次，并且占这两分钟答题数的 `Risk.AttackRatioPercent`（默认 70%）以上时，该应用进入被刷模式，持续 `Risk.AttackHoldSeconds`（默认 15 分钟）。期间该应用的每个请求风险等级上调一级：低风险也要做题，中风险出最难的题型并提高 PoW；verify 带 `APP_UNDER_ATTACK`（权重 0，只说明原因）。只影响这一个应用，计数在 Redis 中，多个 gateway 共享。`AttackFailures: 0` 关闭。
+**应用级“被刷模式”**（2026-10-29 加入）：某个应用在两分钟内图片题失败（PoW 或答案不对）达到 `Risk.AttackFailures`（默认 100）次，并且占这两分钟图片题答题数的 `Risk.AttackRatioPercent`（默认 70%）以上时，该应用进入被刷模式，持续 `Risk.AttackHoldSeconds`（默认 15 分钟）。期间该应用的每个请求风险等级上调一级：低风险也要做题，中风险出最难的题型并提高 PoW；verify 带 `APP_UNDER_ATTACK`（权重 0，只说明原因）。只影响这一个应用，计数在 Redis 中，多个 gateway 共享。无感和 fallback 只算 PoW，几乎总是通过，所以成败都不计入，免得正常流量（或攻击者自己刷的无感通过）把失败占比冲淡（2026-12-22）。`AttackFailures: 0` 关闭。
 
 ### 5.2 怎么打分
 
@@ -248,7 +248,7 @@ solve 时按从便宜到贵的顺序校验：签名 → 期限 → 应用 / Orig
 - gateway 返回 `kind: "fallback"`：不出图形题，只有 PoW，难度为 action 配置值 × `Risk.FallbackDifficultyFactor`（默认 8）；在普通电脑上大约需要几秒，组件显示进度；
 - 风险为高时不提供 fallback：请求带 `fallback: true` 也照样出列表中最难的题型。fallback 只有 PoW，机器人用原生代码几毫秒就能算完，否则任何可疑客户端都能靠这个开关跳过图形题（2026-10-22 安全评估）；
 - fallback 签发有独立的、更严格的限流（默认每 IP 每分钟 5 次），与普通签发分开计数；
-- 签发出的 token 记录 `challenge_kind: "fallback"`，并在 `risk_reasons` 中带上 `FALLBACK_CHOSEN`。verify 结果对业务方可见，由业务方决定是否追加验证（例如短信）；
+- 签发出的 token 记录 `challenge_kind: "fallback"`，并在 `risk_reasons` 中带上 `FALLBACK_CHOSEN`。verify 照常返回通过，但**业务方必须再验一次**（例如短信），否则任何脚本只要自称看不了图就能跳过图形题，换 IP 还能绕开上面的限流。不限于被刷期间：业务方不必判断当时是否正被攻击。Go 中间件和 Laravel 适配包默认就把它当作未通过，PHP SDK 用 `$result->stepUp()` 判断（2026-12-22）；
 - 机器人也会走这条路，所以它被设计得**更贵、更受限、而且对业务方可见**，而不是更容易。
 
 ## 7. 配置与数据变更

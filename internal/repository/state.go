@@ -261,7 +261,7 @@ func ceilSeconds(d time.Duration) int {
 	return s
 }
 
-// attackScript counts one solve for an app's attack detector and raises the
+// attackScript counts one picture solve for an app's attack detector and raises the
 // app's attack flag when the last two minutes cross the thresholds.
 //
 // KEYS[1] this minute's solves, KEYS[2] this minute's failures,

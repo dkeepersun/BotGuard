@@ -15,6 +15,7 @@ use BotGuard\Transport\Response;
 use BotGuard\Transport\TransportException;
 use BotGuard\Transport\TransportInterface;
 use BotGuard\VerifyRequest;
+use BotGuard\VerifyResult;
 
 $failures = 0;
 $count = 0;
@@ -113,6 +114,19 @@ check($res->origin === 'https://m.shop.example' && $res->toArray()['origin'] ===
 [, $c] = $mk([ok(['success' => true, 'app_key' => 'app_demo', 'action' => 'login', 'verified_at' => 1])]);
 $res = $c->verify($req);
 check($res->challengeKind === null && $res->riskReasons === [] && $res->origin === null, 'risk fields absent');
+
+// Passed tokens that were cheap to earn or look automated need a second check.
+foreach ([
+    'fallback' => ['fallback', 'high', ['FALLBACK_CHOSEN', 'CAPACITY_DEGRADED'], VerifyResult::STEP_UP_FALLBACK],
+    'degraded' => ['invisible', 'high', ['CAPACITY_DEGRADED'], VerifyResult::STEP_UP_DEGRADED],
+    'high risk' => ['slider', 'high', [], VerifyResult::STEP_UP_HIGH_RISK],
+    'ordinary' => ['slider', 'medium', ['APP_UNDER_ATTACK'], null],
+    'older gateway' => [null, null, [], null],
+] as $name => [$kind, $level, $why, $want]) {
+    $res = VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', $kind, $level, $why);
+    check($res->passed() && $res->stepUp() === $want, "step-up: $name");
+}
+check(VerifyResult::ofReject('TOKEN_EXPIRED', 'req-1')->stepUp() === null, 'step-up: rejected');
 
 // Rejected, including reasons this SDK has never heard of.
 [, $c] = $mk([ok(['success' => false, 'reason' => 'TOKEN_CONSUMED'])]);
