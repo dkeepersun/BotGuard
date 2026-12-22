@@ -146,7 +146,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 6. `nonces` 数量与格式；
 7. 逐题校验哈希，首个失败即停止。
 
-通过第 6 步后、校验哈希之前，无论证明对错，服务端都会以 `SET bg:pow:used:<challenge_id> 1 NX EX <exp+2×skew-now>` 标记 challenge 已用（多出的时钟偏差余量保证时钟稍慢的副本也认得这个标记）：一个 challenge 只有一次提交机会，防止把服务端当作求解预言机。标记已存在返回 409 `CHALLENGE_USED`；证明错误返回 422 `PROOF_INVALID`；证明正确则生成随机 256 位 token 并写入 token 状态。若标记成功而 token 写入失败，返回 503，浏览器重新获取 challenge。这一路径只会少发 token，不会多发，所以 solve 不需要多 key Lua 脚本。
+通过第 6 步后、校验哈希之前，无论证明对错，服务端都会以 `SET bg:pow:used:<challenge_id> 1 NX EX <exp+2×skew+1-now>` 标记 challenge 已用（多出的时钟偏差余量保证时钟稍慢的副本也认得这个标记；再加 1 秒，因为 `exp+skew` 这一整秒内仍可提交）：一个 challenge 只有一次提交机会，防止把服务端当作求解预言机。标记已存在返回 409 `CHALLENGE_USED`；证明错误返回 422 `PROOF_INVALID`；证明正确则生成随机 256 位 token 并写入 token 状态。若标记成功而 token 写入失败，返回 503，浏览器重新获取 challenge。这一路径只会少发 token，不会多发，所以 solve 不需要多 key Lua 脚本。
 
 响应 data：`token`、`expires_at`（建议 60 秒）、`expires_in`（剩余秒数）。浏览器应以 `expires_in` 计时，因为客户端时钟可能不准；`expires_at` 保留给旧版组件。challenge 默认 120 秒；TTL 由服务端控制。token 为 opaque，不是可由业务端离线接受的 JWT。
 
@@ -206,6 +206,16 @@ HTTP 状态码只描述“这次调用是否被正确处理”，`data.success` 
 ```
 
 `challenge_kind`（invisible / slider / click_text / click_shape / fallback）、`risk_level`（low / medium / high）、`risk_reasons` 是新增字段，告诉业务方这个 token 是怎么拿到的，便于对高风险、fallback 或 `CAPACITY_DEGRADED`（容量不足降级）追加验证。`origin` 是 token 签发时页面的来源（已规范化），应用使用通配或 `*` 时，业务端可以用它核对自己的域名清单。它们不改变通过与否；旧版 SDK 忽略即可。
+
+**需要再验一次（step-up）**：下面三类 token 虽然返回通过，机器人拿到它们的成本却很低。业务方必须用另一种方式再验一次（例如短信验证码），不能只凭 `success: true` 放行；也不要直接拒绝，看不了图的用户只能走 fallback。
+
+| 按此顺序判断 | SDK 原因码 |
+|---|---|
+| `challenge_kind` 为 `fallback` | `STEP_UP_FALLBACK` |
+| `risk_reasons` 含 `CAPACITY_DEGRADED` | `STEP_UP_DEGRADED` |
+| `risk_level` 为 `high` | `STEP_UP_HIGH_RISK` |
+
+Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go 的 `client.Verify` 或 PHP SDK 时要自己判断（Go `res.StepUp()`，PHP `$result->stepUp()`）。
 
 拒绝：
 ```json

@@ -105,7 +105,7 @@ MVP 单平台管理多个应用，所有业务查询都必须带 app_id；不声
 ## 6. Redis 数据与一致性
 
 - challenge 签发无状态：算法/难度、app、action、origin、policy_version、期限写入 HMAC 签名的 challenge 字符串（格式见 `api/contract-v1.md`），签发时不写 per-challenge 记录。建议有效期 120 秒。
-- `bg:pow:used:<challenge_id>`：challenge 已提交标记，solve 时 `SET NX EX <剩余有效期>`；单 key 操作，不需要 hash tag。
+- `bg:pow:used:<challenge_id>`：challenge 已提交标记，solve 时 `SET NX EX <exp+2×skew+1-now>`；单 key 操作，不需要 hash tag。
 - `bg:{appID}:token:<sha256(token)>`：证明通过后的随机 token 摘要，绑定 app/action/origin，TTL 60 秒。原始 token 不存日志。
 - `bg:{appID}:verify:<requestID>`：规范化请求摘要、消费结果，建议 TTL 10 分钟，服务端认证后才允许读取。
 - `bg:{appID}:rate:<dimension>:<bucket>`：应用/IP/action 配额；Lua 原子计数和设置 TTL。每个进程记住 Redis 已报告超限的 key，同一窗口内后续请求直接拒绝，不再访问 Redis；Redis 计数在窗口内只增不减，所以这不会拒绝 Redis 本会放行的请求，多副本也成立。

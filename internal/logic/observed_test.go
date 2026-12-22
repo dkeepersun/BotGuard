@@ -217,6 +217,55 @@ func TestAttackMode(t *testing.T) {
 	}
 }
 
+// Passes without a picture (invisible or fallback) must not hide a burst of
+// wrong picture answers, and wrong proofs without a picture are no burst.
+func TestAttackModeCountsPicturesOnly(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	h.g.Settings.AttackFailures, h.g.Settings.AttackRatioPercent, h.g.Settings.AttackHold = 3, 70, 15*time.Minute
+	from := func(i int) { h.ip = netip.AddrFrom4([4]byte{203, 0, byte(i), 7}) }
+	next := func() string {
+		h.ip = netip.AddrFrom4([4]byte{192, 0, 2, 99})
+		return h.issueFor(t, "adaptive", clean(), false).Kind
+	}
+	for i := range 4 {
+		from(i)
+		c := h.issueFor(t, "login", clean(), false)
+		bad := make([]string, c.Params.Puzzles)
+		for n := 0; ; n++ {
+			for j := range bad {
+				bad[j] = strconv.Itoa(n)
+			}
+			if pow.Verify(c.Algorithm, c.ChallengeID, c.Params, bad) != nil {
+				break
+			}
+		}
+		if _, err := h.solve(c, bad); code(err) != "PROOF_INVALID" {
+			t.Fatalf("wrong proof: %v", err)
+		}
+	}
+	if k := next(); k != domain.KindInvisible {
+		t.Fatalf("after wrong proofs without a picture: %s", k)
+	}
+	for i := range 10 {
+		from(10 + i)
+		for _, fallback := range []bool{false, true} {
+			if _, err := h.solveFrom(h.issueFor(t, "adaptive", clean(), fallback), h.ip, nil, clean()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for i := range 3 {
+		from(30 + i)
+		if _, err := h.solveFrom(h.issueFor(t, "slide", clean(), false), h.ip, &SliderAnswer{X: 10, Trajectory: humanDrag(10)}, clean()); code(err) != "ANSWER_INVALID" {
+			t.Fatalf("wrong answer: %v", err)
+		}
+	}
+	if k := next(); k != domain.KindSlider {
+		t.Fatalf("wrong pictures among many quiet passes: %s", k)
+	}
+}
+
 // A generated easing curve passes the drag checks but adds risk.
 func TestSmoothTrajectory(t *testing.T) {
 	h := newHarness(t)

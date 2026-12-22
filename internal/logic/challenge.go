@@ -643,9 +643,11 @@ func trajectoryPoints(t [][3]float64) []slider.Point {
 	return out
 }
 
-// countSolve feeds the app's attack detector (Settings.AttackFailures).
-func (g *Gateway) countSolve(ctx context.Context, appID int64, failed bool) {
-	if g.Settings.AttackFailures <= 0 {
+// countSolve feeds the app's attack detector (Settings.AttackFailures). Only
+// picture challenges count: proof of work alone always passes, so ordinary
+// invisible traffic, or a bot's own, would hide failed guesses in the ratio.
+func (g *Gateway) countSolve(ctx context.Context, appID int64, kind string, failed bool) {
+	if g.Settings.AttackFailures <= 0 || !domain.ValidInteractiveKind(kind) {
 		return
 	}
 	started, err := g.State.CountSolve(ctx, appID, failed, g.Now(), g.Settings.AttackFailures, g.Settings.AttackRatioPercent, g.Settings.AttackHold)
@@ -791,8 +793,9 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		}
 	}
 	// Another replica's clock may run up to skew behind ours and still accept
-	// the challenge until its own exp+skew, so keep the mark that much longer.
-	remaining := time.Unix(p.ExpiresAt+2*skew, 0).Sub(now)
+	// the challenge through the whole of its own second exp+skew, so the mark
+	// lives until that second is over: one more than the two margins.
+	remaining := time.Unix(p.ExpiresAt+2*skew+1, 0).Sub(now)
 	first, err := g.State.MarkChallengeUsed(ctx, p.ChallengeID, remaining)
 	if err != nil {
 		logx.WithContext(ctx).Errorf("mark challenge: %v", err)
@@ -807,7 +810,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		if state.Ladder {
 			g.climb(ctx, app.ID, ipBucket, false)
 		}
-		g.countSolve(ctx, app.ID, true)
+		g.countSolve(ctx, app.ID, p.Kind, true)
 		return g.fail(ctx, in.ClientIP, e)
 	}
 	if err := pow.Verify(p.Algorithm, p.ChallengeID, p.Params, in.Nonces); err != nil {
@@ -936,6 +939,6 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if state.Ladder {
 		g.climb(ctx, app.ID, ipBucket, true)
 	}
-	g.countSolve(ctx, app.ID, false)
+	g.countSolve(ctx, app.ID, p.Kind, false)
 	return &SolveOutput{Token: token, ExpiresAt: exp, ExpiresIn: int64(g.Settings.TokenTTL / time.Second)}, origin, nil
 }

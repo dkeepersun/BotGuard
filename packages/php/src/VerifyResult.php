@@ -13,6 +13,11 @@ final class VerifyResult
     /** Reason for a missing or malformed token; the SDK also returns it locally without calling the gateway. */
     public const TOKEN_INVALID = 'TOKEN_INVALID';
 
+    /** Step-up reasons, see stepUp(). */
+    public const STEP_UP_FALLBACK = 'STEP_UP_FALLBACK';
+    public const STEP_UP_DEGRADED = 'STEP_UP_DEGRADED';
+    public const STEP_UP_HIGH_RISK = 'STEP_UP_HIGH_RISK';
+
     private function __construct(
         private readonly bool $ok,
         /** Contract reason code when rejected, e.g. TOKEN_EXPIRED. Unknown codes are still rejections. */
@@ -54,6 +59,23 @@ final class VerifyResult
     public function rejected(): bool
     {
         return !$this->ok;
+    }
+
+    /**
+     * Why a passed token still needs a second check such as an SMS code, or
+     * null: it was cheap for a bot to earn (the accessible fallback, then the
+     * capacity-degraded path) or the risk is high. passed() stays true; the
+     * caller has to act on this.
+     */
+    public function stepUp(): ?string
+    {
+        return match (true) {
+            !$this->ok => null,
+            $this->challengeKind === 'fallback' => self::STEP_UP_FALLBACK,
+            in_array('CAPACITY_DEGRADED', $this->riskReasons, true) => self::STEP_UP_DEGRADED,
+            $this->riskLevel === 'high' => self::STEP_UP_HIGH_RISK,
+            default => null,
+        };
     }
 
     /** @return array<string, mixed> */

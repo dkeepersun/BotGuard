@@ -44,7 +44,7 @@
 - 只有 Passed 允许继续业务。SDK 不把 Rejected 表示成异常，也不把 CallerError/Unknown 表示成普通拒绝，避免业务把配置故障当成“用户没过验证”静默吞掉。
 - 响应畸形属于 Unknown 的一个子类型（ProtocolError），SDK 应单独记录以便排查，但重试语义与 Unknown 相同。
 - 429 的 `Retry-After` 透传给调用方。
-- 通过结果携带 `challenge_kind`、`risk_level`、`risk_reasons`（可能缺失，按空处理）。它们不改变“通过”这一结论，供业务方对高风险或 fallback 追加验证（如短信）。
+- 通过结果携带 `challenge_kind`、`risk_level`、`risk_reasons`（可能缺失，按空处理）。它们不改变“通过”这一结论；fallback、容量降级和高风险三类，业务方必须追加验证（如短信），判断规则见 `api/contract-v1.md` 的“需要再验一次”。
 
 Go（`packages/go`，已实现，见其 README）：`client.Verify(ctx, VerifyRequest{AppKey, Token, Action, RequestID})` 返回 `(*Result, error)`：Passed 与 Rejected 通过 `Result` 返回，`error == nil`；CallerError 与 Unknown 分别为 `*CallerError`、`*UnknownError`，可用 `errors.As` 区分，ProtocolError 是 `UnknownError.Protocol == true`。创建 client 时注入 endpoint、secret_id/secret_key、超时；每次请求（含重试）都重新签名；固定超时上限（默认 3 秒，下限 50 ms）、不跟随重定向、响应体上限 64 KiB。本地校验与 PHP SDK 相同。默认不自动重试；`WithRetries(n)` 只对网络错误和 5xx 用原 request_id 重新签名重试。只依赖标准库，要求 Go ≥ 1.22。另有 net/http 中间件 `NewGuard(client, action).Middleware`，以及独立模块的 gin（`packages/go/gin`）和 go-zero（`packages/go/gozero`）适配，默认拒绝为 403、配置错误为 500、未知为 503，后两者写 error 日志。
 
