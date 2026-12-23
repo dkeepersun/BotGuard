@@ -128,14 +128,17 @@ PHP、Laravel、Go SDK 不需要跟着升级。
 4. **被刷模式**：某个应用两分钟内图片题答错 100 次以上、且占图片题答题数七成以上时（不出图就通过的不计），该应用 15 分钟内所有请求的风险等级上调一级（低风险也要做题）。平时失败就多的大流量应用，按需调高 `gateway.yaml` 的 `Risk.AttackFailures`；设为 0 关闭。见 [challenge-types.md](challenge-types.md) §5.1。
 5. **新的风险原因码**：`CDP`、`NATIVE_TAMPERED`、`TRAJECTORY_SMOOTH`、`APP_UNDER_ATTACK`，会出现在 verify 的 `risk_reasons` 里。按原因码做二次判断的业务方可以把它们加进规则。
 
-### v0.7.x 之后的行为变化
+### 从 v0.7.x 升级到 v0.8.0
 
-下一个版本（事件入库、风险信号页）升级后：
+v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
 
 1. **迁移 0010**：新增事件表 `botguard_event`。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
 2. **事件写进数据库**：gateway 把每次 solve 和 verify 的事件放进 Redis 队列，管理后台每 2 秒写入数据库，保留 30 天（`admin-web.yaml` 的 `Cleanup.EventDays`）。数据库按每天 10 万次验证估算每天多约 40 MB；用量大的部署可以调短保留天数，或在 `admin-web.yaml` 设 `EventLog.Enabled: false`、在 `gateway.yaml` 设 `EventQueueLimit: 0` 关闭。Redis 每个应用最多多占约 20000 条事件（约 6 MB），只在管理后台停止期间才会积满。
 3. **gateway 仍然不写数据库**，只读账号照常可用；写数据库的是管理后台，它本来就需要写权限。
 4. **配置不用改**：新增的配置项都有默认值。
+5. **被刷模式只统计图片题**：失败次数和占比都不再计入不出图就通过的请求，平时答错就多的应用可能更容易进入被刷模式，按需调高 `gateway.yaml` 的 `Risk.AttackFailures`。
+6. **三类凭证必须再验一次**：备用方式（`fallback`）、容量降级、高风险。verify 照常返回通过，直接调用接口的业务方要自己判断，规则见 [contract-v1.md](../api/contract-v1.md) 的“需要再验一次”。PHP SDK 从 0.1.2 起可用 `$result->stepUp()`；Go 中间件和 Laravel 包默认已拦下，行为不变。
+7. **一道题的已提交标记多留 1 秒**：避免有效期最后一秒重复提交，接入方不用改。
 
 ### 更换 KEK
 
