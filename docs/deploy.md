@@ -100,7 +100,7 @@ sudo botguard restore 20270105T020000Z-v0.8.2-manual
 升级会自动完成：校验下载文件、备份、替换程序、迁移数据库、重启服务，最后确认两个服务的 `/readyz` 都是 `ready`。配置和数据保持不变。新版本需要修改配置时，会写在 Release 说明里。
 
 - `upgrade` 先校验 `checksums.txt`，不通过就放弃，不改任何文件；文件通过改名替换，运行中的服务不受影响。
-- **升级前自动备份**数据库和配置到 `/var/backups/botguard/<时间>-<旧版本>-auto`，保留最近 5 份。备份失败就不迁移、不重启。确定不需要时设 `BOTGUARD_SKIP_BACKUP=1`。**MySQL 部署只备份配置**，升级前请自己用 `mysqldump` 备份数据库。
+- **升级前自动备份**（Docker 除外，见 [install.md](install.md)「Docker」）数据库和配置到 `/var/backups/botguard/<时间>-<旧版本>-auto`，保留最近 5 份。备份失败就不迁移、不重启。确定不需要时设 `BOTGUARD_SKIP_BACKUP=1`。**MySQL 部署只备份配置**，升级前请自己用 `mysqldump` 备份数据库。
 - **备份或迁移失败时不重启**，正在运行的旧版本继续服务；新版本没有就绪时命令报错退出。`botguard status` 会提示升级没有完成，处理好之后执行 `sudo botguard finish-upgrade` 接着做。发布包和源码安装也可以重新执行升级命令；deb/rpm 不行，包管理器认为已经装好，不会再做任何事。
 - deb/rpm 升级遇到上面的问题时，`apt` / `dnf` 本身仍显示成功（否则会影响这台机器上其他软件的安装），请看输出里的提示或执行 `botguard status`。
 - 迁移只向前，旧程序不能直接用迁移过的数据库，见下文「退回旧版本」。
@@ -198,7 +198,15 @@ v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
 升级和备份的可靠性。没有新迁移，配置不用改。
 
 1. **升级前自动备份、升级后确认就绪**，失败可以接着做，见上文。新增 `botguard backup`、`botguard restore`、`botguard finish-upgrade`。
-2. **发布包这一次升级仍由 v0.8.1 的脚本执行**，不会自动备份；从下一次升级开始生效。deb/rpm 这一次就会备份。
+2. **这一次升级只有 deb/rpm 会自动备份。** 发布包（包括一键升级）和源码部署仍由 v0.8.1 的脚本执行，从下一次升级开始才会自动备份；Docker 部署只在新版本带有迁移时备份旧库，这一版没有。`botguard backup` 要 v0.8.2 才有，Linux 上用发布包或源码安装、使用默认目录和 SQLite 的，升级前可以这样备份：
+
+   ```bash
+   sudo botguard stop
+   sudo sh -c 'umask 077; tar -czf /root/botguard-before-v0.8.2.tar.gz -C / etc/botguard var/lib/botguard'
+   sudo botguard start
+   ```
+
+   macOS 备份程序目录下的 `etc` 和 `data`。MySQL 部署请自己用 `mysqldump --single-transaction` 备份数据库。
 3. SQLite 启动时如果有待执行的迁移，会先把旧库备份到数据库所在目录的 `backups/before-<迁移编号>.db`，保留 3 份，所以磁盘上要留出数据库大小的空间。备份失败只记日志，不影响启动；手动执行 `botguard-ctl migrate up` 时则不迁移。
 
 ### 更换 KEK
