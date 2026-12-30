@@ -159,7 +159,10 @@ export function trackInteraction(doc = globalThis.document, now = () => performa
     /** Snapshot at activation. trigger is the click/keydown event. */
     snapshot(trigger) {
       const keyboard = trigger && trigger.type === 'keydown';
-      const recentTouch = (lastDown.type === 'touch' || lastDown.type === 'pen') && now() - lastDown.at < 1000;
+      // Without a trigger (the next puzzle after a wrong answer, verify()
+      // from the page's own code) the last press is the best evidence at any
+      // age: calling a finger a mouse would hold its answer to mouse rules.
+      const recentTouch = (lastDown.type === 'touch' || lastDown.type === 'pen') && (!trigger || now() - lastDown.at < 1000);
       return {
         ms_to_click: Math.round(now()),
         pointer_moves_before_click: moves,

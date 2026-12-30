@@ -67,8 +67,10 @@ SignatureWindowSeconds: 300
 TokenTTLSeconds: 60
 VerifyResultTTLSeconds: 600
 ClockSkewSeconds: 5
-# CIDRs of reverse proxies whose X-Forwarded-For is trusted.
-TrustedProxies: []
+# CIDRs of reverse proxies whose X-Forwarded-For is trusted: a comma-separated
+# list in the environment, or entries added here. Needed behind any proxy, or
+# all visitors share the proxy's address and its rate limits.
+TrustedProxies: ["${BOTGUARD_TRUSTED_PROXIES}"]
 
 AppCache:
   TTLSeconds: 10
@@ -129,7 +131,10 @@ Risk:
   # challenges answered (invisible and fallback do not count), every risk
   # level is raised one step for AttackHoldSeconds (low risk gets a puzzle,
   # medium the hardest kind with harder PoW) and verify reports
-  # APP_UNDER_ATTACK. 0 failures disables it.
+  # APP_UNDER_ATTACK. PoW is also multiplied by HighDifficultyFactor for every
+  # challenge of the app. Failures from one client network (IPv4 /24, IPv6
+  # /48) count up to a tenth of AttackFailures, so one source cannot trigger
+  # it. 0 failures disables it.
   AttackFailures: 100
   AttackRatioPercent: 70
   AttackHoldSeconds: 900

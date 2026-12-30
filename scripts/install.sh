@@ -463,6 +463,13 @@ install_docker() {
   envf="$INSTALL_DIR/.env"
   # 十六进制：在 YAML、命令行和 .env 里都不需要转义。
   redis_password() { head -c 24 /dev/urandom | od -An -vtx1 | tr -d ' \n'; }
+  # 端口只绑定本机时，请求都来自同机的反向代理，容器里看到的是 Docker 网桥的地址
+  # （Docker 默认从这两个网段分配）。对外监听时不能信任：访客可以伪造 X-Forwarded-For。
+  bridge_nets="172.16.0.0/12,192.168.0.0/16"
+  trusted_proxies() {
+    case "$1" in 127.* | localhost | ::1 | "[::1]") echo "$bridge_nets" ;; esac
+  }
+  proxies_note="# 反向代理的地址段。$bridge_nets 是 Docker 网桥，只能在 BOTGUARD_LISTEN 为 127.0.0.1 时使用，见 docs/install.md。"
   $FSUDO install -d -m 0755 "$INSTALL_DIR"
   say "下载 compose.yml（${ref}）"
   curl -fsSL "$RAW_BASE/$ref/deploy/docker/compose.yml" | $FSUDO tee "$compose" >/dev/null || die "下载 compose.yml 失败"
@@ -470,10 +477,25 @@ install_docker() {
     say "$envf 已存在，更新镜像版本为 ${TAG#v}"
     # 不用 sed -i（BSD 和 GNU 写法不同）；cat 写回保留原文件的 0600 权限。
     $FSUDO sh -c "umask 077 && sed 's|^BOTGUARD_VERSION=.*|BOTGUARD_VERSION=${TAG#v}|' \"\$1\" > \"\$1.tmp\" && cat \"\$1.tmp\" > \"\$1\" && rm -f \"\$1.tmp\"" sh "$envf"
+    # 手工编辑过的文件末尾可能没有换行，直接追加会接在最后一行后面。
+    if [ -n "$($FSUDO tail -c 1 "$envf")" ]; then echo | $FSUDO tee -a "$envf" >/dev/null; fi
     # 早期版本生成的 .env 没有 Redis 密码：补一个，Redis 重建容器时生效。
     if ! $FSUDO grep -q '^BOTGUARD_REDIS_PASSWORD=' "$envf"; then
       printf 'BOTGUARD_REDIS_PASSWORD=%s\n' "$(redis_password)" | $FSUDO tee -a "$envf" >/dev/null
       say "已在 $envf 中加入 Redis 密码"
+    fi
+    listen_now="$($FSUDO sed -n 's/^BOTGUARD_LISTEN=//p' "$envf" | tail -n 1)"
+    # v0.8.0 及更早生成的 .env 没有这一项。
+    if ! $FSUDO grep -q '^BOTGUARD_TRUSTED_PROXIES=' "$envf"; then
+      trusted="$(trusted_proxies "$listen_now")"
+      printf '%s\nBOTGUARD_TRUSTED_PROXIES=%s\n' "$proxies_note" "$trusted" | $FSUDO tee -a "$envf" >/dev/null
+      if [ -n "$trusted" ]; then
+        say "已在 $envf 中加入 BOTGUARD_TRUSTED_PROXIES（gateway 只在本机监听，信任同机的反向代理）"
+      else
+        say "gateway 前面有反向代理时，请在 $envf 的 BOTGUARD_TRUSTED_PROXIES 填代理的地址"
+      fi
+    elif [ -z "$(trusted_proxies "$listen_now")" ] && $FSUDO grep -q "^BOTGUARD_TRUSTED_PROXIES=$bridge_nets\$" "$envf"; then
+      warn "gateway 对外监听，但 $envf 仍信任 Docker 网桥的整个网段，内网访客可以伪造 IP：请把 BOTGUARD_TRUSTED_PROXIES 改成代理自己的地址"
     fi
     UPGRADED=1
   else
@@ -487,6 +509,8 @@ BOTGUARD_CHALLENGE_KEY_K1=$(key)
 BOTGUARD_SECRET_KEK=k1:$(key)
 BOTGUARD_SECRET_KEK_PREVIOUS=
 BOTGUARD_REDIS_PASSWORD=$(redis_password)
+$proxies_note
+BOTGUARD_TRUSTED_PROXIES=$(trusted_proxies "$LISTEN")
 BOTGUARD_PUBLIC_ENDPOINT=$PUBLIC_ENDPOINT
 ENV
     say "已生成 ${envf}（随机密钥）"

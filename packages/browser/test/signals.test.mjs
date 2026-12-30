@@ -64,6 +64,11 @@ test('interaction tracker takes a tap\'s pointer type from its pointerdown', () 
   // A stale touch does not relabel a later mouse click.
   clock += 5000;
   assert.equal(tracker.snapshot({ type: 'click', isTrusted: true, pointerType: 'mouse' }).pointer_type, 'mouse');
+  // With no trigger (the next puzzle after a wrong answer) the last press
+  // still says what the person uses, however long the puzzle took.
+  assert.equal(tracker.snapshot(null).pointer_type, 'touch');
+  listeners.pointerdown({ isTrusted: true, pointerType: 'mouse' });
+  assert.equal(tracker.snapshot(null).pointer_type, 'mouse');
   // Script-dispatched pointerdowns are ignored.
   listeners.pointerdown({ isTrusted: false, pointerType: 'touch' });
   assert.equal(tracker.snapshot({ type: 'click', isTrusted: true, pointerType: 'mouse' }).pointer_type, 'mouse');

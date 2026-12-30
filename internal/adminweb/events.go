@@ -54,9 +54,21 @@ var historyReasons = []string{risk.ReasonWebdriver, risk.ReasonHeadlessUA, risk.
 	risk.ReasonCapacityDegraded, risk.ReasonAppUnderAttack}
 
 // historyResults are the result codes offered besides pass / fail.
-var historyResults = []string{"ANSWER_INVALID", "PROOF_INVALID", "CHALLENGE_USED", "CHALLENGE_EXPIRED", "CHALLENGE_INVALID",
-	"RATE_LIMITED", "ORIGIN_NOT_ALLOWED", "ACTION_FORBIDDEN", "TOKEN_INVALID", "TOKEN_EXPIRED", "TOKEN_CONSUMED",
+var historyResults = []string{"ANSWER_INVALID", "PROOF_INVALID", "CHALLENGE_INVALID", "TOKEN_INVALID", "TOKEN_EXPIRED", "TOKEN_CONSUMED",
 	"ACTION_MISMATCH", "APP_MISMATCH", "UNAVAILABLE"}
+
+// oldResults ended a solve before its answer was judged; gateways since
+// v0.8.1 only count those, so just older records carry them.
+var oldResults = []string{"CHALLENGE_USED", "CHALLENGE_EXPIRED", "RATE_LIMITED", "ORIGIN_NOT_ALLOWED", "ACTION_FORBIDDEN"}
+
+func resultOptions() []Ranked {
+	out := labelled(historyResults)
+	for _, r := range labelled(oldResults) {
+		r.Label += "（仅 v0.8.0 及更早的记录）"
+		out = append(out, r)
+	}
+	return out
+}
 
 func labelled(codes []string) []Ranked {
 	out := make([]Ranked, len(codes))
@@ -87,7 +99,7 @@ func (s *Server) historyPage(w http.ResponseWriter, r *http.Request, p *logic.Pr
 		App: q.Get("app"), Type: q.Get("type"), Result: cleanParam(q.Get("result"), 32), Level: q.Get("level"),
 		Reason: cleanParam(q.Get("reason"), 32), Action: cleanParam(q.Get("action"), 64), Kind: q.Get("kind"),
 		IP: cleanParam(q.Get("ip"), 12), Request: cleanParam(q.Get("request"), 64), From: q.Get("from"), To: q.Get("to"),
-		Reasons: labelled(historyReasons), Results: labelled(historyResults), Kinds: kindOrder}
+		Reasons: labelled(historyReasons), Results: resultOptions(), Kinds: kindOrder}
 	now := s.Now()
 	if _, ok := q["from"]; !ok {
 		v.From = now.Add(-24 * time.Hour).In(cst).Format(localTime)

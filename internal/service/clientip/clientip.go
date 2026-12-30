@@ -8,22 +8,61 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type Resolver struct {
 	trusted []netip.Prefix
+	// warned is the Unix time of the last untrusted-proxy warning.
+	warned atomic.Int64
+	// Warn reports a likely missing trusted proxy; nil logs it.
+	Warn func(peer netip.Addr)
 }
 
+// New takes the trusted proxies as CIDRs or single addresses. An entry may
+// hold several separated by commas, or nothing, so a list can come from one
+// environment variable.
 func New(cidrs []string) (*Resolver, error) {
 	r := &Resolver{}
-	for _, c := range cidrs {
+	for _, c := range strings.Split(strings.Join(cidrs, ","), ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
 		p, err := netip.ParsePrefix(c)
 		if err != nil {
-			return nil, fmt.Errorf("trusted proxy %q: %w", c, err)
+			a, aerr := netip.ParseAddr(c)
+			if aerr != nil {
+				return nil, fmt.Errorf("trusted proxy %q: %w", c, err)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
 		}
 		r.trusted = append(r.trusted, p.Masked())
 	}
 	return r, nil
+}
+
+const warnEvery = 10 * 60 // seconds
+
+// untrusted notes a forwarded request from a private or loopback peer that is
+// not a trusted proxy. That is nearly always a reverse proxy missing from the
+// configuration, which makes every visitor share the proxy's address and its
+// rate limits. Public peers are left out: anyone can send the header.
+func (r *Resolver) untrusted(peer netip.Addr) {
+	if !peer.IsLoopback() && !peer.IsPrivate() {
+		return
+	}
+	now, last := time.Now().Unix(), r.warned.Load()
+	if now-last < warnEvery || !r.warned.CompareAndSwap(last, now) {
+		return
+	}
+	if r.Warn != nil {
+		r.Warn(peer)
+		return
+	}
+	logx.Errorf("X-Forwarded-For from %s ignored: not in TrustedProxies, so all visitors behind it share one IP and its rate limits (BOTGUARD_TRUSTED_PROXIES)", peer)
 }
 
 func (r *Resolver) isTrusted(a netip.Addr) bool {
@@ -48,6 +87,9 @@ func (r *Resolver) Resolve(req *http.Request) netip.Addr {
 	}
 	addr = addr.Unmap()
 	if !r.isTrusted(addr) {
+		if req.Header.Get("X-Forwarded-For") != "" {
+			r.untrusted(addr)
+		}
 		return addr
 	}
 	hops := strings.Split(strings.Join(req.Header.Values("X-Forwarded-For"), ","), ",")

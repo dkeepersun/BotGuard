@@ -56,9 +56,14 @@ func WithTokenField(name string) GuardOption {
 	return func(g *Guard) { g.tokenFrom = func(r *http.Request) string { return formOrHeader(r, name) } }
 }
 
-// WithRequestID derives the request_id from the request, e.g. from an
-// idempotency key the client sends, so a retried request gets the gateway's
+// WithRequestID sets the request_id, so a retried request gets the gateway's
 // idempotent answer. The default is a fresh UUID per request.
+//
+// Return only a value the server issued and tied to this operation, such as
+// the ID of a stored order. Never return what the client sends, an
+// Idempotency-Key header included: the gateway repeats a pass for the same
+// token and request_id for ten minutes, so a client that picks the
+// request_id can pass any number of requests with one token.
 func WithRequestID(f func(*http.Request) string) GuardOption {
 	return func(g *Guard) { g.requestID = f }
 }

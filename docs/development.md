@@ -14,7 +14,7 @@ examples/demo/start.sh   # 演示站 http://localhost:8080，管理后台 http:/
 
 ## 本地运行
 
-需要 Go（版本见 `go.mod`，当前为 1.26.3）和 Redis。数据库默认是内嵌的 SQLite：第一次启动时自动创建 `data/botguard.db` 并建表，不需要安装 MySQL，也不需要手动迁移。
+需要 Go（版本见 `go.mod`）和 Redis。数据库默认是内嵌的 SQLite：第一次启动时自动创建 `data/botguard.db` 并建表，不需要安装 MySQL，也不需要手动迁移。
 
 密钥只生成一次，写进一个只有自己可读的文件，gateway、管理后台和 botguard-ctl 都从它加载。三者的 KEK 必须一致：如果在两个终端里各生成一次，ctl 创建的密钥对在 gateway 上无法解密（ctl 发现库里已有密钥对解不开时会拒绝创建）。
 

@@ -34,6 +34,10 @@ try {
         // 拒绝：token 无效、过期、已用过、不属于本应用或本 action。提示用户重新验证。
         return error('人机验证未通过，请重试');      // $result->reason 是原因码
     }
+    if ($result->stepUp() !== null) {
+        // 通过，但这类 token 机器人也容易拿到：必须再验一次（例如短信验证码），验过才放行。见下文「风险信息」
+        return requireSmsCode();
+    }
     // 通过：继续执行登录 / 注册等业务
 } catch (CallerErrorException $e) {
     // 除 429 外的 3xx/4xx（密钥、时钟、应用配置、request_id 用法、endpoint 写错被代理返回 404 等），
@@ -91,7 +95,7 @@ if ($result->passed() && $result->stepUp() !== null) {
 }
 ```
 
-这些字段不改变“通过”这一结论。但有三类 token 机器人拿到的成本很低，`stepUp()` 会返回原因码，业务方要再验一次，不能只看 `passed()`：
+这些字段不改变“通过”这一结论。但有三类 token 机器人拿到的成本很低，`stepUp()`（0.1.2 起）会返回原因码，业务方要再验一次，不能只看 `passed()`：
 
 | 原因码 | 情况 |
 |---|---|

@@ -55,7 +55,8 @@ Session:
   IdleMinutes: 30
   AbsoluteHours: 8
 
-TrustedProxies: []
+# Same list as the gateway's, for the login rate limit and audit log.
+TrustedProxies: ["${BOTGUARD_TRUSTED_PROXIES}"]
 
 # Hourly cleanup of old database rows; 0 days keeps them forever. Redis data
 # needs none: every key expires on its own.

@@ -88,19 +88,15 @@ jobs:
       - run: find packages/php packages/laravel -name '*.php' -print0 | xargs -0 -n1 php -l
 
   # The installation methods end to end on a fresh runner (systemd, sudo, no
-  # Redis; on macOS: launchd, Homebrew): packages and the image are built from
+  # Redis; macOS is in install-macos.yml): packages and the image are built from
   # this commit and served over local HTTP in place of GitHub Releases and
   # raw.githubusercontent.com.
   install:
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { method: binary, os: ubuntu-latest }
-          - { method: deb, os: ubuntu-latest }
-          - { method: docker, os: ubuntu-latest }
-          - { method: macos, os: macos-latest }
+        method: [binary, deb, docker]
     env:
       VERSION: v0.0.0-ci
       BOTGUARD_RELEASE_BASE: http://127.0.0.1:18080
@@ -116,9 +112,6 @@ jobs:
         run: |
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
           BOTGUARD_REQUIRE_PACKAGES=1 scripts/release.sh "$VERSION" linux/amd64
-      - name: Build packages (macOS)
-        if: matrix.method == 'macos'
-        run: scripts/release.sh "$VERSION" darwin/arm64
       - name: Build the image
         if: matrix.method == 'docker'
         run: docker build -t "ghcr.io/dkeepersun/botguard:${VERSION#v}" --build-arg VERSION="$VERSION" .
@@ -142,10 +135,6 @@ jobs:
       - name: Install (docker)
         if: matrix.method == 'docker'
         run: sh scripts/install.sh --method docker --version "$VERSION" --dir /tmp/botguard -y
-      - name: Install (macOS)
-        if: matrix.method == 'macos'
-        run: sh scripts/install.sh --version "$VERSION" -y
-
       - name: Check the services
         run: |
           for port in 8090 8091; do
@@ -162,17 +151,6 @@ jobs:
           # Redis has the generated password: without it every command is refused.
           docker compose -f /tmp/botguard/compose.yml --env-file /tmp/botguard/.env exec -T redis redis-cli ping | tee /tmp/ping.txt
           grep -q NOAUTH /tmp/ping.txt
-      - name: Check the macOS install
-        if: matrix.method == 'macos'
-        run: |
-          botguard status
-          botguard ctl admin list | grep -q admin
-          launchctl print "gui/$(id -u)/com.botguard.gateway" | grep -q "state = running"
-          botguard restart
-          sh scripts/install.sh --version "$VERSION" -y | tee /tmp/again.log
-          grep -q 已升级 /tmp/again.log
-          botguard uninstall-launchd
-          if curl -fsS -m 2 http://127.0.0.1:8090/healthz; then exit 1; fi
       - name: Check the native install
         if: matrix.method == 'binary' || matrix.method == 'deb'
         run: |

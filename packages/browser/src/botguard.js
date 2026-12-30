@@ -51,7 +51,7 @@ const MAX_TTL_S = 600;
 const MAX_FAILURES = 3;
 // VERSION travels with every challenge request so the console can count
 // widgets too old for the newest kinds; keep it equal to package.json.
-export const VERSION = '0.5.0';
+export const VERSION = '0.5.1';
 const COOLDOWN_MS = 10_000;
 const MAX_POINTS = 400; // the gateway's slider.MaxPoints
 const MAX_GRID_CLICKS = 24; // the gateway's grid.MaxClicks

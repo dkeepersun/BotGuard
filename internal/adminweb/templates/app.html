@@ -100,6 +100,8 @@ $client = new \BotGuard\Client(
 $result = $client-&gt;verifyToken($_POST['botguard_token'] ?? null, 'login');
 if (!$result-&gt;passed()) {
     <span class="c">// 拒绝本次请求，提示用户重新验证</span>
+} elseif ($result-&gt;stepUp() !== null) {   <span class="c">// 需要 php-sdk 0.1.2 及以上</span>
+    <span class="c">// 通过，但机器人也容易拿到这类 token：再验一次（例如短信验证码），验过才放行</span>
 }</pre></div></div></div>
       <div class="card"><div class="card-head"><h2>后端 · Laravel</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-lv">复制</button>
 <pre class="snippet" id="sn-lv"><span class="c"># composer require botguard/laravel，.env：</span>

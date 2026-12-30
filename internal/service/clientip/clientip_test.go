@@ -56,3 +56,48 @@ func TestPrefix(t *testing.T) {
 		t.Error("invalid address")
 	}
 }
+
+// One environment variable can carry the whole list, or nothing.
+func TestNewAcceptsLists(t *testing.T) {
+	r, err := New([]string{"", " 127.0.0.1 , 172.16.0.0/12,::1/128"})
+	if err != nil || len(r.trusted) != 3 {
+		t.Fatalf("%v %v", r, err)
+	}
+	for ip, want := range map[string]bool{"127.0.0.1": true, "127.0.0.2": false, "172.18.0.1": true, "::1": true, "192.0.2.1": false} {
+		if got := r.isTrusted(netip.MustParseAddr(ip)); got != want {
+			t.Errorf("%s: %v", ip, got)
+		}
+	}
+	if r, err := New([]string{""}); err != nil || len(r.trusted) != 0 {
+		t.Fatalf("empty: %v %v", r, err)
+	}
+	if _, err := New([]string{"127.0.0.1,nope"}); err == nil {
+		t.Fatal("bad entry in a list accepted")
+	}
+}
+
+// A private peer forwarding for others without being trusted is reported,
+// but not on every request, and not for public peers or direct requests.
+func TestWarnsAboutUntrustedProxy(t *testing.T) {
+	r, _ := New(nil)
+	var warned []string
+	r.Warn = func(peer netip.Addr) { warned = append(warned, peer.String()) }
+	send := func(remote, xff string) {
+		req := httptest.NewRequest("POST", "/", nil)
+		req.RemoteAddr = remote
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		r.Resolve(req)
+	}
+	send("203.0.113.9:1", "1.1.1.1")
+	send("172.18.0.1:1", "")
+	if len(warned) != 0 {
+		t.Fatalf("%v", warned)
+	}
+	send("172.18.0.1:1", "198.51.100.7")
+	send("172.18.0.1:1", "198.51.100.8")
+	if len(warned) != 1 || warned[0] != "172.18.0.1" {
+		t.Fatalf("%v", warned)
+	}
+}

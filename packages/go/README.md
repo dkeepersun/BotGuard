@@ -29,17 +29,22 @@ case err != nil:
 case !res.Passed:
 	// 拒绝：token 无效、过期、已用过、不属于本应用或本 action。提示用户重新验证（res.Reason 是原因码）
 	return errCaptchaFailed
+case res.StepUp() != "":
+	// 通过，但这类 token 机器人也容易拿到：必须再验一次（例如短信验证码），验过才放行。见下文「额外验证」
+	return errNeedSMSCode
 }
 // 通过：继续执行登录 / 注册等业务
 ```
 
-需要在结果未知时重试，请自己固定 request_id（例如由业务幂等键派生），用 `Verify`：
+需要在结果未知时重试，请自己固定 request_id（由**服务端生成**并和当前用户绑定的值，例如已入库的订单号），用 `Verify`：
 
 ```go
 res, err := client.Verify(ctx, botguard.VerifyRequest{
 	AppKey: "app_xxx", Token: token, Action: "login", RequestID: orderID,
 })
 ```
+
+**request_id 不能直接用浏览器传来的值**（例如 `Idempotency-Key` 请求头）。同一个 token 配同一个 request_id 重复核验，10 分钟内都返回第一次的“通过”，这是给重试用的；如果 request_id 由客户端决定，攻击者固定它就能用一个 token 反复通过。业务是否已经执行过，要以自己的幂等记录为准。
 
 区分两类错误用 `errors.As`，或者 `botguard.IsCallerError(err)` / `botguard.IsUnknown(err)`：
 
@@ -100,7 +105,7 @@ server.AddRoutes(rest.WithMiddlewares([]rest.Middleware{login}, rest.Route{
 | `UnknownError` | 记录 error 日志，503 `{"code":"BOTGUARD_UNAVAILABLE",...}`，有 Retry-After 时透传 |
 
 - token 默认先读请求体里的表单字段 `botguard_token`，没有再读请求头 `X-BotGuard-Token`（用 fetch 提交时方便）。**不读 URL 查询参数**，以免 token 进入访问日志。JSON 请求体用 `botguard.WithTokenFrom` 自己取。
-- 字段名不同用 `botguard.WithTokenField("captcha")`；request_id 默认每个请求新生成，要和业务幂等键绑定用 `botguard.WithRequestID`。
+- 字段名不同用 `botguard.WithTokenField("captcha")`；request_id 默认每个请求新生成，要在重试时拿到同一结果，用 `botguard.WithRequestID` 返回服务端生成的值，不能返回客户端传来的值（原因见上文）。
 - 一个请求的 token 只核验一次。中间件会消耗 token，所以放在普通字段校验、登录态检查之后，业务副作用之前。
 - 日志默认写到 `slog.Default()`，可以用 `botguard.WithLogger` 换掉；`botguard.OnReject` / `botguard.OnError` 可以替换 net/http 中间件的响应。
 
