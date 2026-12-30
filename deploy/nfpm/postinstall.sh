@@ -1,11 +1,12 @@
 #!/bin/sh
 # deb 的 postinst（参数 configure [旧版本]）和 rpm 的 %post（参数 1 安装、2 升级）共用。
 # 首次安装：生成 /etc/botguard 配置和密钥、创建 botguard 用户、注册并启动 systemd 服务。
-# 升级：迁移库结构，重新渲染单元文件并重启。配置和数据不动。
+# 升级：备份，迁移库结构，重新渲染单元文件并重启，确认服务可用。配置和数据不动。
 # 环境变量（scripts/install.sh 会传入）：BOTGUARD_LISTEN、BOTGUARD_PUBLIC_ENDPOINT、BOTGUARD_NO_START=1。
 set -e
 
 BG=/opt/botguard/scripts/botguard.sh
+MARK=/opt/botguard/.upgrade-pending
 UNIT=/etc/systemd/system/botguard-gateway.service
 
 case "${1:-}" in
@@ -42,10 +43,12 @@ EOF
   exit 0
 fi
 
-# 升级：沿用原来的运行用户。
+# 失败时不让包管理器报错：dpkg 会把包留在“未配置”状态，影响这台机器上其他软件的安装。
+# 没做完的升级由 .upgrade-pending 标记，botguard status 会提示，管理后台一键升级也据此判断成败。
 if has_systemd && [ -f "$UNIT" ]; then
-  user="$(awk -F= '/^User=/{print $2; exit}' "$UNIT")"
-  "$BG" migrate || echo "迁移失败，修复后执行: sudo botguard migrate && sudo botguard restart" >&2
-  "$BG" install-systemd --user "${user:-botguard}" || echo "BotGuard 服务没有重启成功，查看日志: botguard logs gateway -n 50" >&2
+  # .upgrade-from 由 preinstall.sh 写入。
+  printf 'from=%s\n' "$(cat /opt/botguard/.upgrade-from 2>/dev/null || true)" > "$MARK"
+  rm -f /opt/botguard/.upgrade-from
+  "$BG" finish-upgrade || echo "BotGuard 升级没有完成，处理上面的问题后执行: sudo botguard finish-upgrade" >&2
 fi
 exit 0

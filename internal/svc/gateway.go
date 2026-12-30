@@ -57,7 +57,7 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 	}
 	// SQLite is migrated here; a MySQL schema waits for botguard-ctl and
 	// keeps /readyz at schema_outdated until then.
-	if _, err := migration.Prepare(context.Background(), db); err != nil {
+	if _, err := migration.Prepare(context.Background(), db, func(s string) { logx.Info(s) }); err != nil {
 		return nil, err
 	}
 	logx.Infof("database: %s %s", db.Driver, db.Name)

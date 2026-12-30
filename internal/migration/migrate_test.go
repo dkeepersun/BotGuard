@@ -445,7 +445,7 @@ func TestSQLiteConcurrentPrepare(t *testing.T) {
 	errs := make(chan error, 4)
 	for range 4 {
 		go func() {
-			_, err := Prepare(ctx, db)
+			_, err := Prepare(ctx, db, func(string) {})
 			errs <- err
 		}()
 	}

@@ -6,6 +6,8 @@
 # 同一个脚本既用于源码目录（build/rebuild/update），也随 GitHub Release 发布包分发（upgrade）。
 # 说明见 docs/deploy.md。
 set -euo pipefail
+# cron 等环境的 PATH 里没有 sbin，而 runuser、systemctl 可能在那里。
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
 # 安装脚本会把 botguard 命令链接到这里，先解开链接再定位程序目录（旧版 macOS 的 readlink 没有 -f）。
 resolve_path() {
@@ -46,6 +48,15 @@ else
   FROM_SOURCE=0
 fi
 
+# 备份目录。没有 init 过的源码目录（本机开发）放在程序目录里。
+if [[ "$OS" != Darwin && -f "$ETC_DIR/gateway.yaml" ]]; then
+  BACKUP_DIR="${BOTGUARD_BACKUP_DIR:-/var/backups/botguard}"
+else
+  BACKUP_DIR="${BOTGUARD_BACKUP_DIR:-$ROOT_DIR/backups}"
+fi
+KEEP_AUTO_BACKUPS=5
+UPGRADE_MARK="$ROOT_DIR/.upgrade-pending"
+
 # gateway 先启动、后停止：admin-web 会检查 gateway 的 /readyz。
 ALL_SERVICES="gateway admin-web"
 
@@ -83,9 +94,14 @@ usage() {
   stop [服务]           停止
   restart [服务]        重启，不重新编译
   rebuild [服务]        源码目录：编译 → 迁移库结构 → 重启
-  update [服务]         源码目录：git pull --ff-only 后执行 rebuild
+  update [服务]         源码目录：git pull --ff-only → 编译 → 备份 → 迁移 → 重启 → 确认可用
   build [服务]          源码目录：只编译到 bin/（同时编译 botguard-ctl）
-  upgrade [版本]        发布包：下载 GitHub Release（默认最新版）→ 校验 → 替换 → 迁移 → 重启
+  upgrade [版本]        发布包：下载 GitHub Release（默认最新版）→ 校验 → 备份 → 替换 → 迁移 → 重启 → 确认可用
+  finish-upgrade        接着做没有完成的升级（备份、迁移或启动失败，处理好之后执行）
+  backup                备份 SQLite 数据库和配置到 ${BACKUP_DIR}，服务不用停
+  restore [备份] [--with-config] [--no-start] [-y]
+                        从备份恢复数据库（会停止服务）；不带参数时列出备份。
+                        --with-config 同时恢复配置和密钥，--no-start 恢复后不启动
   migrate               执行 botguard-ctl migrate up
   ctl <参数...>          加载环境变量后执行 botguard-ctl，例如 ctl admin create -username admin
                         装了 systemd 服务时以服务的运行用户执行（SQLite 文件属于它）
@@ -110,6 +126,8 @@ usage() {
 环境变量:
   BOTGUARD_CONF_DIR       gateway.yaml / admin-web.yaml 所在目录
   BOTGUARD_ENV_FILE       密钥与 DSN 文件（KEY='value' 格式，不写 export）
+  BOTGUARD_BACKUP_DIR     备份目录，默认 $BACKUP_DIR
+  BOTGUARD_SKIP_BACKUP=1  update/upgrade 时跳过备份
   BOTGUARD_SKIP_MIGRATE=1 rebuild/update/upgrade 时跳过迁移
   BOTGUARD_RELEASE_BASE   upgrade 的下载地址，默认 $RELEASE_BASE
   GO_BUILD_FLAGS          额外的 go build 参数
@@ -205,8 +223,9 @@ service_url() {
   local file host port
   file="$(conf_file "$1")"
   [[ -f "$file" ]] || return 1
-  host="$(awk '/^Host:/{print $2; exit}' "$file")"
-  port="$(awk '/^Port:/{print $2; exit}' "$file")"
+  # yaml 的值可以带引号，文件也可能是 Windows 换行。
+  host="$(awk '/^Host:/{print $2; exit}' "$file" | tr -d "\"'\r")"
+  port="$(awk '/^Port:/{print $2; exit}' "$file" | tr -d "\"'\r")"
   [[ -n "$port" ]] || return 1
   case "$host" in "" | 0.0.0.0 | "::") host=127.0.0.1 ;; esac
   echo "http://$host:$port"
@@ -322,7 +341,7 @@ wait_healthy() {
   command -v curl >/dev/null 2>&1 || return 0
   url="$(service_url "$svc")" || return 0
   for _ in $(seq 1 20); do
-    if curl -fsS -m 2 "$url/healthz" >/dev/null 2>&1; then
+    if curl -fsS --noproxy '*' -m 2 "$url/healthz" >/dev/null 2>&1; then
       echo "$svc 已就绪: $url"
       return 0
     fi
@@ -332,11 +351,37 @@ wait_healthy() {
   return 1
 }
 
+# 升级和恢复之后用它确认：/healthz 只说明进程在，数据库连不上或库结构落后要看 /readyz。
+wait_ready() {
+  local svc="$1" url body=""
+  command -v curl >/dev/null 2>&1 || {
+    echo "警告: 没有 curl，不能确认 $svc 是否就绪" >&2
+    return 0
+  }
+  url="$(service_url "$svc")" || {
+    echo "读不到 $svc 的端口: $(conf_file "$svc")" >&2
+    return 1
+  }
+  for _ in $(seq 1 "${BOTGUARD_READY_TIMEOUT:-60}"); do
+    body="$(curl -s --noproxy '*' -m 3 "$url/readyz" 2>/dev/null || true)"
+    if [[ "$body" == *'"ready"'* ]]; then return 0; fi
+    sleep 1
+  done
+  echo "$svc 没有就绪: $url/readyz → ${body:-（无响应）}" >&2
+  return 1
+}
+
+all_ready() {
+  local svc rc=0
+  for svc in $1; do wait_ready "$svc" || rc=1; done
+  return "$rc"
+}
+
 readyz() {
   local url body
   command -v curl >/dev/null 2>&1 || return 0
   url="$(service_url "$1")" || return 0
-  body="$(curl -s -m 2 "$url/readyz" 2>/dev/null || true)"
+  body="$(curl -s --noproxy '*' -m 2 "$url/readyz" 2>/dev/null || true)"
   echo "  /readyz  $url → ${body:-（无响应）}"
 }
 
@@ -431,6 +476,8 @@ start() {
   ensure_built "$1"
   for svc in $1; do
     if uses_systemd "$svc"; then
+      # 连续失败达到次数限制后，要先清掉计数才能再启动。
+      $SUDO systemctl reset-failed "$(unit_name "$svc")" >/dev/null 2>&1 || true
       $SUDO systemctl start "$(unit_name "$svc")"
       wait_healthy "$svc" || true
     elif uses_launchd "$svc"; then
@@ -463,6 +510,7 @@ restart() {
   for svc in $1; do
     if uses_systemd "$svc"; then
       echo "重启 $svc ..."
+      $SUDO systemctl reset-failed "$(unit_name "$svc")" >/dev/null 2>&1 || true
       $SUDO systemctl restart "$(unit_name "$svc")"
       wait_healthy "$svc" || true
     elif uses_launchd "$svc"; then
@@ -490,9 +538,25 @@ rebuild() {
 update() {
   [[ "$FROM_SOURCE" -eq 1 ]] || die "这是发布包，升级用 scripts/botguard.sh upgrade [版本]"
   echo "拉取代码 ..."
+  local from to backup last
+  from="$(data_version)"
+  backup="$(mark_field backup)"
+  last="$(mark_field to)"
   git -C "$ROOT_DIR" pull --ff-only
   git -C "$ROOT_DIR" log -1 --format='当前版本 %h %s'
-  rebuild "$1"
+  to="$(program_version)"
+  # 重试同一个版本时沿用上次的备份；又拉到新代码时数据可能已经变了，重新备份。
+  if [[ "$to" != "$last" ]]; then
+    backup=""
+  elif [[ -n "$(mark_field from)" ]]; then
+    from="$(mark_field from)"
+  fi
+  write_mark "$from" "$to" "$backup" build
+  build "$1"
+  write_mark "$from" "$to" "$backup"
+  # 拉代码和编译用当前用户，备份、迁移和重启要 root。
+  as_root finish-upgrade
+  finish_upgrade "$1"
 }
 
 # 替换发布包里的程序和脚本；配置目录 configs/ 不动。
@@ -535,6 +599,11 @@ upgrade() {
     tag="v${want#v}"
   fi
   current="$(cat "$ROOT_DIR/VERSION" 2>/dev/null || echo 未知)"
+  if [[ "$tag" == "$current" && -f "$UPGRADE_MARK" ]]; then
+    echo "$tag 的程序已经替换，但上次升级没有完成，接着做"
+    finish_upgrade
+    return 0
+  fi
   if [[ "$tag" == "$current" ]]; then
     echo "已经是 $tag"
     return 0
@@ -553,19 +622,362 @@ upgrade() {
   for f in $UPGRADE_FILES; do
     [[ -e "$tmp/$name/$f" ]] || die "发布包缺少 ${f}，已放弃升级"
   done
+  if [[ "${BOTGUARD_SKIP_BACKUP:-}" == 1 ]]; then
+    BACKUP_PATH=""
+  else
+    make_backup auto || die "升级前备份失败，已放弃升级，没有替换程序（确定不要备份时设 BOTGUARD_SKIP_BACKUP=1）"
+  fi
+  write_mark "$(data_version)" "$tag" "$BACKUP_PATH"
   # 逐个改名替换：运行中的服务和正在执行的本脚本仍持有旧文件，不受影响。
   for f in $UPGRADE_FILES; do
     mkdir -p "$(dirname "$ROOT_DIR/$f")"
     mv -f "$tmp/$name/$f" "$ROOT_DIR/$f"
   done
   echo "程序已替换为 $tag"
+  finish_upgrade
+}
 
+# ---------- 备份与恢复（docs/deploy.md「备份与恢复」） ----------
+# 每份备份是一个目录：botguard.db（SQLite 一致快照）、config/（两个 yaml 和 botguard.env）、
+# VERSION。里面有密钥，只有 root（macOS 为当前用户）能读。
+
+# 装好的服务归 root 管：普通用户执行时换成 root，保留 BOTGUARD_ 开头的变量。
+as_root() {
+  local vars
+  if [[ "$OS" == Darwin || "$(id -u)" -eq 0 || ! -f "$ETC_DIR/gateway.yaml" ]]; then return 0; fi
+  [[ -n "$SUDO" ]] || die "需要 root 权限"
+  vars="$(compgen -e | grep '^BOTGUARD_' | paste -sd, - || true)"
+  exec $SUDO ${vars:+--preserve-env="$vars"} "$SCRIPT_PATH" "$@"
+}
+
+# 以 root 运行、而服务是另一个用户时，输出这个用户。
+other_service_user() {
+  local user
+  user="$(service_user 2>/dev/null || true)"
+  if [[ "$(id -u)" -eq 0 && -n "$user" && "$user" != "$(id -un)" ]]; then echo "$user"; fi
+}
+
+program_version() {
+  if [[ -f "$ROOT_DIR/VERSION" ]]; then
+    cat "$ROOT_DIR/VERSION"
+  else
+    git -C "$ROOT_DIR" describe --tags --always 2>/dev/null || echo unknown
+  fi
+}
+
+# 数据库现在对应的程序版本：上次升级换了程序、但还没迁移时，仍是旧版本。
+data_version() {
+  local from
+  from="$(mark_field from)"
+  if [[ -n "$from" && "$(mark_field step)" != migrated ]]; then echo "$from"; else program_version; fi
+}
+
+backup_stage() {
+  local old
+  # 上层目录可以进入但不能列出，服务用户才能写自己的那个临时目录。
+  [[ -d "$BACKUP_DIR" ]] || install -d -m 0711 "$BACKUP_DIR" || return 1
+  # 中途断电等留下的临时目录。
+  while IFS= read -r old; do rm -rf "$old"; done < <(find "$BACKUP_DIR" -maxdepth 1 -name '.tmp.*' -mtime +1 2>/dev/null)
+  mktemp -d "$BACKUP_DIR/.tmp.XXXXXX"
+}
+
+# make_backup manual|auto [版本]：版本是这份数据对应的程序版本，默认按 data_version。
+# 成功时把目录写进 BACKUP_PATH。自动备份只留最近几份，手动的不删。
+# 每一步都显式检查：调用方写成 make_backup || die，这时 set -e 不起作用。
+make_backup() {
+  local kind="$1" version="${2:-$(data_version)}" stage user name base n rc=0 f autos=()
+  BACKUP_PATH=""
+  [[ -x "$BIN_DIR/botguard-ctl" ]] || { echo "程序不存在: $BIN_DIR/botguard-ctl" >&2; return 1; }
+  stage="$(backup_stage)" || { echo "不能写备份目录 $BACKUP_DIR" >&2; return 1; }
+  user="$(other_service_user)"
+  # 服务用户只能写 db 子目录。写完先收回，再只取出数据库这一个文件：他在里面放的
+  # 符号链接等别的东西都不会被 root 碰到。
+  mkdir -m 0700 "$stage/db" || rc=1
+  if [[ "$rc" -eq 0 && -n "$user" ]]; then { chmod 0711 "$stage" && chown "$user" "$stage/db"; } || rc=1; fi
+  if [[ "$rc" -eq 0 ]]; then (load_env && run_ctl data backup -out "$stage/db/botguard.db") >/dev/null || rc=$?; fi
+  if [[ -n "$user" ]]; then { chown "$(id -u):$(id -g)" "$stage/db" && chmod 0700 "$stage"; } || rc=1; fi
+  if [[ "$rc" -eq 0 ]]; then
+    if [[ ! -f "$stage/db/botguard.db" || -L "$stage/db/botguard.db" ]]; then
+      rc=1
+    else
+      mv "$stage/db/botguard.db" "$stage/botguard.db" || rc=1
+      if [[ -n "$user" ]]; then chown "$(id -u):$(id -g)" "$stage/botguard.db" || rc=1; fi
+    fi
+  elif [[ "$rc" -eq 3 ]]; then
+    echo "这份备份只有配置，没有数据库"
+    rc=0
+  fi
+  rm -rf "$stage/db"
+  if [[ "$rc" -eq 0 ]]; then
+    mkdir "$stage/config" || rc=1
+    for f in $ALL_SERVICES; do
+      if [[ -f "$(conf_file "$f")" ]]; then install -m 0600 "$(conf_file "$f")" "$stage/config/$f.yaml" || rc=1; fi
+    done
+    install -m 0600 "$BOTGUARD_ENV_FILE" "$stage/config/botguard.env" || rc=1
+    echo "$version" > "$stage/VERSION" || rc=1
+  fi
+  base="$(date -u +%Y%m%dT%H%M%SZ)-$(printf %s "$version" | tr -cd '0-9A-Za-z.-')"
+  name="$base-$kind"
+  n=2
+  while [[ -e "$BACKUP_DIR/$name" ]]; do
+    name="$base-$n-$kind"
+    n=$((n + 1))
+  done
+  if [[ "$rc" -eq 0 ]]; then mv "$stage" "$BACKUP_DIR/$name" || rc=1; fi
+  if [[ "$rc" -ne 0 ]]; then
+    rm -rf "$stage"
+    echo "备份失败" >&2
+    return 1
+  fi
+  BACKUP_PATH="$BACKUP_DIR/$name"
+  echo "已备份到 $BACKUP_PATH"
+  # 没做完的升级要靠它记下的那份备份恢复，不算在内。
+  for f in "$BACKUP_DIR"/*-auto; do
+    if [[ -d "$f" && "$f" != "$(mark_field backup)" ]]; then autos+=("$f"); fi
+  done
+  # 文件名以时间开头，通配符展开的顺序就是从旧到新。
+  for ((n = 0; n < ${#autos[@]} - KEEP_AUTO_BACKUPS; n++)); do rm -rf "${autos[$n]}"; done
+}
+
+backup() {
+  make_backup manual || exit 1
+  echo "备份里有密钥，复制到别处时注意保管。恢复: botguard restore $(basename "$BACKUP_PATH")"
+}
+
+list_backups() {
+  local d found=0
+  for d in "$BACKUP_DIR"/*-auto "$BACKUP_DIR"/*-manual; do
+    [[ -d "$d" ]] || continue
+    found=1
+    if [[ -f "$d/botguard.db" ]]; then
+      echo "$(basename "$d")  $(du -sh "$d" | awk '{print $1}')"
+    else
+      echo "$(basename "$d")  只有配置"
+    fi
+  done
+  if [[ "$found" -eq 0 ]]; then echo "$BACKUP_DIR 里还没有备份"; fi
+}
+
+env_value() {
+  # shellcheck disable=SC1090
+  (unset "$2" && . "$1" && printf '%s' "${!2:-}")
+}
+
+# 用备份里的密钥加密的数据，现在的配置能不能解开（KEK 可能轮换过）。
+kek_matches() {
+  local want now prev k
+  want="$(env_value "$1" BOTGUARD_SECRET_KEK)"
+  now="$(env_value "$BOTGUARD_ENV_FILE" BOTGUARD_SECRET_KEK)"
+  prev="$(env_value "$BOTGUARD_ENV_FILE" BOTGUARD_SECRET_KEK_PREVIOUS)"
+  for k in "$now" ${prev//,/ }; do
+    if [[ "$k" == "$want" ]]; then return 0; fi
+  done
+  return 1
+}
+
+# 每行一个“备份里的文件|写到哪里|权限”，只列备份里有的。
+config_files() {
+  local svc
+  for svc in $ALL_SERVICES; do
+    if [[ -f "$1/config/$svc.yaml" ]]; then echo "$1/config/$svc.yaml|$(conf_file "$svc")|0644"; fi
+  done
+  if [[ -f "$1/config/botguard.env" ]]; then echo "$1/config/botguard.env|$BOTGUARD_ENV_FILE|0600"; fi
+}
+
+# 恢复配置分三步，任何一步失败（例如磁盘满）现有的文件都还是完整的：
+# 停服务之前另存原文件并写好新文件，停服务之后只做改名。
+# 原文件存为 *后缀，新文件是 *后缀.new，属主和权限跟原文件一样。
+prepare_config() {
+  local from to mode
+  while IFS='|' read -r from to mode; do
+    if [[ -e "$to" ]]; then
+      { cp -p "$to" "$to$2.tmp" && cmp -s "$to" "$to$2.tmp" && mv "$to$2.tmp" "$to$2" &&
+        cp -p "$to" "$to$2.new" && cat "$from" > "$to$2.new"; } || return 1
+    else
+      { mkdir -p "$(dirname "$to")" && install -m "$mode" "$from" "$to$2.new"; } || return 1
+    fi
+    cmp -s "$from" "$to$2.new" || return 1
+  done < <(config_files "$1")
+}
+
+switch_config() {
+  local from to mode
+  while IFS='|' read -r from to mode; do
+    mv -f "$to$2.new" "$to" || return 1
+  done < <(config_files "$1")
+}
+
+# 换回原来的配置，删掉没用上的文件。没有另存成功的说明还没换过，不动。
+undo_config() {
+  local from to mode
+  while IFS='|' read -r from to mode; do
+    if [[ -e "$to$2" ]]; then
+      mv -f "$to$2" "$to"
+    elif [[ "${3:-}" == switched && ! -e "$to$2.new" ]]; then
+      rm -f "$to"
+    fi
+    rm -f "$to$2.tmp" "$to$2.new"
+  done < <(config_files "$1")
+}
+
+restore() {
+  local dir="" with_config=0 start_now=1 yes=0 answer="" suffix user stage="" in rc=0 f
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --with-config) with_config=1 ;;
+      --no-start) start_now=0 ;;
+      -y | --yes) yes=1 ;;
+      -*) die "restore 不认识的参数: $1" ;;
+      *)
+        [[ -z "$dir" ]] || die "restore 只接受一份备份"
+        dir="$1"
+        ;;
+    esac
+    shift
+  done
+  if [[ -z "$dir" ]]; then
+    list_backups
+    echo "恢复其中一份: botguard restore <名称或目录>"
+    return 0
+  fi
+  [[ "$dir" == */* ]] || dir="$BACKUP_DIR/$dir"
+  [[ -d "$dir" ]] || die "找不到备份: $dir"
+  dir="$(cd "$dir" && pwd)"
+  [[ -f "$dir/botguard.db" || "$with_config" -eq 1 ]] || die "这份备份里没有数据库；只恢复配置请加 --with-config"
+  if [[ "$with_config" -eq 1 ]]; then
+    [[ -f "$dir/config/botguard.env" ]] || die "这份备份里没有配置"
+  else
+    [[ -e "$BOTGUARD_ENV_FILE" ]] || die "这台机器还没有配置，请加 --with-config 一起恢复"
+    if [[ -f "$dir/config/botguard.env" ]] && ! kek_matches "$dir/config/botguard.env"; then
+      die "备份里的 BOTGUARD_SECRET_KEK 和现在的配置不同，恢复后应用密钥解不开。请加 --with-config 一起恢复配置"
+    fi
+  fi
+  echo "将从 $dir 恢复（备份时的版本 $(cat "$dir/VERSION" 2>/dev/null || echo 未知)），期间服务会停止；备份之后的改动不再生效"
+  if [[ "$yes" -eq 0 ]]; then
+    [[ -t 0 ]] || die "没有终端可以确认，确定要恢复请加 -y"
+    read -r -p "继续吗？[y/N] " answer || true
+    [[ "$answer" == y || "$answer" == Y ]] || die "已取消"
+  fi
+
+  suffix=".before-restore-$(date -u +%Y%m%dT%H%M%SZ)"
+  in="$dir/botguard.db"
+  user="$(other_service_user)"
+  if [[ -f "$in" && -n "$user" ]]; then
+    # 备份只有 root 能读，先给服务用户一份副本。
+    stage="$(backup_stage)" || die "不能写备份目录 $BACKUP_DIR"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$stage'" EXIT
+    for f in botguard.db botguard.db-wal; do
+      if [[ -f "$dir/$f" ]]; then install -m 0600 -o "$user" "$dir/$f" "$stage/$f" || die "复制备份失败"; fi
+    done
+    chmod 0711 "$stage"
+    in="$stage/botguard.db"
+  fi
+  if [[ "$with_config" -eq 1 ]] && ! prepare_config "$dir" "$suffix"; then
+    undo_config "$dir" "$suffix"
+    die "写不了配置文件（磁盘满或没有权限？），没有任何改动，服务也没有停"
+  fi
+
+  stop "$ALL_SERVICES"
+  if [[ "$with_config" -eq 1 ]]; then switch_config "$dir" "$suffix" || rc=1; fi
+  if [[ "$rc" -eq 0 && -f "$in" ]]; then (load_env && run_ctl data restore -in "$in") || rc=$?; fi
+  if [[ "$rc" -ne 0 ]]; then
+    if [[ "$with_config" -eq 1 ]]; then undo_config "$dir" "$suffix" switched; fi
+    echo "恢复失败，原来的数据没有改动，重新启动服务" >&2
+    (start "$ALL_SERVICES") || true
+    exit 1
+  fi
+  if [[ "$with_config" -eq 1 ]]; then echo "已恢复配置，原来的文件另存为 *$suffix"; fi
+  if [[ "$start_now" -eq 0 ]]; then
+    echo "服务没有启动，完成后执行: botguard start"
+    return 0
+  fi
+  # 备份来自旧版本时，库结构要先跟上现在的程序。备份还在，不用再留快照。
+  if ! (export BOTGUARD_SKIP_SNAPSHOT=1 && migrate); then die "数据已恢复，但迁移失败，服务没有启动"; fi
+  (start "$ALL_SERVICES") || true
+  all_ready "$ALL_SERVICES" || die "数据已恢复，但服务没有就绪，查看日志: botguard logs gateway -n 50"
+  echo "恢复完成"
+}
+
+# ---------- 完成升级 ----------
+# 替换程序之前写下 UPGRADE_MARK，服务确认可用后才删除。它还在就说明升级没做完，
+# 这时重新执行升级命令会从备份、迁移这一步接着做，而不是只说“已经是最新版”。
+
+mark_field() {
+  sed -n "s/^$1=//p" "$UPGRADE_MARK" 2>/dev/null | head -n 1 || true
+}
+
+# write_mark <旧版本> <新版本> <备份> [step]：step=build 表示源码已更新、程序还没编译好，
+# step=migrated 表示数据库已经迁移，只差重启和确认。
+write_mark() {
+  printf 'from=%s\nto=%s\nbackup=%s\nstep=%s\n' "$1" "$2" "$3" "${4:-}" > "$UPGRADE_MARK"
+}
+
+# 服务当前的进程号，没在运行时为空。用来确认重启真的换了进程。
+service_pid() {
+  local pid
+  if uses_systemd "$1"; then
+    pid="$(systemctl show -p MainPID "$(unit_name "$1")" 2>/dev/null | cut -d= -f2)"
+  elif uses_launchd "$1"; then
+    pid="$(launchd_field "$1" pid)"
+  else
+    pid="$(running_pid "$1" || true)"
+  fi
+  if [[ "$pid" != 0 ]]; then echo "$pid"; fi
+}
+
+# finish_upgrade [服务]：程序已经是新版本，备份 → 迁移 → 重启 → 确认可用。
+finish_upgrade() {
+  local services="${1:-$ALL_SERVICES}" backup from to user svc before="" step retry="botguard finish-upgrade"
+  step="$(mark_field step)"
+  [[ "$step" != build ]] || die "代码已更新，但还没有编译成功。处理后重新执行: botguard update"
+  if [[ "$OS" != Darwin ]]; then retry="sudo $retry"; fi
+  from="$(mark_field from)"
+  # 包的安装后脚本不写 to；源码目录由 root 执行时 git 可能拒绝读取版本，用记下的。
+  to="$(mark_field to)"
+  if [[ "$FROM_SOURCE" -eq 0 || -z "$to" ]]; then
+    [[ -z "$to" || "$to" == "$(program_version)" ]] || die "程序没有全部替换成 ${to}，请重新执行: botguard upgrade $to"
+    to="$(program_version)"
+  fi
+  backup="$(mark_field backup)"
+  if [[ "${BOTGUARD_SKIP_BACKUP:-}" == 1 ]]; then
+    echo "跳过备份（BOTGUARD_SKIP_BACKUP=1）"
+  elif [[ -n "$backup" && -d "$backup" ]]; then
+    echo "升级前的备份: $backup"
+  else
+    make_backup auto "$from" || die "升级前备份失败，没有迁移，也没有重启，正在运行的服务不受影响。处理后执行: ${retry}（确定不要备份时设 BOTGUARD_SKIP_BACKUP=1）"
+    backup="$BACKUP_PATH"
+  fi
+  write_mark "$from" "$to" "$backup" "$step"
   if [[ "${BOTGUARD_SKIP_MIGRATE:-}" == 1 ]]; then
     echo "跳过迁移（BOTGUARD_SKIP_MIGRATE=1）"
   else
-    migrate
+    # 先迁移再重启：新版 gateway 在库结构落后时 /readyz 返回 schema_outdated。
+    if ! (
+      if [[ -f "$backup/botguard.db" ]]; then export BOTGUARD_SKIP_SNAPSHOT=1; fi
+      migrate
+    ); then
+      die "数据库迁移失败，没有重启，正在运行的服务仍是旧版本。处理后执行: $retry"
+    fi
   fi
-  restart "$ALL_SERVICES"
+  write_mark "$from" "$to" "$backup" migrated
+  for svc in $services; do before="$before $svc=$(service_pid "$svc")"; done
+  if [[ -f "$ROOT_DIR/PACKAGED" ]] && user="$(service_user)"; then
+    # deb/rpm：重新生成单元文件，沿用原来的运行用户。出错由下面的检查发现。
+    BOTGUARD_FINISHING=1 "$SCRIPT_PATH" install-systemd --user "$user" || true
+  else
+    (restart "$services") || true
+  fi
+  all_ready "$services" || die "新版本 $to 没有就绪，升级没有完成。查看日志: botguard logs gateway -n 50。处理后执行: $retry${backup:+；升级前的备份在 $backup}"
+  # 没能重启时，旧进程同样会回答“就绪”。
+  for svc in $services; do
+    case "$before " in
+      *" $svc= "*) ;;
+      *" $svc=$(service_pid "$svc") "*) die "$svc 没有重启，运行的仍是旧程序，升级没有完成（原因见上面的输出）。处理后执行: $retry" ;;
+    esac
+  done
+  rm -f "$UPGRADE_MARK"
+  echo "已升级到 $to"
 }
 
 # ---------- 管理后台一键升级（docs/admin.md「一键升级」） ----------
@@ -612,7 +1024,7 @@ version_newer() {
 }
 
 self_update() {
-  local user raw target="" by current latest started log rc=0 installed svc
+  local user raw target="" by current latest started log rc=0 installed resume=0
   [[ "$OS" == Linux && "$(id -u)" -eq 0 ]] || die "self-update 由 botguard-update.service 以 root 执行"
   [[ "$FROM_SOURCE" -eq 0 ]] || die "源码部署不支持一键升级，用 botguard update"
   user="$(service_user)" || die "没有安装 systemd 服务"
@@ -648,11 +1060,18 @@ self_update() {
   latest="${latest##*/}"
   [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || latest=""
   [[ "$latest" == "$target" ]] || update_fail "$target 不是 GitHub 上的最新正式版本（最新：${latest:-查询失败}）"
-  version_newer "$target" "$current" || update_fail "$target 不比当前的 $current 新"
+  # 程序已替换但升级没做完时，可以再次提交同一个版本。
+  if [[ "$target" == "$current" && -f "$UPGRADE_MARK" ]]; then
+    resume=1
+    current="$(mark_field from)"
+  fi
+  [[ "$resume" -eq 1 ]] || version_newer "$target" "$current" || update_fail "$target 不比当前的 $current 新"
 
   update_status running "$current" "$target" "$by" "正在安装 ${target}，完成后会重启服务" "$started" ""
-  if [[ "$(install_method)" == package ]]; then
-    # 包的安装后脚本会迁移数据库并重启服务。
+  if [[ "$resume" -eq 1 ]]; then
+    "$SCRIPT_PATH" finish-upgrade >> "$log" 2>&1 || rc=$?
+  elif [[ "$(install_method)" == package ]]; then
+    # 包的安装后脚本会备份、迁移数据库并重启服务。
     if command -v dnf >/dev/null 2>&1; then
       dnf -y --refresh --setopt=install_weak_deps=False install "botguard-${target#v}" >> "$log" 2>&1 || rc=$?
     elif command -v apt-get >/dev/null 2>&1; then
@@ -662,15 +1081,15 @@ self_update() {
       update_fail "找不到 dnf 或 apt-get"
     fi
   else
-    # 子 shell：upgrade 出错时只退出它，这里还能记下失败。
-    (upgrade "$target") >> "$log" 2>&1 || rc=$?
+    # 单独的进程：写成 (upgrade) || rc=$? 时里面的 set -e 不起作用，出错后会接着往下执行。
+    "$SCRIPT_PATH" upgrade "$target" >> "$log" 2>&1 || rc=$?
   fi
   [[ "$rc" -eq 0 ]] || update_fail "安装失败（退出码 ${rc}），见日志"
   installed="$(cat "$ROOT_DIR/VERSION" 2>/dev/null || echo 未知)"
   [[ "$installed" == "$target" ]] || update_fail "安装后版本是 ${installed}，不是 $target"
-  for svc in $ALL_SERVICES; do
-    wait_healthy "$svc" >> "$log" 2>&1 || update_fail "$svc 升级后没有正常启动，查看: journalctl -u $(unit_name "$svc") -n 50"
-  done
+  # 包的安装后脚本失败时包管理器仍可能返回成功，以标记为准。
+  [[ ! -f "$UPGRADE_MARK" ]] || update_fail "程序已更新，但备份、迁移或启动检查没有通过，见日志；处理后可以重试"
+  all_ready "$ALL_SERVICES" >> "$log" 2>&1 || update_fail "升级后服务没有就绪，见日志"
   echo "完成: 已升级到 $target" >> "$log"
   update_status succeeded "$current" "$target" "$by" "已升级到 $target" "$started" "$(now_utc)"
 }
@@ -726,6 +1145,9 @@ uninstall_updater() {
 
 status() {
   local svc pid state
+  if [[ -f "$UPGRADE_MARK" && -z "${BOTGUARD_FINISHING:-}" ]]; then
+    echo "注意: 升级到 $(mark_field to) 没有完成，处理后执行 botguard finish-upgrade" >&2
+  fi
   if [[ -x "$BIN_DIR/gateway" ]]; then
     echo "版本 $("$BIN_DIR/gateway" -version 2>/dev/null | cut -d' ' -f2-)"
   fi
@@ -1198,6 +1620,20 @@ main() {
     upgrade)
       [[ $# -le 1 ]] || die "upgrade 只接受一个版本参数"
       upgrade "${1:-latest}"
+      ;;
+    finish-upgrade)
+      [[ $# -eq 0 ]] || die "finish-upgrade 不接受参数"
+      as_root finish-upgrade
+      if [[ -f "$UPGRADE_MARK" ]]; then finish_upgrade; else echo "没有未完成的升级"; fi
+      ;;
+    backup)
+      [[ $# -eq 0 ]] || die "backup 不接受参数"
+      as_root backup
+      backup
+      ;;
+    restore)
+      as_root restore "$@"
+      restore "$@"
       ;;
     ctl) ctl "$@" ;;
     logs) logs "$@" ;;

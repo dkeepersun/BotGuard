@@ -137,21 +137,21 @@
 
 ### 一键升级
 
-deb/rpm 包和发布包安装的 Linux 服务器（systemd），「系统状态 → 版本更新」有「升级到 vX.Y.Z」按钮，超级管理员再次输入密码后提交。之后自动完成：下载并校验、替换程序、迁移数据库、重启 gateway 和管理后台，进度页实时显示状态和日志；整个过程通常一分钟以内，期间验证服务短暂不可用。每次提交记一条审计日志（操作「一键升级」）。
+deb/rpm 包和发布包安装的 Linux 服务器（systemd），「系统状态 → 版本更新」有「升级到 vX.Y.Z」按钮，超级管理员再次输入密码后提交。之后自动完成：下载并校验、备份、替换程序、迁移数据库、重启 gateway 和管理后台、确认两个服务都就绪，进度页实时显示状态和日志；整个过程通常一分钟以内，期间验证服务短暂不可用。每次提交记一条审计日志（操作「一键升级」）。
 
 管理后台本身不升级：它以 `botguard` 用户运行，没有替换程序和重启服务的权限。分工如下：
 
 1. 管理后台把请求（只有版本号和操作人）写到 `/var/lib/botguard/update-request`；
 2. `botguard-update.path` 发现文件后，以 root 启动 `botguard-update.service`，执行 `botguard self-update`；
-3. `self-update` 以 `botguard` 用户的身份读取并删除请求，只接受 GitHub 上的最新正式版本、而且比当前版本新的版本号，管理后台被攻破也不能指定旧版本、预发布或其他内容；
-4. deb/rpm 安装用 `dnf` / `apt-get` 升级（包管理器校验 GPG 签名，包的安装后脚本负责迁移和重启）；发布包安装用 `botguard upgrade`（校验 `checksums.txt`）；
+3. `self-update` 以 `botguard` 用户的身份读取并删除请求，只接受 GitHub 上的最新正式版本、而且比当前版本新的版本号（上次没做完的升级可以再次提交同一版本），管理后台被攻破也不能指定旧版本、预发布或其他内容；
+4. deb/rpm 安装用 `dnf` / `apt-get` 升级（包管理器校验 GPG 签名，包的安装后脚本负责备份、迁移和重启）；发布包安装用 `botguard upgrade`（校验 `checksums.txt`）；
 5. 状态和日志写在 `/var/lib/botguard-update/`（root 所有，`botguard` 组只读），管理后台据此显示进度。服务重启后，进度页自动恢复并显示新版本。
 
 说明：
 
 - 这两个单元由 `botguard install-systemd` 安装（deb/rpm 包安装和升级时会自动执行）；源码、Docker 和 macOS 安装没有一键升级，页面上显示升级命令。不想提供按钮时，在 `admin-web.yaml` 设 `Update.OneClick: false`。
 - 按钮只升级管理后台所在的这台服务器；其他运行 gateway 的服务器，在各自服务器上执行升级命令。
-- 迁移只能向前，升级后不能退回旧版本。升级失败时进度页显示原因和日志末尾，`/var/lib/botguard-update/update.log` 是完整日志。
+- 升级失败时进度页显示原因和日志末尾，`/var/lib/botguard-update/update.log` 是完整日志。备份或迁移失败时不重启，旧版本继续服务；处理后再次提交，或在服务器上执行 `sudo botguard finish-upgrade`。退回旧版本见 [deploy.md](deploy.md)「退回旧版本」。
 - 提交后 2 分钟没有被处理，说明服务器上的 `botguard-update.path` 没有运行，页面会提示。可以用 `sudo systemctl status botguard-update.path` 查看，或重新执行 `sudo botguard install-systemd --user botguard` 恢复。
 
 ## 4. 统计数据从哪来

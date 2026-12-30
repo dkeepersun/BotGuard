@@ -32,7 +32,7 @@
     {{if can .Me "system.manage"}}
       {{if $u.Stalled}}<div class="alert warn mt"><span>升级请求 2 分钟内没有被处理，服务器上的升级服务（botguard-update.path）可能没有运行。请在服务器上执行 <code>sudo systemctl status botguard-update.path</code> 查看，或重新执行 <code>sudo botguard install-systemd --user botguard</code> 恢复，然后重新提交。</span></div>{{end}}
       {{if $u.Busy}}<div class="alert info alert-act mt"><span><b>升级进行中。</b>完成后服务会自动重启。</span><a class="btn sm primary" href="/system/upgrade">查看进度</a></div>
-      {{else if $u.CanUpgrade}}<div class="alert info alert-act mt"><span>可以一键升级到 <b>{{$u.State.Latest.Tag}}</b>：下载、校验、迁移数据库，然后重启 gateway 和管理后台（约 1 分钟，期间验证服务短暂中断）。</span><button class="btn sm primary" data-open="dlg-upgrade">升级到 {{$u.State.Latest.Tag}}</button></div>{{end}}
+      {{else if $u.CanUpgrade}}<div class="alert info alert-act mt"><span>可以一键升级到 <b>{{$u.State.Latest.Tag}}</b>：下载、校验、备份、迁移数据库，然后重启 gateway 和管理后台（约 1 分钟，期间验证服务短暂中断）。</span><button class="btn sm primary" data-open="dlg-upgrade">升级到 {{$u.State.Latest.Tag}}</button></div>{{end}}
     {{end}}
     {{if and $u.Enabled (not $u.State.Current)}}<div class="alert info mt">这是开发构建（源码编译），没有正式版本号，不和发布版本比较；源码部署用 <code>sudo botguard update</code> 升级。</div>{{end}}
     {{if or $u.State.Newer $u.Mixed}}<div class="alert info mt"><span>{{if $u.Upgrade}}其他服务器的{{end}}升级方法：deb / rpm 安装执行 <code>sudo dnf upgrade botguard</code> 或 <code>sudo apt upgrade</code>；发布包安装执行 <code>sudo botguard upgrade</code>；Docker 重新执行安装命令。多台服务器逐台升级，每台的 gateway 和管理后台保持同一版本。</span></div>{{end}}
@@ -49,7 +49,7 @@
 <dialog class="modal" id="dlg-upgrade"><form method="post" action="/system/upgrade">{{template "csrf" .CSRF}}<input type="hidden" name="version" value="{{$u.State.Latest.Tag}}">
   <div class="m-head"><h3>升级到 {{$u.State.Latest.Tag}}</h3><button type="button" class="x" data-close aria-label="关闭">×</button></div>
   <div class="m-body">
-    <div class="alert warn" style="margin:0"><span>升级会重启这台服务器上的 gateway 和管理后台，期间验证服务短暂不可用；数据库迁移只能向前，升级后不能退回旧版本。{{if $u.State.Latest.URL}}升级前请先看<a href="{{$u.State.Latest.URL}}" target="_blank" rel="noopener noreferrer">更新说明</a>。{{end}}</span></div>
+    <div class="alert warn" style="margin:0"><span>升级会重启这台服务器上的 gateway 和管理后台，期间验证服务短暂不可用；升级前自动备份数据库和配置（MySQL 数据库除外，请先自行备份），要退回旧版本只能从备份恢复。{{if $u.State.Latest.URL}}升级前请先看<a href="{{$u.State.Latest.URL}}" target="_blank" rel="noopener noreferrer">更新说明</a>。{{end}}</span></div>
     <div class="form-row"><label>当前密码</label><input class="input" type="password" name="password" required autocomplete="current-password"></div>
   </div>
   <div class="m-foot"><button type="button" class="btn" data-close>取消</button><button class="btn primary">开始升级</button></div></form></dialog>

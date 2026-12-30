@@ -34,12 +34,12 @@ jobs:
         with:
           node-version: "22"
       - run: make check
-      - run: shellcheck -S warning scripts/install.sh scripts/botguard.sh scripts/release.sh scripts/build-repo.sh deploy/nfpm/*.sh
+      - run: shellcheck -S warning scripts/install.sh scripts/botguard.sh scripts/release.sh scripts/build-repo.sh scripts/test/*.sh deploy/nfpm/*.sh
       # macOS 的 bash 3.2 在非 UTF-8 环境下把 "$VAR（" 里全角字符的字节读成变量名的一部分，
       # 变量后面紧跟中文时要写成 ${VAR}。
       - name: No $VAR directly followed by non-ASCII
         run: |
-          if grep -nP '\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f])' scripts/*.sh deploy/nfpm/*.sh; then
+          if grep -nP '\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f])' scripts/*.sh scripts/test/*.sh deploy/nfpm/*.sh; then
             echo "::error::变量后面紧跟非 ASCII 字符，请改成 \${VAR}"
             exit 1
           fi
@@ -169,3 +169,52 @@ jobs:
           sudo apt-get remove -y botguard
           if systemctl cat botguard-gateway >/dev/null 2>&1; then exit 1; fi
           sudo test -f /etc/botguard/botguard.env
+
+  # 备份失败、迁移失败、新版本起不来、损坏的备份等情况，用真实程序在临时目录里演练。
+  upgrade-failures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update -qq && sudo apt-get install -y redis-server && sudo systemctl stop redis-server
+      - run: scripts/test/upgrade_test.sh
+
+  # 从最新的正式版真实升级，再从备份恢复、退回正式版。
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [binary, deb, docker]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        if: matrix.method != 'docker'
+        with:
+          go-version-file: go.mod
+      - name: Find the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          from="$(gh release view --repo dkeepersun/BotGuard --json tagName --jq .tagName)"
+          echo "FROM=$from" | tee -a "$GITHUB_ENV"
+      - name: Build three newer versions
+        if: matrix.method != 'docker'
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
+          for v in v99.0.0 v99.0.1 v99.0.2; do
+            BOTGUARD_REQUIRE_PACKAGES=1 scripts/release.sh "$v" linux/amd64
+            mkdir -p /tmp/pkgs && mv dist "/tmp/pkgs/$v"
+          done
+      - name: Upgrade, back up, restore, go back
+        if: matrix.method != 'docker'
+        run: scripts/test/upgrade_system_test.sh "${{ matrix.method }}" "$FROM" /tmp/pkgs
+      - name: Upgrade, back up, restore (docker)
+        if: matrix.method == 'docker'
+        run: |
+          docker build -t ghcr.io/dkeepersun/botguard:99.0.0 --build-arg VERSION=v99.0.0 .
+          scripts/test/upgrade_docker_test.sh "$FROM" v99.0.0

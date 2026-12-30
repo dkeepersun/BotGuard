@@ -13,3 +13,5 @@ vendor/
 /examples/demo/lan/*.png
 /data/
 /logs/
+/backups/
+/.upgrade-pending

@@ -12,4 +12,5 @@ esac
 if [ -d /run/systemd/system ] && [ -x /opt/botguard/scripts/botguard.sh ]; then
   /opt/botguard/scripts/botguard.sh uninstall-systemd || true
 fi
+rm -f /opt/botguard/.upgrade-pending /opt/botguard/.upgrade-from
 exit 0

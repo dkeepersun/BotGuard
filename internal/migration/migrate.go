@@ -28,6 +28,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -441,12 +443,27 @@ func (r *Runner) up(ctx context.Context, q querier) ([]Migration, error) {
 	return done, nil
 }
 
+// SkipSnapshotEnv turns off the copy taken before migrating SQLite: the
+// upgrade script sets it after making its own backup.
+const SkipSnapshotEnv = "BOTGUARD_SKIP_SNAPSHOT"
+
+// keepSnapshots is how many pre-migration copies stay next to the database.
+const keepSnapshots = 3
+
 // Prepare brings a SQLite database up to date at startup: BotGuard owns the
 // file and there is no separate install step. MySQL schemas are left to
 // "botguard-ctl migrate up", so an upgrade stays an explicit operator step.
-func Prepare(ctx context.Context, db *store.DB) ([]Migration, error) {
+//
+// A failed snapshot is only reported through warn: SQLite migrations roll
+// back as a whole, and staying down for want of disk space would be worse.
+func Prepare(ctx context.Context, db *store.DB, warn func(string)) ([]Migration, error) {
 	if db.Driver != store.SQLite {
 		return nil, nil
+	}
+	if path, err := Snapshot(ctx, db); err != nil {
+		warn(fmt.Sprintf("迁移前备份数据库失败，继续迁移：%v", err))
+	} else if path != "" {
+		warn("迁移前已备份数据库到 " + path)
 	}
 	raw, err := db.Raw()
 	if err != nil {
@@ -458,4 +475,81 @@ func Prepare(ctx context.Context, db *store.DB) ([]Migration, error) {
 	}
 	defer r.Close()
 	return r.Up(ctx)
+}
+
+// Snapshot copies a SQLite database that has pending migrations to
+// backups/before-NNNN.db next to it, where NNNN is the first pending
+// version, and returns the path. It does nothing (and returns "") for a new
+// or up-to-date database. This covers every way of upgrading, including
+// Docker, where no script runs before the new version starts.
+func Snapshot(ctx context.Context, db *store.DB) (string, error) {
+	if db.Driver != store.SQLite || os.Getenv(SkipSnapshotEnv) == "1" {
+		return "", nil
+	}
+	ms, err := Load(db.Driver)
+	if err != nil {
+		return "", err
+	}
+	return snapshot(ctx, db, ms)
+}
+
+func snapshot(ctx context.Context, db *store.DB, ms []Migration) (string, error) {
+	raw, err := db.Raw()
+	if err != nil {
+		return "", err
+	}
+	applied, err := Applied(ctx, raw, db.Driver)
+	if err != nil || applied == 0 {
+		return "", err
+	}
+	next := 0
+	for _, m := range ms {
+		if m.Version > applied {
+			next = m.Version
+			break
+		}
+	}
+	if next == 0 {
+		return "", nil
+	}
+	dir := filepath.Join(filepath.Dir(db.Name), "backups")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, fmt.Sprintf("before-%04d.db", next))
+	// Not named after the process: containers sharing a volume reuse PIDs.
+	stale, _ := filepath.Glob(filepath.Join(dir, ".tmp-*"))
+	for _, s := range stale {
+		if st, err := os.Stat(s); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(s)
+		}
+	}
+	work, err := os.MkdirTemp(dir, ".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+	tmp := filepath.Join(work, "copy.db")
+	if err := store.Snapshot(ctx, db, tmp); err != nil {
+		return "", err
+	}
+	// The gateway and the console start together: if the other one migrated
+	// before this copy was made, the copy is not a pre-migration one.
+	if now, err := Applied(ctx, raw, db.Driver); err != nil {
+		return "", err
+	} else if now != applied {
+		return "", nil
+	}
+	if err := os.Rename(tmp, out); err != nil {
+		return "", err
+	}
+	old, _ := filepath.Glob(filepath.Join(dir, "before-[0-9][0-9][0-9][0-9].db"))
+	sort.Strings(old)
+	for len(old) > keepSnapshots {
+		if old[0] != out {
+			_ = os.Remove(old[0])
+		}
+		old = old[1:]
+	}
+	return out, nil
 }

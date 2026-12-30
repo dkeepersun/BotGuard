@@ -3,6 +3,8 @@ package ctl
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -231,5 +233,44 @@ func TestAdminCommands(t *testing.T) {
 	}
 	if strings.Contains(list, pw) {
 		t.Fatal("password listed")
+	}
+}
+
+func TestBackupAndRestoreCommands(t *testing.T) {
+	dir := t.TempDir()
+	path, bak := filepath.Join(dir, "bg.db"), filepath.Join(dir, "bak.db")
+	r := newRunner(t, store.Config{DataSource: path})
+	r.run(3, "data", "backup", "-out", bak)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("backup created an empty database")
+	}
+	r.run(0, "app", "create", "-name", "before")
+	r.run(0, "data", "backup", "-out", bak)
+	r.run(1, "data", "backup", "-out", bak)
+	r.run(0, "app", "create", "-name", "after")
+	// This process still has the database open; services would too.
+	if out := r.run(1, "data", "restore", "-in", bak); !strings.Contains(out, "正在使用中") {
+		t.Fatal(out)
+	}
+	moved := filepath.Join(dir, "elsewhere", "bg.db")
+	r = newRunner(t, store.Config{DataSource: moved})
+	r.run(0, "data", "restore", "-in", bak)
+	if out := r.run(0, "app", "list"); !strings.Contains(out, "before") || strings.Contains(out, "after") {
+		t.Fatal(out)
+	}
+	other := filepath.Join(dir, "other.db")
+	db, err := store.Open(store.Config{Driver: "sqlite", DataSource: other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecCtx(context.Background(), "CREATE TABLE t (k TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.run(1, "data", "restore", "-in", other); !strings.Contains(out, "不是 BotGuard") {
+		t.Fatal(out)
+	}
+	my := newRunner(t, store.Config{Driver: "mysql", DataSource: "u:p@tcp(127.0.0.1:1)/x"})
+	if out := my.run(3, "data", "backup", "-out", filepath.Join(dir, "x.db")); !strings.Contains(out, "mysqldump") {
+		t.Fatal(out)
 	}
 }
