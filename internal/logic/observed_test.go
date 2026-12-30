@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dkeepersun/BotGuard/internal/domain"
+	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/pow"
 	"github.com/dkeepersun/BotGuard/internal/service/risk"
 )
@@ -188,6 +189,8 @@ func TestAttackMode(t *testing.T) {
 	if c := h.issueFor(t, "adaptive", clean(), false); c.Kind != domain.KindInvisible {
 		t.Fatalf("before: %s", c.Kind)
 	}
+	target := func(action string) string { return h.issueFor(t, action, clean(), false).Params.Target }
+	quiet := map[string]string{"login": target("login"), "slide": target("slide")}
 	for i := 0; i < 3; i++ {
 		h.ip = netip.AddrFrom4([4]byte{203, 0, byte(113 + i), 7})
 		c := h.issueFor(t, "slide", clean(), false)
@@ -206,6 +209,13 @@ func TestAttackMode(t *testing.T) {
 	}
 	if v, _ := h.verify(out.Token, "adaptive", "r-attack"); !slices.Contains(v.RiskReasons, risk.ReasonAppUnderAttack) {
 		t.Fatalf("reasons: %v", v.RiskReasons)
+	}
+	// Always and never showing a picture leave no step to raise for low risk:
+	// the proof of work gets harder instead.
+	for action, before := range quiet {
+		if now := target(action); now >= before {
+			t.Errorf("%s: PoW target %s under attack, %s before", action, now, before)
+		}
 	}
 	// Other apps are unaffected; the flag lapses after the hold.
 	if out, _, err := h.g.Issue(context.Background(), IssueInput{AppKey: appB, Action: "adaptive", Origin: "https://b.example", ClientIP: h.ip, Signals: clean()}); err != nil || out.Kind != domain.KindInvisible {
@@ -337,5 +347,218 @@ func TestSignalCounters(t *testing.T) {
 	evs, _ := h.g.Stats.Events(context.Background(), 1, 1)
 	if len(evs) != 1 || !slices.Contains(evs[0].Reasons, risk.ReasonIPChanged) {
 		t.Fatalf("solve event: %+v", evs)
+	}
+}
+
+// One client network cannot put an app under attack however many wrong
+// answers it sends, and wrong proofs do not count at all.
+func TestAttackModeNeedsManyNetworks(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	h.g.Settings.AttackFailures, h.g.Settings.AttackRatioPercent, h.g.Settings.AttackHold = 20, 50, 15*time.Minute
+	h.g.Settings.FailureBlockThreshold = 0
+	wrong := func(ip netip.Addr, badProof bool) {
+		t.Helper()
+		h.ip = ip
+		c := h.issueFor(t, "slide", clean(), false)
+		want := "ANSWER_INVALID"
+		nonces, _ := pow.Solve(c.Algorithm, c.ChallengeID, c.Params)
+		if badProof {
+			want = "PROOF_INVALID"
+			for n := 0; pow.Verify(c.Algorithm, c.ChallengeID, c.Params, nonces) == nil; n++ {
+				for j := range nonces {
+					nonces[j] = strconv.Itoa(n)
+				}
+			}
+		}
+		_, _, err := h.g.Solve(context.Background(), SolveInput{AppKey: appA, Challenge: c.Challenge, Nonces: nonces,
+			Origin: originA, ClientIP: ip, Answer: &SliderAnswer{X: 10, Trajectory: humanDrag(10)}, Signals: clean()})
+		if code(err) != want {
+			t.Fatalf("got %v, want %s", err, want)
+		}
+	}
+	attacked := func() bool {
+		on, err := h.g.State.UnderAttack(context.Background(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return on
+	}
+	for i := range 40 {
+		wrong(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), false)
+	}
+	if attacked() {
+		t.Fatal("one network put the app under attack")
+	}
+	for i := range 40 {
+		wrong(netip.AddrFrom4([4]byte{198, 51, byte(i), 1}), true)
+	}
+	if attacked() {
+		t.Fatal("wrong proofs put the app under attack")
+	}
+	// Nine more networks at the cap of two each reach twenty.
+	for i := range 9 {
+		wrong(netip.AddrFrom4([4]byte{192, 0, byte(i), 1}), false)
+		if attacked() {
+			t.Fatalf("under attack after %d networks", i+1)
+		}
+		wrong(netip.AddrFrom4([4]byte{192, 0, byte(i), 1}), false)
+	}
+	if !attacked() {
+		t.Fatal("ten networks did not put the app under attack")
+	}
+}
+
+// Only the request that spends a challenge's one attempt is listed as an
+// event; replaying an expired or used challenge is counted, rate limited and
+// leaves the real events in the queue.
+func TestReplaysLeaveNoEvents(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	h.g.Settings.SolvePerIPPerMinute = 5
+	events := func() int {
+		evs, err := h.g.Stats.Events(context.Background(), 1, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(evs)
+	}
+	replay := func(c *IssueOutput, ip string, want string) {
+		t.Helper()
+		limited := 0
+		for range 20 {
+			_, _, err := h.g.Solve(context.Background(), SolveInput{AppKey: appA, Challenge: c.Challenge,
+				Nonces: make([]string, c.Params.Puzzles), Origin: originA, ClientIP: netip.MustParseAddr(ip), Signals: clean()})
+			switch code(err) {
+			case "RATE_LIMITED":
+				limited++
+			case want:
+			default:
+				t.Fatalf("replay: %v, want %s", err, want)
+			}
+		}
+		if limited != 15 {
+			t.Fatalf("%s: %d of 20 rate limited, want 15", want, limited)
+		}
+	}
+	c := h.issueFor(t, "login", clean(), false)
+	if _, err := h.solveFrom(c, h.ip, nil, clean()); err != nil {
+		t.Fatal(err)
+	}
+	if n := events(); n != 1 {
+		t.Fatalf("%d events after one solve", n)
+	}
+	replayUsed := func(ip string) {
+		nonces, _ := pow.Solve(c.Algorithm, c.ChallengeID, c.Params)
+		_, _, err := h.g.Solve(context.Background(), SolveInput{AppKey: appA, Challenge: c.Challenge, Nonces: nonces,
+			Origin: originA, ClientIP: netip.MustParseAddr(ip), Signals: clean()})
+		if code(err) != "CHALLENGE_USED" {
+			t.Fatalf("used: %v", err)
+		}
+	}
+	replayUsed("203.0.113.1")
+	h.clock = h.clock.Add(10 * time.Minute)
+	replay(c, "203.0.113.2", "CHALLENGE_EXPIRED")
+	if n := events(); n != 1 {
+		t.Fatalf("%d events after replays, want the real one only", n)
+	}
+	hours, err := h.g.Stats.Hours(context.Background(), 1, h.clock.Add(-time.Hour), h.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expired int64
+	for _, hr := range hours {
+		expired += hr.Counts["solve_fail:CHALLENGE_EXPIRED"]
+	}
+	if expired != 5 {
+		t.Fatalf("expired replays counted %d times, want 5", expired)
+	}
+}
+
+// A challenge that started without a click carries no pointer to compare, so
+// a touch answer gets the touch rules; one requested with a mouse click
+// still holds a touch claim to the mouse rules.
+func TestAutoStartTouchAnswer(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	auto := clean()
+	auto.Activation, auto.PointerMovesBeforeClick = risk.ActivationAuto, 0
+	drag := &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)}
+	for name, c := range map[string]struct {
+		issue    *risk.Signals
+		mismatch bool
+	}{"auto start": {auto, false}, "mouse click": {clean(), true}} {
+		out, err := h.solveFrom(h.issueFor(t, "slide", c.issue, false), h.ip, drag, touch())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		v, _ := h.verify(out.Token, "slide", "r-"+strconv.FormatBool(c.mismatch))
+		if got := slices.Contains(v.RiskReasons, risk.ReasonPointerMismatch); got != c.mismatch {
+			t.Errorf("%s: %v", name, v.RiskReasons)
+		}
+		if got := slices.Contains(v.RiskReasons, risk.ReasonTouchInput); got == c.mismatch {
+			t.Errorf("%s: %v", name, v.RiskReasons)
+		}
+	}
+}
+
+// Ordinary passes do not hide a large attack from a few networks, and one
+// network cannot tip an app whose visitors make enough ordinary mistakes.
+func TestAttackRatio(t *testing.T) {
+	type src struct{ networks, failures, passes int }
+	for name, c := range map[string]struct {
+		traffic []src
+		want    bool
+	}{
+		"ten networks among normal traffic": {[]src{{100, 0, 1}, {10, 60, 0}}, true},
+		"one network in a busy app":         {[]src{{100, 1, 4}, {1, 2000, 0}}, false},
+		"ordinary mistakes":                 {[]src{{100, 1, 4}}, false},
+	} {
+		h := newHarness(t)
+		count := func(network string, failed bool) {
+			if _, err := h.g.State.CountSolve(context.Background(), repository.SolveCount{AppID: 1, Network: network, Failed: failed,
+				Now: h.clock, MinFailures: 100, MaxPerNetwork: 10, MinRatioPercent: 70, Hold: time.Minute}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, s := range c.traffic {
+			for n := range s.networks {
+				network := strconv.Itoa(i) + "-" + strconv.Itoa(n)
+				for range s.passes {
+					count(network, false)
+				}
+				for range s.failures {
+					count(network, true)
+				}
+			}
+		}
+		if on, err := h.g.State.UnderAttack(context.Background(), 1); err != nil || on != c.want {
+			t.Errorf("%s: under attack %v, want %v (%v)", name, on, c.want, err)
+		}
+	}
+}
+
+// A touch answer from a desktop browser is marked even when the widget
+// started by itself and the issue could not tell.
+func TestAutoStartDesktopTouch(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	auto := clean()
+	auto.Activation, auto.PointerMovesBeforeClick = risk.ActivationAuto, 0
+	for ua, want := range map[string]bool{
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36":       true,
+		"Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36": false,
+	} {
+		c := h.issueFor(t, "slide", auto, false)
+		nonces, _ := pow.Solve(c.Algorithm, c.ChallengeID, c.Params)
+		out, _, err := h.g.Solve(context.Background(), SolveInput{AppKey: appA, Challenge: c.Challenge, Nonces: nonces, Origin: originA,
+			ClientIP: h.ip, Answer: &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)}, Signals: touch(), HeaderUA: ua})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, _ := h.verify(out.Token, "slide", "r-"+strconv.FormatBool(want))
+		if got := slices.Contains(v.RiskReasons, risk.ReasonDesktopTouch); got != want {
+			t.Errorf("%s: %v", ua, v.RiskReasons)
+		}
 	}
 }

@@ -94,6 +94,11 @@ func TestGuardErrors(t *testing.T) {
 	}
 }
 
+// orderKey holds an ID an earlier handler loaded from the server's own store.
+type orderKey struct{}
+
+func orderID(ctx context.Context) string { s, _ := ctx.Value(orderKey{}).(string); return s }
+
 func TestGuardOptions(t *testing.T) {
 	var gotRID string
 	gw := newGateway(t, func(_ int, b map[string]string) (int, http.Header, string) {
@@ -104,11 +109,11 @@ func TestGuardOptions(t *testing.T) {
 	rejected := false
 	g := NewGuard(c, "signup",
 		WithTokenFrom(func(r *http.Request) string { b, _ := io.ReadAll(r.Body); return string(b) }),
-		WithRequestID(func(r *http.Request) string { return r.Header.Get("Idempotency-Key") }),
+		WithRequestID(func(r *http.Request) string { return orderID(r.Context()) }),
 		WithGuardAppKey("app_other_1"),
 		OnReject(func(w http.ResponseWriter, r *http.Request, res *Result) { rejected = true; w.WriteHeader(418) }))
 	r := httptest.NewRequest(http.MethodPost, "/signup", strings.NewReader("tok"))
-	r.Header.Set("Idempotency-Key", "order-42")
+	r = r.WithContext(context.WithValue(r.Context(), orderKey{}, "order-42"))
 	w, res := serve(g, r)
 	if w.Code != 200 || res.AppKey != "app_other_1" || gotRID != "order-42" || rejected {
 		t.Fatalf("%d %+v %s", w.Code, res, gotRID)

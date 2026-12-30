@@ -888,7 +888,7 @@ set_yaml_host() {
 }
 
 init_server() {
-  local orig=("$@") run_user=botguard yes=0 endpoint="" listen="" port group env_file svc conf gateway_host tmp
+  local orig=("$@") run_user=botguard yes=0 endpoint="" listen="" port group env_file svc conf gateway_host trusted tmp
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -y | --yes)
@@ -973,6 +973,9 @@ init_server() {
   if [[ ! -e "$env_file" ]]; then
     gateway_host="${listen:-0.0.0.0}"
     case "$gateway_host" in 0.0.0.0 | "::") gateway_host=127.0.0.1 ;; esac
+    # 只在本机监听时，请求只可能来自同机的反向代理。
+    trusted=""
+    if is_loopback "${listen:-0.0.0.0}"; then trusted="127.0.0.1/32,::1/128"; fi
     tmp="$(mktemp "$env_file.XXXXXX")"
     cat > "$tmp" <<ENV
 # 由 botguard init 生成于 $(date '+%Y-%m-%d %H:%M:%S')。各项说明见 $ROOT_DIR/deploy/botguard.env.example。
@@ -988,6 +991,9 @@ BOTGUARD_SECRET_KEK_PREVIOUS=''
 
 # 本机 Redis 设了 requirepass 时填上。
 BOTGUARD_REDIS_PASSWORD=''
+
+# 反向代理的地址或网段，逗号分隔。gateway 前面有 nginx 时必须填，否则所有用户共用一个 IP 的限流额度。
+BOTGUARD_TRUSTED_PROXIES='$trusted'
 
 BOTGUARD_PUBLIC_ENDPOINT='$endpoint'
 BOTGUARD_GATEWAY_URL='http://$gateway_host:$port'

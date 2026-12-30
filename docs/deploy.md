@@ -30,7 +30,7 @@
 | 需求 | 做法 |
 |---|---|
 | 更换公开地址或监听地址 | `sudo botguard init --public-endpoint https://captcha.example.com --listen 127.0.0.1` |
-| gateway 前面有 nginx | `gateway.yaml` 的 `TrustedProxies` 填 nginx 的地址，同机时填 `127.0.0.1/32`，见下文「前置 nginx」 |
+| gateway 前面有 nginx | `botguard.env` 的 `BOTGUARD_TRUSTED_PROXIES` 填 nginx 的地址，同机时填 `127.0.0.1/32,::1/128`，见下文「前置 nginx」 |
 | 使用其他机器上的 Redis | 两个 yaml 的 `Redis.Host` |
 | Redis 设了密码（`requirepass`） | `botguard.env` 的 `BOTGUARD_REDIS_PASSWORD`。Docker 部署由安装脚本自动生成；本机安装用的是系统自带的 Redis，脚本不改它的配置，和其他程序或其他用户共用时建议自己设上 |
 | 使用 MySQL | `botguard.env` 的 `BOTGUARD_DB_DRIVER='mysql'`、`BOTGUARD_DB_DSN='user:pass@tcp(host:3306)/botguard'`，再执行 `sudo botguard migrate` |
@@ -81,7 +81,7 @@ sudo -u botguard sqlite3 /var/lib/botguard/botguard.db ".backup '/var/lib/botgua
 | deb / rpm 包 | `sudo apt-get install --only-upgrade botguard` 或 `sudo dnf upgrade botguard` |
 | 发布包 | `sudo botguard upgrade`（最新版）或 `sudo botguard upgrade v0.3.1` |
 | 源码 | `sudo botguard update`（git pull、编译、迁移、重启） |
-| Docker | `docker compose pull && docker compose up -d` |
+| Docker | 重新执行安装命令；手动部署的见 [install.md](install.md)「Docker」 |
 
 有新版本时，管理后台的控制台会提示超级管理员，「系统状态」页列出管理后台和各 gateway 的版本（见 [admin.md](admin.md)「版本更新」）。deb/rpm 和发布包安装的服务器还可以在「系统状态」页一键升级，效果和下表的命令相同，见 [admin.md](admin.md)「一键升级」。
 
@@ -140,6 +140,18 @@ v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
 6. **三类凭证必须再验一次**：备用方式（`fallback`）、容量降级、高风险。verify 照常返回通过，直接调用接口的业务方要自己判断，规则见 [contract-v1.md](../api/contract-v1.md) 的“需要再验一次”。PHP SDK 从 0.1.2 起可用 `$result->stepUp()`；Go 中间件和 Laravel 包默认已拦下，行为不变。
 7. **一道题的已提交标记多留 1 秒**：避免有效期最后一秒重复提交，接入方不用改。
 
+### 从 v0.8.0 升级到 v0.8.1
+
+修复版，没有新迁移，配置不用改也能运行。升级后：
+
+1. **事件每道题只记一条**：过期、重复提交、被限流、来源或格式不对的请求不再写进事件列表，只计入统计；以前反复提交同一道过期的题就能冲掉真实事件。提交接口的限流也提前到了过期检查之前。
+2. **触屏点选不再误拒**：答错后自动换的题、嵌入式（inline）的题，触屏答案不再按鼠标规则校验。gateway 托管的 `/sdk/v1/` 脚本随服务端升级；npm 安装的 `@botguard/browser` 要升级到 0.5.1，才能修好答错后换题的情况。
+3. **被刷模式更难被单个来源触发**：同一网段（IPv4 /24、IPv6 /48）的失败最多计入 `Risk.AttackFailures` 的十分之一，也就是至少要有十个网段；计算失败占比时不算失败最多的那个网段；PoW 不对不再计入。进入被刷模式后，该应用所有验证的 PoW 都至少乘以 `Risk.HighDifficultyFactor`（默认 4），固定出题和无感两种方式也会生效。
+4. **反向代理的地址可以写在环境变量里**：`BOTGUARD_TRUSTED_PROXIES`。Docker 部署重新执行安装命令时会补上这一项，并更新 `compose.yml`（只执行 `docker compose pull` 不会更新它，这一项也就不生效）；端口只绑定本机的部署会自动信任同机代理。本机安装的旧配置见下文「前置 nginx」。
+5. **PHP SDK 0.1.2**：首页和 README 的示例用到的 `$result->stepUp()` 从这个版本开始提供，直接使用 PHP SDK 的项目请升级。Laravel 包不受影响。
+6. **Go SDK 的 `WithRequestID`**：不要返回客户端传来的值（例如 `Idempotency-Key` 请求头），否则一个 token 可以反复通过。用到的项目请检查，见 [Go SDK 文档](../packages/go/README.md)。
+7. **Go 和依赖的安全更新**：用 Go 1.26.12 构建。
+
 ### 更换 KEK
 
 1. 生成新值：`echo "k1:$(openssl rand -base64 32)"`（`k1` 换成新的编号，例如 `k2`）。
@@ -170,7 +182,7 @@ gateway 自己统计接口请求、错误码（限流 429、服务不可用 503 
 
 gateway 和 admin-web 建议都放在 nginx 后面，由 nginx 负责 TLS、慢速客户端和第一层限流。程序本身也有兜底：请求头必须在 5 秒内收完、整个请求 10 秒内收完、请求头不超过 64 KiB、空闲连接 120 秒后关闭；按 IP 的限流在 Redis 计数，已经超限的 IP 在本进程内直接拒绝，不再访问 Redis；库里不存在的 app_key 和 secret_id 每个进程每秒最多查 20 次数据库（每 10 秒从库里加载一次已有 key 的清单，新建的 key 最多 10 秒后可用，和应用缓存一致）。
 
-必须同时配置 `gateway.yaml` 的 `TrustedProxies`（nginx 与 gateway 同机时填 `127.0.0.1/32`）。不配时所有用户的 IP 都是 nginx 的地址，共用一份限流额度，几个用户就会把所有人限住。
+必须同时配置可信代理：`botguard.env` 的 `BOTGUARD_TRUSTED_PROXIES`，逗号分隔，nginx 与 gateway 同机时填 `127.0.0.1/32,::1/128`；gateway 和管理后台共用。v0.8.0 及更早安装的 `gateway.yaml`、`admin-web.yaml` 里写的是 `TrustedProxies: []`，要改成 `TrustedProxies: ["${BOTGUARD_TRUSTED_PROXIES}"]`，或直接把地址写进去。Docker 见 [install.md](install.md)「Docker」。不配时所有用户的 IP 都是 nginx 的地址，共用一份限流额度，几个用户就会把所有人限住；gateway 发现这种情况时，每 10 分钟在错误日志里提示一次（`X-Forwarded-For … ignored`）。
 
 参考配置（gateway，按实际流量调整数值）：
 

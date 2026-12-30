@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dkeepersun/BotGuard/internal/service/clientip"
 	"github.com/dkeepersun/BotGuard/internal/store"
 	"github.com/zeromicro/go-zero/core/conf"
 )
@@ -81,6 +82,17 @@ func TestShippedGatewayConfigValidates(t *testing.T) {
 	}
 	if err := rotating.Validate(); err != nil || rotating.SecretKEKPrevious[0] == "" {
 		t.Fatalf("previous KEK from env: %v %q", err, rotating.SecretKEKPrevious)
+	}
+	t.Setenv("BOTGUARD_TRUSTED_PROXIES", "127.0.0.1/32,::1/128")
+	var proxied GatewayConfig
+	if err := conf.Load("../../configs/gateway.yaml", &proxied, conf.UseEnv()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientip.New(proxied.TrustedProxies); err != nil || proxied.TrustedProxies[0] != "127.0.0.1/32,::1/128" {
+		t.Fatalf("trusted proxies from env: %v %q", err, proxied.TrustedProxies)
+	}
+	if _, err := clientip.New(c.TrustedProxies); err != nil {
+		t.Fatalf("unset trusted proxies: %v", err)
 	}
 	c.Challenge.MaxDifficulty = 0
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "MaxDifficulty") {

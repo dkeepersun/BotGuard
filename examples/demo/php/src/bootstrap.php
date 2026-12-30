@@ -62,7 +62,7 @@ function run_verify(Client $client, VerifyRequest $req): array
     try {
         $r = $client->verify($req);
         return $r->passed()
-            ? ['category' => 'Passed', 'label' => '通过', 'detail' => $r->toArray()]
+            ? ['category' => 'Passed', 'label' => '通过', 'step_up' => $r->stepUp(), 'detail' => $r->toArray()]
             : ['category' => 'Rejected', 'label' => '拒绝', 'reason' => $r->reason, 'detail' => $r->toArray()];
     } catch (CallerErrorException $e) {
         return ['category' => 'CallerError', 'label' => '调用方错误', 'reason' => $e->errorCode, 'http' => $e->httpStatus, 'message' => $e->getMessage()];
@@ -127,7 +127,10 @@ function handle_form(string $action, callable $onSuccess): never
     if ($token !== '') {
         $_SESSION['last_token'] = $token;
     }
-    $business = match ($outcome['category']) {
+    // A step-up token was cheap for a bot to get: ask for a second check first.
+    $category = ($outcome['step_up'] ?? null) !== null ? 'StepUp' : $outcome['category'];
+    $business = match ($category) {
+        'StepUp' => "需要再验一次（{$outcome['step_up']}）：真实业务在这里要求短信验证码，验过才继续",
         'Passed' => $onSuccess($username) . risk_note($outcome['detail']),
         'Rejected' => '人机验证未通过，请重新验证后再提交',
         'CallerError' => '服务配置错误，请联系管理员（不要提示用户重试）',
@@ -141,9 +144,5 @@ function risk_note(array $detail): string
 {
     $kinds = ['invisible' => '无感验证', 'slider' => '滑块验证', 'rotate' => '旋转对齐验证', 'jigsaw' => '推理拼图验证', 'click_order' => '语序点选', 'click_icon' => '图标点选', 'spatial' => '空间推理', 'click_text' => '文字点选', 'click_shape' => '图形点选', 'clock' => '时钟读数', 'grid_count' => '九宫格计数', 'mirror' => '镜像辨别', 'fallback' => '无障碍备用验证'];
     $kind = $kinds[$detail['challenge_kind'] ?? ''] ?? '未知方式';
-    $note = "。本次通过方式：{$kind}，风险等级：" . ($detail['risk_level'] ?? '-');
-    if (($detail['risk_level'] ?? '') === 'high' || ($detail['challenge_kind'] ?? '') === 'fallback') {
-        $note .= '（真实业务可在此追加短信验证）';
-    }
-    return $note;
+    return "。本次通过方式：{$kind}，风险等级：" . ($detail['risk_level'] ?? '-');
 }

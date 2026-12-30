@@ -1,0 +1,61 @@
+# The macOS installation (launchd, Homebrew) end to end. Kept apart from ci.yml
+# because publish.yml releases only commits whose ci.yml run succeeded, and
+# GitHub's macOS runners are at times not available for hours: that failed the
+# whole run with nothing wrong in the code. Look at this workflow before a
+# release that touches scripts/ or deploy/launchd.
+name: install-macos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      VERSION: v0.0.0-ci
+      BOTGUARD_RELEASE_BASE: http://127.0.0.1:18080
+      BOTGUARD_RAW_BASE: http://127.0.0.1:18080/raw
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build packages (macOS)
+        run: scripts/release.sh "$VERSION" darwin/arm64
+      - name: Serve the release files
+        run: |
+          mkdir -p "/tmp/site/download/$VERSION" "/tmp/site/raw"
+          cp dist/* "/tmp/site/download/$VERSION/" 2>/dev/null || true
+          (cd /tmp/site && python3 -m http.server 18080 >/dev/null 2>&1 &)
+          sleep 1
+
+      - name: Install (macOS)
+        run: sh scripts/install.sh --version "$VERSION" -y
+
+      - name: Check the services
+        run: |
+          for port in 8090 8091; do
+            for _ in $(seq 1 30); do
+              curl -fsS "http://127.0.0.1:$port/readyz" | grep -q '"ready"' && break
+              sleep 1
+            done
+            curl -fsS "http://127.0.0.1:$port/readyz"; echo
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:8090/sdk/v1/load.js
+      - name: Check the macOS install
+        run: |
+          botguard status
+          botguard ctl admin list | grep -q admin
+          launchctl print "gui/$(id -u)/com.botguard.gateway" | grep -q "state = running"
+          botguard restart
+          sh scripts/install.sh --version "$VERSION" -y | tee /tmp/again.log
+          grep -q 已升级 /tmp/again.log
+          botguard uninstall-launchd
+          if curl -fsS -m 2 http://127.0.0.1:8090/healthz; then exit 1; fi

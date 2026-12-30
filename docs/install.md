@@ -145,8 +145,21 @@ docker compose exec admin-web botguard-ctl admin create -username admin
 | `BOTGUARD_LISTEN` | `0.0.0.0` | gateway 端口绑定的宿主机地址 |
 | `BOTGUARD_PORT` | `8090` | gateway 对外端口 |
 | `BOTGUARD_ADMIN_PORT` | `8091` | 管理后台端口（只绑定 127.0.0.1） |
+| `BOTGUARD_TRUSTED_PROXIES` | 空 | 反向代理的地址或网段，逗号分隔，见下 |
 
-升级：`docker compose pull && docker compose up -d`。
+**放在 nginx 等反向代理后面时**，必须让 gateway 知道哪些地址是代理，否则所有用户共用一个 IP 的限流额度。推荐把端口只绑定到本机，再信任 Docker 网桥的网段（容器里看到的是网桥地址，不是 127.0.0.1）：
+
+```bash
+BOTGUARD_LISTEN=127.0.0.1
+BOTGUARD_TRUSTED_PROXIES=172.16.0.0/12,192.168.0.0/16
+```
+
+用安装脚本并把监听地址填成 `127.0.0.1` 时，会自动写好这一项。gateway 对外监听（`0.0.0.0`）时不要照抄这两个网段，访客可能借此伪造 IP；只填代理自己的地址。改完执行 `docker compose up -d`。
+
+- **访客来自这两个内网网段时**（公司内网部署），nginx 必须用 `proxy_set_header X-Forwarded-For $remote_addr;` 覆盖这个请求头，不能用 `$proxy_add_x_forwarded_for`，否则访客可以伪造 IP。
+- **v0.8.0 及更早的 `compose.yml` 不传这个变量**，只改 `.env` 不生效：先重新执行安装命令，或重新下载 `compose.yml`。
+
+升级：重新执行安装命令，会更新 `compose.yml` 和镜像版本，密钥和数据不变。手动部署的先重新下载 `compose.yml`，`.env` 里写死了 `BOTGUARD_VERSION` 的改成新版本，再执行 `docker compose pull && docker compose up -d`。
 
 ### 源码
 

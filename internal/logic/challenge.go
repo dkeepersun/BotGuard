@@ -487,8 +487,11 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 	})
 	level := risk.Level(assessment.Score, g.Settings.RiskMedium, g.Settings.RiskHigh)
 	// Under attack every client is treated one level worse: low risk sees a
-	// puzzle, medium the hardest kind with harder PoW.
-	if g.underAttack(ctx, app.ID) {
+	// puzzle, medium the hardest kind. PoW gets harder for everyone (below),
+	// since the level alone changes nothing for low risk on an action that
+	// always, or never, shows a picture.
+	attacked := g.underAttack(ctx, app.ID)
+	if attacked {
 		level = risk.Raise(level)
 		assessment = assessment.Add(risk.Assessment{Reasons: []string{risk.ReasonAppUnderAttack}})
 	}
@@ -506,6 +509,9 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		pick = risk.LevelMedium
 	}
 	kind, factor := g.chooseKind(policy, pick, in.Fallback, in.Select.candidates(policy, pick, rung), rand.IntN)
+	if attacked {
+		factor = max(factor, g.Settings.HighDifficultyFactor)
+	}
 	var puzzle any
 	degraded := false
 	if domain.ValidInteractiveKind(kind) {
@@ -545,6 +551,11 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		Pointer: risk.PointerMouse, Prefix: prefix, IssuedMs: now.UnixMilli()}
 	if in.Signals != nil {
 		state.Pointer = in.Signals.PointerType
+		// A start without a click reports "mouse" for want of a pointer; the
+		// person may well answer by touch. Nothing to compare at the solve.
+		if in.Signals.AutoStart() && state.Pointer == risk.PointerMouse {
+			state.Pointer = ""
+		}
 	}
 	var (
 		render       *SliderRender
@@ -643,14 +654,23 @@ func trajectoryPoints(t [][3]float64) []slider.Point {
 	return out
 }
 
+// attackNetworks is how many client networks it takes to reach
+// Settings.AttackFailures.
+const attackNetworks = 10
+
 // countSolve feeds the app's attack detector (Settings.AttackFailures). Only
 // picture challenges count: proof of work alone always passes, so ordinary
 // invisible traffic, or a bot's own, would hide failed guesses in the ratio.
-func (g *Gateway) countSolve(ctx context.Context, appID int64, kind string, failed bool) {
+// Failures from one client network count up to a tenth of the threshold (at
+// least one), so it takes ten networks, or all of a threshold below ten, to put an app under attack: one address must
+// not be able to make every visitor's challenge harder.
+func (g *Gateway) countSolve(ctx context.Context, appID int64, kind, prefix string, failed bool) {
 	if g.Settings.AttackFailures <= 0 || !domain.ValidInteractiveKind(kind) {
 		return
 	}
-	started, err := g.State.CountSolve(ctx, appID, failed, g.Now(), g.Settings.AttackFailures, g.Settings.AttackRatioPercent, g.Settings.AttackHold)
+	started, err := g.State.CountSolve(ctx, repository.SolveCount{AppID: appID, Network: prefix, Failed: failed, Now: g.Now(),
+		MinFailures: g.Settings.AttackFailures, MaxPerNetwork: g.Settings.AttackFailures / attackNetworks,
+		MinRatioPercent: g.Settings.AttackRatioPercent, Hold: g.Settings.AttackHold})
 	if err != nil {
 		logx.WithContext(ctx).Errorf("attack detector: %v", err)
 		return
@@ -695,6 +715,8 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		// reasons are the issue's risk reasons, then the final ones once
 		// the answer passed; added lists what the solve itself added.
 		reasons, added []string
+		// attempted: this request spent the challenge's one attempt.
+		attempted bool
 	}
 	defer func() {
 		if st.appID == 0 {
@@ -712,6 +734,13 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 				fields = append(fields, FieldSolveDrag)
 			}
 			fields = append(fields, reasonFields(FieldSolveReason, st.added)...)
+		}
+		// One event per challenge: anything refused earlier (expired, used,
+		// rate limited) can be repeated at will with a single challenge, and
+		// would push the real events out of the bounded queue. Those are
+		// counted only.
+		if !st.attempted {
+			ev = nil
 		}
 		g.record(ctx, st.appID, fields, ev)
 	}()
@@ -748,6 +777,12 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if origin != p.Origin {
 		return nil, origin, errx.ErrOriginNotAllowed
 	}
+	// Before the time checks: replaying an expired challenge must run into
+	// the limit too.
+	ipBucket := clientip.Bucket(in.ClientIP)
+	if err := g.limit(ctx, dimSolve, ipBucket, g.Settings.SolvePerIPPerMinute); err != nil {
+		return nil, origin, err
+	}
 	// Time checks come after the origin is known, so the widget can read
 	// CHALLENGE_EXPIRED and fetch a new challenge.
 	now := g.Now()
@@ -760,10 +795,6 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	}
 	if policy, ok := app.Actions[p.Action]; !ok || !policy.Enabled {
 		return nil, origin, errx.ErrActionForbidden
-	}
-	ipBucket := clientip.Bucket(in.ClientIP)
-	if err := g.limit(ctx, dimSolve, ipBucket, g.Settings.SolvePerIPPerMinute); err != nil {
-		return nil, origin, err
 	}
 	if p.Algorithm != pow.AlgSHA256Target {
 		return nil, origin, errx.ErrChallengeInvalid
@@ -804,13 +835,18 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if !first {
 		return nil, origin, errx.ErrChallengeUsed
 	}
+	st.attempted = true
 	// A wrong answer moves the client up its ladder as well as raising its
 	// risk; only proof and answer failures count.
 	fail := func(e *errx.Error) error {
 		if state.Ladder {
 			g.climb(ctx, app.ID, ipBucket, false)
 		}
-		g.countSolve(ctx, app.ID, p.Kind, true)
+		// A wrong proof says nothing about guessing pictures and costs the
+		// sender nothing, so it does not feed the attack detector.
+		if e != errx.ErrProofInvalid {
+			g.countSolve(ctx, app.ID, p.Kind, clientip.Prefix(in.ClientIP), true)
+		}
 		return g.fail(ctx, in.ClientIP, e)
 	}
 	if err := pow.Verify(p.Algorithm, p.ChallengeID, p.Params, in.Nonces); err != nil {
@@ -830,6 +866,11 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		state.Pointer != risk.PointerTouch && state.Pointer != risk.PointerPen {
 		input = risk.PointerMouse
 		observed = append(observed, risk.ReasonPointerMismatch)
+	}
+	// An automatic start did not say how the person would answer, so the
+	// check the risk rules make at issue is made up for here.
+	if (input == risk.PointerTouch || input == risk.PointerPen) && state.Pointer == "" && risk.DesktopUA(risk.CleanUA(in.HeaderUA)) {
+		observed = append(observed, risk.ReasonDesktopTouch)
 	}
 	if domain.DragKind(p.Kind) || isClick || isJigsaw || isGrid {
 		st.pointer = input
@@ -939,6 +980,6 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if state.Ladder {
 		g.climb(ctx, app.ID, ipBucket, true)
 	}
-	g.countSolve(ctx, app.ID, p.Kind, false)
+	g.countSolve(ctx, app.ID, p.Kind, clientip.Prefix(in.ClientIP), false)
 	return &SolveOutput{Token: token, ExpiresAt: exp, ExpiresIn: int64(g.Settings.TokenTTL / time.Second)}, origin, nil
 }

@@ -261,42 +261,88 @@ func ceilSeconds(d time.Duration) int {
 	return s
 }
 
-// attackScript counts one picture solve for an app's attack detector and raises the
-// app's attack flag when the last two minutes cross the thresholds.
+// attackScript counts one picture solve for an app's attack detector and
+// raises the app's attack flag when the last two minutes cross both
+// thresholds:
 //
-// KEYS[1] this minute's solves, KEYS[2] this minute's failures,
-// KEYS[3] last minute's solves, KEYS[4] last minute's failures, KEYS[5] flag
+//   - enough failures, counting at most ARGV[5] per client network, so it
+//     takes many networks to get there;
+//   - a high enough share of failures among all solves, uncapped and without
+//     the failures of the busiest network. Uncapped, because ordinary passes
+//     would otherwise hide a large attack from few networks; without the
+//     busiest one, so that a single network cannot tip an app whose visitors
+//     already make enough ordinary mistakes.
+//
+// Keys, for this minute and then for the last one: solves, failures, capped
+// failures, the most failures of one network, the client network's failures,
+// its capped failures. KEYS[13] is the flag.
 // ARGV[1] "1" failed / "0" passed, ARGV[2] min failures, ARGV[3] min failure
-// ratio in percent, ARGV[4] flag ttl seconds
+// ratio in percent, ARGV[4] flag ttl seconds, ARGV[5] cap per network
 const attackScript = `
-redis.call('INCR', KEYS[1])
-redis.call('EXPIRE', KEYS[1], 180)
+local function incr(k)
+  local v = redis.call('INCR', k)
+  redis.call('EXPIRE', k, 180)
+  return v
+end
+local function both(i)
+  return tonumber(redis.call('GET', KEYS[i]) or '0') + tonumber(redis.call('GET', KEYS[i + 6]) or '0')
+end
+incr(KEYS[1])
 if ARGV[1] ~= '1' then return 0 end
-redis.call('INCR', KEYS[2])
-redis.call('EXPIRE', KEYS[2], 180)
-local total = tonumber(redis.call('GET', KEYS[1]) or '0') + tonumber(redis.call('GET', KEYS[3]) or '0')
-local fails = tonumber(redis.call('GET', KEYS[2]) or '0') + tonumber(redis.call('GET', KEYS[4]) or '0')
-if fails >= tonumber(ARGV[2]) and fails * 100 >= total * tonumber(ARGV[3]) then
-  redis.call('SET', KEYS[5], '1', 'EX', ARGV[4])
+incr(KEYS[2])
+local mine = incr(KEYS[5])
+if mine > tonumber(redis.call('GET', KEYS[4]) or '0') then
+  redis.call('SET', KEYS[4], mine, 'EX', 180)
+end
+if both(6) < tonumber(ARGV[5]) then
+  incr(KEYS[6])
+  incr(KEYS[3])
+end
+local top = both(4)
+if both(3) >= tonumber(ARGV[2]) and (both(2) - top) * 100 >= (both(1) - top) * tonumber(ARGV[3]) then
+  redis.call('SET', KEYS[13], '1', 'EX', ARGV[4])
   return 1
 end
 return 0
 `
 
-func attackKeys(appID int64, minute int64) []string {
-	tag := "bg:{attack:" + strconv.FormatInt(appID, 10) + "}:"
-	m, prev := strconv.FormatInt(minute, 10), strconv.FormatInt(minute-1, 10)
-	return []string{tag + "n:" + m, tag + "f:" + m, tag + "n:" + prev, tag + "f:" + prev, tag + "flag"}
+func attackTag(appID int64) string { return "bg:{attack:" + strconv.FormatInt(appID, 10) + "}:" }
+
+func attackKeys(appID, minute int64, network string) []string {
+	tag := attackTag(appID)
+	keys := make([]string, 0, 13)
+	for _, at := range []int64{minute, minute - 1} {
+		m := strconv.FormatInt(at, 10)
+		keys = append(keys, tag+"n:"+m, tag+"f:"+m, tag+"capped:"+m, tag+"top:"+m, tag+"net:"+m+":"+network, tag+"netcapped:"+m+":"+network)
+	}
+	return append(keys, tag+"flag")
 }
 
-// CountSolve feeds an app's attack detector: failed reports a wrong answer
-// or proof. It returns true when this solve put the app under attack.
-func (s *State) CountSolve(ctx context.Context, appID int64, failed bool, now time.Time, minFails, minRatioPct int, hold time.Duration) (bool, error) {
+// SolveCount is one answered picture challenge for the attack detector.
+type SolveCount struct {
+	AppID int64
+	// Network is the client's network prefix; at most MaxPerNetwork of its
+	// failures count towards MinFailures within the two-minute window.
+	Network       string
+	Failed        bool
+	Now           time.Time
+	MinFailures   int
+	MaxPerNetwork int
+	// MinRatioPercent is the least share of failures among all solves, the
+	// busiest network's failures left out.
+	MinRatioPercent int
+	Hold            time.Duration
+}
+
+// CountSolve feeds an app's attack detector. It returns true when this solve
+// put the app under attack.
+func (s *State) CountSolve(ctx context.Context, c SolveCount) (bool, error) {
 	f := "0"
-	if failed {
+	if c.Failed {
 		f = "1"
 	}
-	v, err := s.rds.EvalCtx(ctx, attackScript, attackKeys(appID, now.Unix()/60), f, minFails, minRatioPct, ceilSeconds(hold))
+	v, err := s.rds.EvalCtx(ctx, attackScript, attackKeys(c.AppID, c.Now.Unix()/60, c.Network), f, c.MinFailures, c.MinRatioPercent,
+		ceilSeconds(c.Hold), max(1, c.MaxPerNetwork))
 	if err != nil {
 		return false, err
 	}
@@ -306,7 +352,6 @@ func (s *State) CountSolve(ctx context.Context, appID int64, failed bool, now ti
 
 // UnderAttack reports whether the app's attack flag is up.
 func (s *State) UnderAttack(ctx context.Context, appID int64) (bool, error) {
-	keys := attackKeys(appID, 0)
-	v, err := s.rds.GetCtx(ctx, keys[4])
+	v, err := s.rds.GetCtx(ctx, attackTag(appID)+"flag")
 	return v == "1", err
 }

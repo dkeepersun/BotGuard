@@ -140,9 +140,9 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 
 1. body 大小、字段格式、`challenge` 长度；
 2. kid 已知，常量时间比较 MAC；
-3. 解码 payload，检查 `exp`（允许不超过 5 秒的时钟偏差，副本需 NTP 同步）；
-4. 请求 `app_key` 与 payload 一致，应用和 action 当前仍启用；请求 Origin 与 payload `origin` 一致且当前仍在允许列表；
-5. solve 限流（应用、IP、challenge 维度）；
+3. 解码 payload；请求 `app_key` 与 payload 一致，应用当前仍启用；请求 Origin 与 payload `origin` 一致且当前仍在允许列表；
+4. solve 限流，在过期检查之前，反复提交过期的 challenge 也会被限流；
+5. 检查 `exp`（允许不超过 5 秒的时钟偏差，副本需 NTP 同步）和 action 当前仍启用；
 6. `nonces` 数量与格式；
 7. 逐题校验哈希，首个失败即停止。
 
@@ -150,7 +150,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 
 响应 data：`token`、`expires_at`（建议 60 秒）、`expires_in`（剩余秒数）。浏览器应以 `expires_in` 计时，因为客户端时钟可能不准；`expires_at` 保留给旧版组件。challenge 默认 120 秒；TTL 由服务端控制。token 为 opaque，不是可由业务端离线接受的 JWT。
 
-签发后策略变更（如提高难度）不追溯已签发且未过期的 challenge；应用/action 禁用、Origin 移除会在第 4 步立即生效。
+签发后策略变更（如提高难度）不追溯已签发且未过期的 challenge；应用/action 禁用、Origin 移除会在第 3、5 步立即生效。
 
 浏览器 solve 超时没有 token 时，可重新获取挑战；不得把失败/超时当成功。challenge 不幂等返回原始 token，以避免再次分发凭证。
 
@@ -244,6 +244,7 @@ Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go
 - 除 Passed 外，所有分类都不得执行业务副作用。Rejected 面向终端用户；CallerError 面向运维告警；Unknown 表示服务端可能已经消费 token，只能用原 request_id 重试，SDK 禁止自动换 request_id。
 - 4xx 只出现在调用方可确定修正的情况，不会出现在“token 不对”的情况。这样 SDK 不需要按 reason 列表猜测某个 4xx 是拒绝还是故障，新增 reason 也不会被旧 SDK 误判为异常。SDK 遇到未知 reason 一律按 Rejected 处理。
 - 幂等缓存同时保存 Passed 和 Rejected 结果。同 request_id 加完全相同请求的重试返回原结果；认证、应用启停检查在读取幂等结果之前执行，因此吊销密钥对后重试得到 401，而不是缓存的通过结果。
+- request_id 必须由业务服务端生成，不能取自未经核实的客户端输入（例如浏览器传来的幂等键）：同一 token 加同一 request_id 在幂等窗口内会一直重放通过，由客户端决定 request_id 等于让一个 token 可以反复使用。
 - 无 token 不返回通过。幂等窗口（建议 10 分钟）过期后，重试只会得到 Rejected，不保证重放原来的通过结果；业务必须以自己的幂等记录为准。
 
 业务服务顺序：普通字段校验 → 用户身份/业务授权 → verify → 本地业务幂等事务。若本地事务失败，使用原业务幂等键恢复；不能仅凭已经消费的凭证反复执行副作用。

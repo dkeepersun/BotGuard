@@ -33,6 +33,16 @@
 | Go SDK 核心包 | v0.3.0 | 标签在 `d1fbb28` 上。新增 `WithAllowedOrigins` 来源白名单。干净目录 `go get` 并编译验证通过，sum.golang.org 已有记录 |
 | Go SDK gin、go-zero 适配 | v0.2.0 | 与核心包 v0.2.0 同时发布，标签在 `1bffcb5` 上；之后没有改动。仍依赖核心包 v0.2.0，要用来源白名单时在项目里 `go get .../packages/go@v0.3.0`。v0.2.0：中间件默认拒绝需要额外验证的 token（`AllowFallback` 等选项放开），gin 适配在回调后一定中止 |
 
+### 待发布（代码已写好，合并到 main 后按顺序打标签）
+
+| 顺序 | 内容 | 版本 | 说明 |
+|---|---|---|---|
+| 1 | `botguard/php-sdk` | 0.1.2（标签 `php-v0.1.2`） | 新增 `$result->stepUp()`。首页、后台接入代码和文档的示例都用到它，要先于服务端发布 |
+| 2 | 服务端 | v0.8.1 | 修复版，没有新迁移，见 [deploy.md](deploy.md)“从 v0.8.0 升级到 v0.8.1”。打标签前看一眼 `install-macos` 工作流的结果：它不再是 `publish` 的前置条件 |
+| 3 | `@botguard/browser` | 0.5.1（标签 `browser-v0.5.1`） | 答错后自动换题时沿用上一次的触屏输入，手机点选不再被误拒 |
+
+Go SDK 只改了注释和文档，不需要发新版；Laravel 包没有改动。
+
 - npm：[@botguard/browser](https://www.npmjs.com/package/@botguard/browser)，组织 `botguard`（所有者 dksun）。Trusted Publisher 已配置（只允许暂存发布）。`release-browser` 工作流改为暂存发布：推标签后版本进入暂存区，要人工批准才公开（见下文 npm 第 4 步）。0.2.1（2026-10-22）是改完后发的第一个版本，整套流程已验证：工作流暂存成功，npm 上暂存的 shasum 与 GitHub Release 的 tgz 一致；在 npmjs.com 的 Staged Packages 页面批准后公开，带 provenance；GitHub Release 以 `--latest=false` 发布，`releases/latest` 仍指向服务端版本。
 - Packagist：[botguard/php-sdk](https://packagist.org/packages/botguard/php-sdk)、[botguard/laravel](https://packagist.org/packages/botguard/laravel)。两个镜像仓库都已装好 Packagist 的 webhook，新标签会自动收录。
 - 镜像仓库：[botguard-php-sdk](https://github.com/dkeepersun/botguard-php-sdk)、[botguard-laravel](https://github.com/dkeepersun/botguard-laravel)。已关闭 issues 和 wiki；部署密钥已配置，私钥只保存在主仓库的 Actions secrets 里。

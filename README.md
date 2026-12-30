@@ -65,6 +65,8 @@ $client = new BotGuard\Client('https://captcha.example.com', $secretId, $secretK
 $result = $client->verifyToken($_POST['botguard_token'] ?? null, 'login');
 if (!$result->passed()) {
     // 验证未通过，拒绝请求
+} elseif ($result->stepUp() !== null) {
+    // 通过，但必须再验一次（例如短信验证码），验过才放行
 }
 ```
 
