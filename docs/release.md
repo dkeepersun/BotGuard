@@ -20,28 +20,22 @@
 
 另外，不想用 npm 的页面可以直接引用 gateway 托管的脚本，和易盾的 `load.min.js` 一样：`<script src="https://你的gateway/sdk/v1/load.js">`。
 
-## 当前状态（2026-12-23）
+## 当前状态（2026-12-30）
 
 许可证均为 MIT。
 
 | 内容 | 最新版本 | 说明 |
 |---|---|---|
-| 服务端 | v0.8.0 | GitHub Releases、GHCR 镜像（`0.8.0`、`0.8`、`latest` 指向同一摘要）、APT/YUM 软件源都已发布（用 `publish` 工作流发版，标签在 `017cd61` 上），构建来源证明可用 `gh attestation verify` 核对。改动：事件入库与检索、风险信号页（迁移 0010）；收紧三处验证规则（#48）。升级注意事项见 [deploy.md](deploy.md)“从 v0.7.x 升级到 v0.8.0”。v0.7.1（标签在 `591c7d2` 上）：gateway 托管的组件升级到 0.5.0，支持触发式 `float`、嵌入式 `inline`；签发请求的 `signals.activation: "auto"`（嵌入式自动开始）不计点击规则，但低风险也出交互题（#46）。没有新迁移。v0.7.0（标签在 `2815013` 上）：照片背景与按应用上传（#39，迁移 0008）；题面样式：毛玻璃缺口、立体/空心文字、半透明图标（#40）；多语言、`GET /v1/ui` 与后台「外观与文案」（#41，迁移 0009）；风险信号 `CDP`、`NATIVE_TAMPERED`、`TRAJECTORY_SMOOTH` 和应用级被刷模式（#42）；组件加固评估文档（#43）。Release 说明里补了升级注意事项。v0.6.1（标签在 `0accc16` 上）：修复升级后控制台误报“gateway 版本不一致”：管理后台启动后还没上报的 gateway 显示为“等待上报”（#36）；测速测试改为取多批中最快一批，避免 CI 偶发失败（#37）。没有新迁移。v0.6.0（标签在 `401fba6` 上）：管理后台新版本提示与一键升级（#27–#29）；背景图改为多层随机组合，点选题加干扰笔画与成图扰动（#30）；新题型时钟读数 `clock`、九宫格计数 `grid_count`、镜像辨别 `mirror`（#31、#32）；新建 action 默认不勾这三种题型，后台统计并提醒仍在使用的 0.3.0 之前的浏览器组件（#33）。没有新迁移。v0.5.0：安全修复第二批：风险评分加入服务端观察（签发与解题的网络、时间、指针类型，按网段计数）、按网段限流与连续失败封禁、滑块同形状干扰缺口、管理后台会话记录签名、Redis 密码（`BOTGUARD_REDIS_PASSWORD`），`SOLVE_TOO_FAST` 不再把副本间的时钟偏差算进去。没有新迁移。v0.4.0：安全修复第一批（管理后台 XSS、登录跳转与锁定、高风险不给 fallback、图片题按 IP 段限额与降级工作量下限、页面指定题型改为 action 开关，默认关闭，迁移 0007）、运行监控页和 Prometheus 指标 |
-| `@botguard/browser` | 0.5.0 | 新增展示形式 `mode="float"`（触发式）、`mode="inline"`（嵌入式），`mode` 属性可在运行中切换；嵌入式和触发式的拼图过期前自动换新。2026-10-29 由 release-browser 工作流暂存，在 npmjs.com 批准后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`a4a21dfe…`），GitHub Release 以 `--latest=false` 发布。0.4.0：新增 `lang`、`theme`、`radius`、`texts`，加载时读取后台外观；风险信号新增 `cdp`、`native_tampered`。2026-10-29 由 release-browser 工作流暂存，在 npmjs.com 的 Staged Packages 页面批准（需要安全密钥二次验证）后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`3e8dc6fc…`），GitHub Release 以 `--latest=false` 发布。0.3.0：支持 `clock`、`grid_count`、`mirror`，签发请求带 `widget` 版本号。npm 安装的旧组件不能显示这三种新题型，见 `docs/challenge-catalog.md` §7.5。0.2.1 起都走这套流程；0.1.0、0.2.0 是在本机手动发布的，没有 provenance |
-| `botguard/php-sdk` | 0.1.1 | `VerifyResult` 新增 `origin`。v0.6.0 新增的题型只是新的 `challengeKind` 取值，不需要发新版 |
+| 服务端 | v0.8.1 | GitHub Releases、GHCR 镜像（`0.8.1`、`0.8`、`latest` 指向同一摘要）、APT/YUM 软件源都已发布（用 `publish` 工作流发版，标签在 `a848305` 上），构建来源证明可用 `gh attestation verify` 核对。修复版，没有新迁移（#50），升级注意事项见 [deploy.md](deploy.md)“从 v0.8.0 升级到 v0.8.1”。**触屏误拒的修复未经真机验证**，只有自动测试覆盖。v0.8.0（标签在 `017cd61` 上）：事件入库与检索、风险信号页（迁移 0010）；收紧三处验证规则（#48）。升级注意事项见 [deploy.md](deploy.md)“从 v0.7.x 升级到 v0.8.0”。v0.7.1（标签在 `591c7d2` 上）：gateway 托管的组件升级到 0.5.0，支持触发式 `float`、嵌入式 `inline`；签发请求的 `signals.activation: "auto"`（嵌入式自动开始）不计点击规则，但低风险也出交互题（#46）。没有新迁移。v0.7.0（标签在 `2815013` 上）：照片背景与按应用上传（#39，迁移 0008）；题面样式：毛玻璃缺口、立体/空心文字、半透明图标（#40）；多语言、`GET /v1/ui` 与后台「外观与文案」（#41，迁移 0009）；风险信号 `CDP`、`NATIVE_TAMPERED`、`TRAJECTORY_SMOOTH` 和应用级被刷模式（#42）；组件加固评估文档（#43）。Release 说明里补了升级注意事项。v0.6.1（标签在 `0accc16` 上）：修复升级后控制台误报“gateway 版本不一致”：管理后台启动后还没上报的 gateway 显示为“等待上报”（#36）；测速测试改为取多批中最快一批，避免 CI 偶发失败（#37）。没有新迁移。v0.6.0（标签在 `401fba6` 上）：管理后台新版本提示与一键升级（#27–#29）；背景图改为多层随机组合，点选题加干扰笔画与成图扰动（#30）；新题型时钟读数 `clock`、九宫格计数 `grid_count`、镜像辨别 `mirror`（#31、#32）；新建 action 默认不勾这三种题型，后台统计并提醒仍在使用的 0.3.0 之前的浏览器组件（#33）。没有新迁移。v0.5.0：安全修复第二批：风险评分加入服务端观察（签发与解题的网络、时间、指针类型，按网段计数）、按网段限流与连续失败封禁、滑块同形状干扰缺口、管理后台会话记录签名、Redis 密码（`BOTGUARD_REDIS_PASSWORD`），`SOLVE_TOO_FAST` 不再把副本间的时钟偏差算进去。没有新迁移。v0.4.0：安全修复第一批（管理后台 XSS、登录跳转与锁定、高风险不给 fallback、图片题按 IP 段限额与降级工作量下限、页面指定题型改为 action 开关，默认关闭，迁移 0007）、运行监控页和 Prometheus 指标 |
+| `@botguard/browser` | 0.5.1 | 答错后自动换题时沿用上一次的触屏输入，手机点选不再被误拒（**未经真机验证**）。标签在 `a848305` 上，2026-12-30 由 release-browser 工作流暂存，批准后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`ce3f4174…`），GitHub Release 以 `--latest=false` 发布。0.5.0：新增展示形式 `mode="float"`（触发式）、`mode="inline"`（嵌入式），`mode` 属性可在运行中切换；嵌入式和触发式的拼图过期前自动换新。2026-10-29 由 release-browser 工作流暂存，在 npmjs.com 批准后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`a4a21dfe…`），GitHub Release 以 `--latest=false` 发布。0.4.0：新增 `lang`、`theme`、`radius`、`texts`，加载时读取后台外观；风险信号新增 `cdp`、`native_tampered`。2026-10-29 由 release-browser 工作流暂存，在 npmjs.com 的 Staged Packages 页面批准（需要安全密钥二次验证）后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`3e8dc6fc…`），GitHub Release 以 `--latest=false` 发布。0.3.0：支持 `clock`、`grid_count`、`mirror`，签发请求带 `widget` 版本号。npm 安装的旧组件不能显示这三种新题型，见 `docs/challenge-catalog.md` §7.5。0.2.1 起都走这套流程；0.1.0、0.2.0 是在本机手动发布的，没有 provenance |
+| `botguard/php-sdk` | 0.1.2 | 新增 `$result->stepUp()`，标签在 `a848305` 上，已同步到镜像仓库。0.1.1：`VerifyResult` 新增 `origin`。v0.6.0 新增的题型只是新的 `challengeKind` 取值，不需要发新版 |
 | `botguard/laravel` | 0.4.0 | `<x-botguard>` 的 `mode` 支持 `float`、`inline`（需要服务端 v0.7.1 托管的组件），标签在 `591c7d2` 上，已同步到镜像仓库。0.3.0：新增来源白名单 `botguard.origins`（应用的允许来源用了通配或 `*` 时，只放行自己页面上拿到的 token）；依赖提到 `botguard/php-sdk: ^0.1.1`（`origin` 字段从 0.1.1 开始才有）。0.2.0：默认拒绝需要额外验证的 token（fallback、容量降级、高风险），可用 `accept` 配置放开 |
 | Go SDK 核心包 | v0.3.0 | 标签在 `d1fbb28` 上。新增 `WithAllowedOrigins` 来源白名单。干净目录 `go get` 并编译验证通过，sum.golang.org 已有记录 |
 | Go SDK gin、go-zero 适配 | v0.2.0 | 与核心包 v0.2.0 同时发布，标签在 `1bffcb5` 上；之后没有改动。仍依赖核心包 v0.2.0，要用来源白名单时在项目里 `go get .../packages/go@v0.3.0`。v0.2.0：中间件默认拒绝需要额外验证的 token（`AllowFallback` 等选项放开），gin 适配在回调后一定中止 |
 
-### 待发布（代码已写好，合并到 main 后按顺序打标签）
+### 待发布
 
-| 顺序 | 内容 | 版本 | 说明 |
-|---|---|---|---|
-| 1 | `botguard/php-sdk` | 0.1.2（标签 `php-v0.1.2`） | 新增 `$result->stepUp()`。首页、后台接入代码和文档的示例都用到它，要先于服务端发布 |
-| 2 | 服务端 | v0.8.1 | 修复版，没有新迁移，见 [deploy.md](deploy.md)“从 v0.8.0 升级到 v0.8.1”。打标签前看一眼 `install-macos` 工作流的结果：它不再是 `publish` 的前置条件 |
-| 3 | `@botguard/browser` | 0.5.1（标签 `browser-v0.5.1`） | 答错后自动换题时沿用上一次的触屏输入，手机点选不再被误拒 |
-
-Go SDK 只改了注释和文档，不需要发新版；Laravel 包没有改动。
+没有待发布的版本。v0.8.1 这一轮里，Go SDK 只改了注释和文档，不需要发新版；Laravel 包没有改动。
 
 - npm：[@botguard/browser](https://www.npmjs.com/package/@botguard/browser)，组织 `botguard`（所有者 dksun）。Trusted Publisher 已配置（只允许暂存发布）。`release-browser` 工作流改为暂存发布：推标签后版本进入暂存区，要人工批准才公开（见下文 npm 第 4 步）。0.2.1（2026-10-22）是改完后发的第一个版本，整套流程已验证：工作流暂存成功，npm 上暂存的 shasum 与 GitHub Release 的 tgz 一致；在 npmjs.com 的 Staged Packages 页面批准后公开，带 provenance；GitHub Release 以 `--latest=false` 发布，`releases/latest` 仍指向服务端版本。
 - Packagist：[botguard/php-sdk](https://packagist.org/packages/botguard/php-sdk)、[botguard/laravel](https://packagist.org/packages/botguard/laravel)。两个镜像仓库都已装好 Packagist 的 webhook，新标签会自动收录。
