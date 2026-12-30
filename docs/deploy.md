@@ -17,6 +17,7 @@
 | `/etc/systemd/system/botguard-update.path`、`botguard-update.service` | 管理后台一键升级（deb/rpm 和发布包安装），见 [admin.md](admin.md)「一键升级」 |
 | `/var/lib/botguard/update-request` | 管理后台提交的升级请求，处理后即删除 |
 | `/var/lib/botguard-update/` | 一键升级的状态 `status.json` 和最近一次的日志 `update.log`，root 所有，`botguard` 组只读 |
+| `/var/backups/botguard/` | 备份，每份一个目录，只有 root 能读，见「备份与恢复」 |
 | journald | 日志：`botguard logs gateway` 或 `journalctl -u botguard-gateway` |
 
 两个服务都以 `botguard` 系统用户运行。`botguard ctl` 也会切换到这个用户执行，因此用 root 运行命令不会产生服务读写不了的文件。
@@ -64,15 +65,26 @@ journalctl -u botguard-gateway -f
 
 数据和日志不会无限增长：管理后台每小时清理过期的审计日志和已失效的密钥对，Redis 中的数据都会自动过期，日志由 journald 轮转。
 
-### 备份
-
-需要备份的只有两样：`/etc/botguard/`（尤其是 `botguard.env`）和数据库。SQLite 可以在线备份：
+### 备份与恢复
 
 ```bash
-sudo -u botguard sqlite3 /var/lib/botguard/botguard.db ".backup '/var/lib/botguard/backup.db'"
+sudo botguard backup               # 备份数据库和配置，服务不用停
+sudo botguard restore              # 列出备份
+sudo botguard restore 20270105T020000Z-v0.8.2-manual
 ```
 
-没有 `sqlite3` 命令时，先 `sudo botguard stop`，再复制 `botguard.db` 文件。Redis 中只有限流计数、一次性 token 和统计等临时数据，不需要备份。
+需要 v0.8.2 及以上。每份备份是 `/var/backups/botguard/` 下的一个目录（macOS 和源码开发在程序目录的 `backups/`，可以用 `BOTGUARD_BACKUP_DIR` 改），包含 `botguard.db`、`config/`（两个 yaml 和 `botguard.env`）和 `VERSION`。
+
+- **备份里有密钥**，并且和数据库在同一块磁盘上。请定期复制到别的机器，并像 `botguard.env` 一样保管。手动备份不会自动删除。
+- `restore` 会停止服务，检查备份是否完整，换入数据库，迁移到当前程序的库结构，再启动并确认就绪。原来的数据库改名为 `botguard.db.before-restore-<时间>`，留在同一目录，确认没问题后自行删除。检查没通过时不改动任何数据。
+- 默认只恢复数据库。备份里的 KEK 和现在的不同时会拒绝，因为应用密钥解不开；加 `--with-config` 同时恢复配置和密钥。
+- **恢复到新机器**：安装同一版本或更新的版本，把备份目录复制过去，执行 `sudo botguard restore /路径/备份目录 --with-config`。
+- **定时备份**：新建 `/etc/cron.d/botguard-backup`，内容为 `0 3 * * * root /usr/bin/botguard backup`（发布包安装是 `/usr/local/bin/botguard`），末尾要有换行。手动备份不会自动清理，请自己定期删除旧的。
+- 在脚本里执行 `restore` 时加 `-y` 跳过确认。
+- **不要只复制 `botguard.db`**：最近的写入可能还在旁边的 `botguard.db-wal` 里，单独复制会丢数据。
+- **MySQL** 部署的备份只有配置，数据库请用 `mysqldump --single-transaction` 备份、用 `mysql` 导入。
+- Redis 中只有限流计数、一次性 token 和统计等临时数据，不需要备份。
+- Docker 部署见 [install.md](install.md)「Docker」。
 
 ## 升级
 
@@ -80,17 +92,46 @@ sudo -u botguard sqlite3 /var/lib/botguard/botguard.db ".backup '/var/lib/botgua
 |---|---|
 | deb / rpm 包 | `sudo apt-get install --only-upgrade botguard` 或 `sudo dnf upgrade botguard` |
 | 发布包 | `sudo botguard upgrade`（最新版）或 `sudo botguard upgrade v0.3.1` |
-| 源码 | `sudo botguard update`（git pull、编译、迁移、重启） |
+| 源码 | `sudo botguard update`（git pull、编译、备份、迁移、重启） |
 | Docker | 重新执行安装命令；手动部署的见 [install.md](install.md)「Docker」 |
 
 有新版本时，管理后台的控制台会提示超级管理员，「系统状态」页列出管理后台和各 gateway 的版本（见 [admin.md](admin.md)「版本更新」）。deb/rpm 和发布包安装的服务器还可以在「系统状态」页一键升级，效果和下表的命令相同，见 [admin.md](admin.md)「一键升级」。
 
-升级会自动完成：校验下载文件、替换程序、迁移数据库、重启服务。配置和数据保持不变。新版本需要修改配置时，会写在 Release 说明里。
+升级会自动完成：校验下载文件、备份、替换程序、迁移数据库、重启服务，最后确认两个服务的 `/readyz` 都是 `ready`。配置和数据保持不变。新版本需要修改配置时，会写在 Release 说明里。
 
 - `upgrade` 先校验 `checksums.txt`，不通过就放弃，不改任何文件；文件通过改名替换，运行中的服务不受影响。
-- 迁移只向前，不支持降级。出问题时请等待修复版本，不要回退到旧版本。
+- **升级前自动备份**数据库和配置到 `/var/backups/botguard/<时间>-<旧版本>-auto`，保留最近 5 份。备份失败就不迁移、不重启。确定不需要时设 `BOTGUARD_SKIP_BACKUP=1`。**MySQL 部署只备份配置**，升级前请自己用 `mysqldump` 备份数据库。
+- **备份或迁移失败时不重启**，正在运行的旧版本继续服务；新版本没有就绪时命令报错退出。`botguard status` 会提示升级没有完成，处理好之后执行 `sudo botguard finish-upgrade` 接着做。发布包和源码安装也可以重新执行升级命令；deb/rpm 不行，包管理器认为已经装好，不会再做任何事。
+- deb/rpm 升级遇到上面的问题时，`apt` / `dnf` 本身仍显示成功（否则会影响这台机器上其他软件的安装），请看输出里的提示或执行 `botguard status`。
+- 迁移只向前，旧程序不能直接用迁移过的数据库，见下文「退回旧版本」。
 - SQLite 部署在服务启动时自动迁移。MySQL 部署由 `upgrade` / `update` 先执行 `botguard-ctl migrate up`，再重启服务；库结构落后时 gateway 的 `/readyz` 返回 `schema_outdated`，不会接收流量。确定没有新迁移时，可以设 `BOTGUARD_SKIP_MIGRATE=1` 跳过。
 - 多台 gateway 共用一个 MySQL 时，先迁移，再逐台替换 gateway。迁移完成到旧 gateway 下线之间，旧版本可能不认识新的配置值（例如旧版会把 `interactive` 模式当作无感处理），这段时间应尽量短。
+
+### 退回旧版本
+
+先恢复升级前的备份，不启动服务，再装旧程序。备份之后产生的配置改动和事件会丢失。
+
+1. **deb/rpm 先下载旧版本的安装包**（软件源里只有最新版），确认下载成功再往下做，恢复之后服务是停着的。文件在 [Releases](https://github.com/dkeepersun/BotGuard/releases)，arm64 机器把 `amd64` 换成 `arm64`、`x86_64` 换成 `aarch64`：
+
+   ```bash
+   curl -fLO https://github.com/dkeepersun/BotGuard/releases/download/v0.8.2/botguard_0.8.2_amd64.deb
+   curl -fLO https://github.com/dkeepersun/BotGuard/releases/download/v0.8.2/botguard-0.8.2-1.x86_64.rpm
+   ```
+
+2. 恢复数据库。不带参数时列出备份，名称里有版本号：
+
+   ```bash
+   sudo botguard restore
+   sudo botguard restore 20270105T020000Z-v0.8.2-auto --no-start
+   ```
+
+3. 装旧程序，会自动启动服务，按安装方式三选一：
+
+   ```bash
+   sudo botguard upgrade v0.8.2                                             # 发布包
+   sudo apt-get install --allow-downgrades ./botguard_0.8.2_amd64.deb       # deb
+   sudo dnf downgrade ./botguard-0.8.2-1.x86_64.rpm                         # rpm
+   ```
 
 ### 从 v0.3.x 升级到 v0.6.0
 
@@ -151,6 +192,14 @@ v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
 5. **PHP SDK 0.1.2**：首页和 README 的示例用到的 `$result->stepUp()` 从这个版本开始提供，直接使用 PHP SDK 的项目请升级。Laravel 包不受影响。
 6. **Go SDK 的 `WithRequestID`**：不要返回客户端传来的值（例如 `Idempotency-Key` 请求头），否则一个 token 可以反复通过。用到的项目请检查，见 [Go SDK 文档](../packages/go/README.md)。
 7. **Go 和依赖的安全更新**：用 Go 1.26.12 构建。
+
+### 从 v0.8.1 升级到 v0.8.2
+
+升级和备份的可靠性。没有新迁移，配置不用改。
+
+1. **升级前自动备份、升级后确认就绪**，失败可以接着做，见上文。新增 `botguard backup`、`botguard restore`、`botguard finish-upgrade`。
+2. **发布包这一次升级仍由 v0.8.1 的脚本执行**，不会自动备份；从下一次升级开始生效。deb/rpm 这一次就会备份。
+3. SQLite 启动时如果有待执行的迁移，会先把旧库备份到数据库所在目录的 `backups/before-<迁移编号>.db`，保留 3 份，所以磁盘上要留出数据库大小的空间。备份失败只记日志，不影响启动；手动执行 `botguard-ctl migrate up` 时则不迁移。
 
 ### 更换 KEK
 

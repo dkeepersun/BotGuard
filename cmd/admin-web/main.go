@@ -61,7 +61,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if _, err := migration.Prepare(context.Background(), db); err != nil {
+	if _, err := migration.Prepare(context.Background(), db, func(s string) { logx.Info(s) }); err != nil {
 		log.Fatal(err)
 	}
 	logx.Infof("database: %s %s", db.Driver, db.Name)

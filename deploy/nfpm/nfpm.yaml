@@ -51,6 +51,7 @@ contents:
     type: symlink
 
 scripts:
+  preinstall: deploy/nfpm/preinstall.sh
   postinstall: deploy/nfpm/postinstall.sh
   preremove: deploy/nfpm/preremove.sh
 

@@ -3,11 +3,14 @@ package ctl
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -41,6 +44,9 @@ const usage = `用法：botguard-ctl <命令> [参数]
 
   migrate up                                        执行未执行的迁移（SQLite 在每次使用时自动迁移）
   migrate status                                    查看迁移状态
+  data backup -out 文件                             在线备份 SQLite 数据库到新文件，服务不用停；没有 SQLite 数据库时退出码为 3
+  data restore -in 文件                             用备份替换 SQLite 数据库，先停掉 gateway 和管理后台；
+                                                    原来的数据库改名保留在同一目录
   data purge [-audit-days 180] [-secret-days 30] [-event-days 30]
                                                     立即清理过期数据：超期审计日志、失效或吊销超期的密钥对、
                                                     超期事件；0 表示不清理。管理后台运行时每小时自动执行
@@ -94,11 +100,20 @@ func New(env func(string) string, out, errOut io.Writer) *App {
 	return &App{Env: env, Out: out, Err: errOut, Now: time.Now}
 }
 
+func (a *App) warn(s string) { fmt.Fprintln(a.Err, s) }
+
 type usageError string
 
 func (e usageError) Error() string { return string(e) }
 
-// Run returns the process exit code: 0 ok, 1 operation failed, 2 usage error.
+// errNoSQLite is its own exit code: the upgrade script goes on with a backup
+// of the configuration only, but must stop when a real backup fails.
+type errNoSQLite string
+
+func (e errNoSQLite) Error() string { return string(e) }
+
+// Run returns the process exit code: 0 ok, 1 operation failed, 2 usage
+// error, 3 no SQLite database to back up.
 func (a *App) Run(ctx context.Context, args []string) int {
 	err := a.run(ctx, args)
 	if err == nil {
@@ -110,6 +125,10 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return 2
 	}
 	fmt.Fprintf(a.Err, "错误：%s\n", describe(err))
+	var no errNoSQLite
+	if errors.As(err, &no) {
+		return 3
+	}
 	return 1
 }
 
@@ -153,7 +172,7 @@ func (a *App) conn(ctx context.Context) (*store.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := migration.Prepare(ctx, db); err != nil {
+	if _, err := migration.Prepare(ctx, db, a.warn); err != nil {
 		return nil, fmt.Errorf("SQLite 自动迁移失败：%w", err)
 	}
 	return db, nil
@@ -229,6 +248,10 @@ func (a *App) run(ctx context.Context, args []string) error {
 		return a.adminStatus(ctx, args[1] == "enable", rest)
 	case "secret rotate":
 		return a.secretRotate(ctx, rest)
+	case "data backup":
+		return a.dataBackup(ctx, rest)
+	case "data restore":
+		return a.dataRestore(ctx, rest)
 	case "data purge":
 		return a.dataPurge(ctx, rest)
 	default:
@@ -270,6 +293,13 @@ func (a *App) migrate(ctx context.Context, sub string, args []string) error {
 	}
 	defer r.Close()
 	if sub == "up" {
+		path, err := migration.Snapshot(ctx, c)
+		if err != nil {
+			return fmt.Errorf("迁移前备份数据库失败，没有迁移（设 %s=1 可跳过备份）：%w", migration.SkipSnapshotEnv, err)
+		}
+		if path != "" {
+			fmt.Fprintf(a.Out, "迁移前已备份数据库到 %s\n", path)
+		}
 		done, err := r.Up(ctx)
 		for _, m := range done {
 			fmt.Fprintf(a.Out, "已执行 %04d_%s\n", m.Version, m.Name)
@@ -794,5 +824,85 @@ func (a *App) dataPurge(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(a.Out, "已删除审计日志 %d 条、失效密钥对 %d 个、事件 %d 条\n", p.AuditLog, p.Secrets, p.Events)
+	return nil
+}
+
+// sqlitePath is the configured SQLite file. Unlike open it never creates one.
+func (a *App) sqlitePath() (string, store.Config, error) {
+	cfg, err := store.Config{Driver: a.Env(DriverEnv), DataSource: a.Env(DSNEnv)}.Resolve(a.Env(LegacyDSNEnv))
+	if err != nil {
+		return "", cfg, fmt.Errorf("%s / %s 无效：%w", DriverEnv, DSNEnv, err)
+	}
+	if store.Driver(cfg.Driver) != store.SQLite {
+		return "", cfg, errNoSQLite("使用的是 MySQL，请用 mysqldump 和 mysql 命令备份、恢复，见 docs/deploy.md「备份」")
+	}
+	path, err := filepath.Abs(cfg.DataSource)
+	return path, cfg, err
+}
+
+func (a *App) dataBackup(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("data backup", flag.ContinueOnError)
+	out := fs.String("out", "", "")
+	if err := parse(fs, args, "out"); err != nil {
+		return err
+	}
+	path, cfg, err := a.sqlitePath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return errNoSQLite("数据库还不存在：" + path)
+	} else if err != nil {
+		return err
+	}
+	db, err := store.Open(cfg)
+	if err != nil {
+		return err
+	}
+	if err := store.Snapshot(ctx, db, *out); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Out, "已备份数据库 %s 到 %s\n", path, *out)
+	return nil
+}
+
+func (a *App) dataRestore(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("data restore", flag.ContinueOnError)
+	in := fs.String("in", "", "")
+	if err := parse(fs, args, "in"); err != nil {
+		return err
+	}
+	path, _, err := a.sqlitePath()
+	if err != nil {
+		return err
+	}
+	latest, err := migration.Latest(store.SQLite)
+	if err != nil {
+		return err
+	}
+	keep := path + ".before-restore-" + a.Now().UTC().Format("20060102T150405Z")
+	old, err := store.Restore(ctx, path, *in, keep, func(db *sql.DB) error {
+		v, err := migration.Applied(ctx, db, store.SQLite)
+		if err != nil {
+			return err
+		}
+		if v == 0 {
+			return errors.New("这不是 BotGuard 的数据库")
+		}
+		if v > latest {
+			return fmt.Errorf("备份的库结构版本 %d 比当前程序（%d）新，请先升级程序", v, latest)
+		}
+		return nil
+	})
+	if errors.Is(err, store.ErrInUse) {
+		return errors.New("数据库正在使用中，先停掉 gateway 和管理后台")
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Out, "已恢复数据库 %s\n", path)
+	if old != "" {
+		fmt.Fprintf(a.Out, "原来的数据库保留在 %s\n", old)
+	}
 	return nil
 }

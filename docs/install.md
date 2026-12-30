@@ -159,7 +159,24 @@ BOTGUARD_TRUSTED_PROXIES=172.16.0.0/12,192.168.0.0/16
 - **访客来自这两个内网网段时**（公司内网部署），nginx 必须用 `proxy_set_header X-Forwarded-For $remote_addr;` 覆盖这个请求头，不能用 `$proxy_add_x_forwarded_for`，否则访客可以伪造 IP。
 - **v0.8.0 及更早的 `compose.yml` 不传这个变量**，只改 `.env` 不生效：先重新执行安装命令，或重新下载 `compose.yml`。
 
-升级：重新执行安装命令，会更新 `compose.yml` 和镜像版本，密钥和数据不变。手动部署的先重新下载 `compose.yml`，`.env` 里写死了 `BOTGUARD_VERSION` 的改成新版本，再执行 `docker compose pull && docker compose up -d`。
+升级：重新执行安装命令，会更新 `compose.yml` 和镜像版本，密钥和数据不变。手动部署的先重新下载 `compose.yml`，`.env` 里写死了 `BOTGUARD_VERSION` 的改成新版本，再执行 `docker compose pull && docker compose up -d`。新版本带有数据库迁移时，启动前自动把旧库备份到数据卷的 `/var/lib/botguard/backups/before-<迁移编号>.db`，保留 3 份。
+
+**备份和恢复**（在 `compose.yml` 所在目录执行，需要 v0.8.2 及以上）。备份不用停服务，要连同 `.env` 一起保存，里面的 KEK 用来解密数据库中的应用密钥：
+
+```bash
+docker compose exec gateway botguard-ctl data backup -out /var/lib/botguard/backup.db
+docker compose cp gateway:/var/lib/botguard/backup.db ./botguard-backup.db
+docker compose exec gateway rm /var/lib/botguard/backup.db
+```
+
+恢复要先停服务，`cat` 这一步把备份写进数据卷。原来的数据库改名保留在数据卷里：
+
+```bash
+docker compose stop gateway admin-web
+docker compose run --rm -T --no-deps gateway sh -c 'umask 077; cat > /var/lib/botguard/restore.db' < botguard-backup.db
+docker compose run --rm --no-deps gateway botguard-ctl data restore -in /var/lib/botguard/restore.db
+docker compose up -d
+```
 
 ### 源码
 
@@ -202,7 +219,7 @@ curl -fsSL https://raw.githubusercontent.com/dkeepersun/BotGuard/main/scripts/in
 卸载不会删除配置和数据。确认不再需要后，手动删除：
 
 ```bash
-sudo rm -rf /etc/botguard /var/lib/botguard
+sudo rm -rf /etc/botguard /var/lib/botguard /var/lib/botguard-update /var/backups/botguard
 sudo userdel botguard
 ```
 

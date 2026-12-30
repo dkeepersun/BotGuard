@@ -446,7 +446,10 @@ REPO
       ;;
     *) die "软件源只支持 apt 和 dnf/yum；这台机器请用 --method binary" ;;
   esac
-  if [ "$first" -eq 0 ]; then UPGRADED=1; fi
+  if [ "$first" -eq 0 ]; then
+    [ ! -e /opt/botguard/.upgrade-pending ] || die "程序已更新，但升级没有完成（见上面的输出），处理后执行: sudo botguard finish-upgrade"
+    UPGRADED=1
+  fi
 }
 
 install_docker() {
@@ -521,6 +524,15 @@ ENV
   fi
   say "启动容器"
   $DOCKER compose -f "$compose" --env-file "$envf" up -d --wait
+  # 容器健康检查只看进程，数据库和 Redis 是否可用要看 /readyz。
+  for target in gateway:8090 admin-web:8091; do
+    i=0
+    until $DOCKER compose -f "$compose" --env-file "$envf" exec -T "${target%%:*}" wget -qO- "http://127.0.0.1:${target##*:}/readyz" 2>/dev/null | grep -q '"ready"'; do
+      i=$((i + 1))
+      [ $i -lt 30 ] || die "${target%%:*} 已启动但没有就绪，查看日志: docker compose -f $compose logs ${target%%:*}"
+      sleep 1
+    done
+  done
   if [ "$($DOCKER compose -f "$compose" --env-file "$envf" exec -T admin-web botguard-ctl admin list 2>/dev/null | wc -l)" -le 1 ]; then
     say "创建管理员 ${ADMIN_USER}（初始密码只显示这一次，请立即记下，首次登录后修改）"
     $DOCKER compose -f "$compose" --env-file "$envf" exec -T admin-web botguard-ctl admin create -username "$ADMIN_USER" ||

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/zeromicro/go-zero/core/stores/sqlx"
@@ -97,6 +98,9 @@ type DB struct {
 	// Created is set when Open made a new, empty SQLite file: worth telling
 	// the operator, in case they meant another path.
 	Created bool
+	// lock tells Restore that this process uses the database, also while the
+	// pool has no connection open.
+	lock *os.File
 }
 
 // Open connects to a resolved Config. For SQLite it creates the directory
@@ -112,6 +116,10 @@ func Open(c Config) (*DB, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, fmt.Errorf("创建 SQLite 目录失败：%w", err)
 		}
+		lock, err := lockDir(filepath.Dir(path), false, 10*time.Second)
+		if err != nil {
+			return nil, fmt.Errorf("正在恢复数据库，稍后再试：%w", err)
+		}
 		created := false
 		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
@@ -120,10 +128,13 @@ func Open(c Config) (*DB, error) {
 			f, err = os.OpenFile(path, os.O_RDWR, 0)
 		}
 		if err != nil {
+			if lock != nil {
+				lock.Close()
+			}
 			return nil, fmt.Errorf("打开 SQLite 文件失败：%w", err)
 		}
 		f.Close()
-		return &DB{SqlConn: sqlx.NewSqlConn("sqlite", sqliteDSN(path)), Driver: SQLite, Name: path, Created: created}, nil
+		return &DB{SqlConn: sqlx.NewSqlConn("sqlite", sqliteDSN(path)), Driver: SQLite, Name: path, Created: created, lock: lock}, nil
 	case MySQL:
 		cfg, err := mysql.ParseDSN(c.DataSource)
 		if err != nil {

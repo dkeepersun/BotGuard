@@ -35,7 +35,9 @@
 
 ### 待发布
 
-没有待发布的版本。v0.8.1 这一轮里，Go SDK 只改了注释和文档，不需要发新版；Laravel 包没有改动。
+**服务端 v0.8.2**：升级和备份的可靠性（升级前自动备份、升级后确认就绪、未完成的升级可以接着做、备份与恢复命令，CI 从上一个正式版真实升级、恢复和退回）。没有新迁移。升级注意事项见 [deploy.md](deploy.md)“从 v0.8.1 升级到 v0.8.2”。
+
+v0.8.1 这一轮里，Go SDK 只改了注释和文档，不需要发新版；Laravel 包没有改动。
 
 - npm：[@botguard/browser](https://www.npmjs.com/package/@botguard/browser)，组织 `botguard`（所有者 dksun）。Trusted Publisher 已配置（只允许暂存发布）。`release-browser` 工作流改为暂存发布：推标签后版本进入暂存区，要人工批准才公开（见下文 npm 第 4 步）。0.2.1（2026-10-22）是改完后发的第一个版本，整套流程已验证：工作流暂存成功，npm 上暂存的 shasum 与 GitHub Release 的 tgz 一致；在 npmjs.com 的 Staged Packages 页面批准后公开，带 provenance；GitHub Release 以 `--latest=false` 发布，`releases/latest` 仍指向服务端版本。
 - Packagist：[botguard/php-sdk](https://packagist.org/packages/botguard/php-sdk)、[botguard/laravel](https://packagist.org/packages/botguard/laravel)。两个镜像仓库都已装好 Packagist 的 webhook，新标签会自动收录。
