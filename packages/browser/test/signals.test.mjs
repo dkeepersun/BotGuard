@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { JSDOM, VirtualConsole } from 'jsdom';
 import { collectEnvironment, sealSignals, trackInteraction } from '../src/signals.js';
 
 const desktopChrome = {
@@ -102,6 +103,154 @@ test('replaced native functions and navigator spoofs are reported', async () => 
   Navigator.prototype.permissions = { query: () => Promise.resolve({ state: 'prompt' }) };
   assert.equal((await collectEnvironment(win, patched, null)).native_tampered, true);
   delete Navigator.prototype.permissions;
+  // A patched CanvasRenderingContext2D.prototype.getImageData.
+  function CanvasRenderingContext2D() {}
+  CanvasRenderingContext2D.prototype.getImageData = Function.prototype.call;
+  const winNativeCanvas = { ...win, CanvasRenderingContext2D };
+  assert.equal((await collectEnvironment(winNativeCanvas, real, null)).native_tampered, false);
+  CanvasRenderingContext2D.prototype.getImageData = function getImageData() { return { data: new Uint8ClampedArray(256) }; };
+  assert.equal((await collectEnvironment(winNativeCanvas, real, null)).native_tampered, true);
+});
+
+test('media_mismatch catches impossible screen geometry and CSS pointer contradictions without firing in JSDOM', async () => {
+  // JSDOM (0x0 screen, no matchMedia, no 2D canvas) must never raise media_mismatch or canvas_tampered.
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { virtualConsole: new VirtualConsole() });
+  const jsdomEnv = await collectEnvironment(dom.window, desktopChrome, dom.window.document);
+  assert.equal(jsdomEnv.media_mismatch, false);
+  assert.equal(jsdomEnv.canvas_tampered, false);
+
+  const makeMatchMedia = (table) => (q) => ({ matches: Boolean(table[q]) });
+
+  // Normal desktop screen + fine pointer.
+  const cleanDesktopWin = {
+    outerWidth: 1440,
+    outerHeight: 900,
+    devicePixelRatio: 2,
+    screen: { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040 },
+    matchMedia: makeMatchMedia({ '(pointer: coarse)': false, '(any-pointer: fine)': true }),
+  };
+  assert.equal((await collectEnvironment(cleanDesktopWin, desktopChrome, null)).media_mismatch, false);
+
+  // Impossible screen geometries and negative DPR.
+  assert.equal((await collectEnvironment({
+    ...cleanDesktopWin,
+    screen: { width: 1920, height: 1080, availWidth: 2560, availHeight: 1040 },
+  }, desktopChrome, null)).media_mismatch, true);
+  assert.equal((await collectEnvironment({
+    ...cleanDesktopWin,
+    screen: { width: 1920, height: 1080, availWidth: 1920, availHeight: 1200 },
+  }, desktopChrome, null)).media_mismatch, true);
+  assert.equal((await collectEnvironment({
+    ...cleanDesktopWin,
+    devicePixelRatio: -1,
+  }, desktopChrome, null)).media_mismatch, true);
+
+  // Mobile UA (iPhone / Android) on a desktop engine reporting fine-only pointer and no coarse pointer.
+  const iphoneNav = { ...desktopChrome, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148', platform: 'iPhone', maxTouchPoints: 5, plugins: { length: 0 } };
+  const androidNav = { ...desktopChrome, userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile Safari/537.36', platform: 'Linux armv8l', maxTouchPoints: 5, plugins: { length: 0 } };
+  const realMobileMedia = makeMatchMedia({ '(any-pointer: coarse)': true, '(pointer: fine)': false });
+  const tabletWithMouseMedia = makeMatchMedia({ '(any-pointer: coarse)': true, '(pointer: fine)': true });
+  const spoofedMobileMedia = makeMatchMedia({ '(any-pointer: coarse)': false, '(pointer: fine)': true });
+
+  assert.equal((await collectEnvironment({ outerWidth: 390, outerHeight: 844, matchMedia: realMobileMedia }, iphoneNav, null)).media_mismatch, false);
+  assert.equal((await collectEnvironment({ outerWidth: 800, outerHeight: 1280, matchMedia: tabletWithMouseMedia }, androidNav, null)).media_mismatch, false);
+  assert.equal((await collectEnvironment({ outerWidth: 390, outerHeight: 844, matchMedia: spoofedMobileMedia }, iphoneNav, null)).media_mismatch, true);
+  assert.equal((await collectEnvironment({ outerWidth: 412, outerHeight: 915, matchMedia: spoofedMobileMedia }, androidNav, null)).media_mismatch, true);
+
+  // Desktop non-touch UA with maxTouchPoints === 0 reporting coarse-only CSS media and no fine pointer.
+  const coarseOnlyMedia = makeMatchMedia({ '(pointer: coarse)': true, '(any-pointer: fine)': false });
+  assert.equal((await collectEnvironment({ outerWidth: 1440, outerHeight: 900, matchMedia: coarseOnlyMedia }, desktopChrome, null)).media_mismatch, true);
+  // Touch-enabled 2-in-1 desktop (maxTouchPoints > 0) is not flagged.
+  assert.equal((await collectEnvironment({ outerWidth: 1440, outerHeight: 900, matchMedia: coarseOnlyMedia }, { ...desktopChrome, maxTouchPoints: 10 }, null)).media_mismatch, false);
+});
+
+test('canvas_tampered detects per-read noise, deterministic shifts > ±3, and zero stubs while caching once per page', async () => {
+  const win = { outerWidth: 1440, outerHeight: 900 };
+  const solidPixels = (deltaR = 0) => {
+    const data = new Uint8ClampedArray(8 * 8 * 4);
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        const o = (y * 8 + x) * 4;
+        data[o] = (x < 4 ? 0x24 : 0xca) + deltaR;
+        data[o + 1] = x < 4 ? 0x68 : 0x86;
+        data[o + 2] = x < 4 ? 0xac : 0x42;
+        data[o + 3] = 0xff;
+      }
+    }
+    return data;
+  };
+
+  // Clean deterministic canvas (allowing minor ±3 color-space rounding) is cached once per document.
+  let created = 0;
+  const cleanDoc = {
+    createElement(tag) {
+      if (tag !== 'canvas') return null;
+      created++;
+      return {
+        width: 0,
+        height: 0,
+        getContext(kind) {
+          if (kind !== '2d') return null;
+          return {
+            fillStyle: '',
+            fillRect() {},
+            getImageData: () => ({ data: solidPixels(2) }),
+          };
+        },
+      };
+    },
+  };
+  const first = await collectEnvironment(win, desktopChrome, cleanDoc);
+  const second = await collectEnvironment(win, desktopChrome, cleanDoc);
+  assert.equal(first.canvas_tampered, false);
+  assert.equal(second.canvas_tampered, false);
+  assert.equal(created, 2, 'two 8x8 probe canvases created once and cached per document');
+
+  // Anti-detect extension injecting even ±1 per-read noise between two identical canvases.
+  let reads = 0;
+  const noisyDoc = {
+    createElement: () => ({
+      getContext: (kind) => (kind === '2d' ? {
+        fillRect() {},
+        getImageData() {
+          const data = solidPixels(0);
+          if (reads++ === 1) data[17] ^= 1;
+          return { data };
+        },
+      } : null),
+    }),
+  };
+  assert.equal((await collectEnvironment(win, desktopChrome, noisyDoc)).canvas_tampered, true);
+
+  // Broken headless stub returning all-zero RGBA bytes.
+  const zeroDoc = {
+    createElement: () => ({
+      getContext: (kind) => (kind === '2d' ? {
+        fillRect() {},
+        getImageData: () => ({ data: new Uint8ClampedArray(256) }),
+      } : null),
+    }),
+  };
+  assert.equal((await collectEnvironment(win, desktopChrome, zeroDoc)).canvas_tampered, true);
+
+  // Deterministic origin-seeded shift > ±3 per channel on both canvases.
+  const shiftedDoc = {
+    createElement: () => ({
+      getContext: (kind) => (kind === '2d' ? {
+        fillRect() {},
+        getImageData: () => ({ data: solidPixels(4) }),
+      } : null),
+    }),
+  };
+  assert.equal((await collectEnvironment(win, desktopChrome, shiftedDoc)).canvas_tampered, true);
+
+  // Missing getImageData (minimal mock / non-canvas environment) returns false safely.
+  const stubDoc = {
+    createElement: () => ({
+      getContext: (kind) => (kind === '2d' ? { fillRect() {} } : null),
+    }),
+  };
+  assert.equal((await collectEnvironment(win, desktopChrome, stubDoc)).canvas_tampered, false);
 });
 
 test('worker cross-check detects stealth navigator spoofing and caches once per page', async () => {

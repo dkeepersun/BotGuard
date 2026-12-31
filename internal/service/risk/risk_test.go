@@ -51,6 +51,11 @@ func TestRulesAndCaps(t *testing.T) {
 		"ipad touch":          {func(s *Signals, _ *Facts) { s.PointerType, s.PointerMovesBeforeClick = "touch", 0 }, 0, nil},
 		"prefix failures":     {func(_ *Signals, f *Facts) { f.PrefixFailures = 10 }, 15, []string{ReasonPrefixFailures}},
 		"few prefix failures": {func(_ *Signals, f *Facts) { f.PrefixFailures = 9 }, 0, nil},
+		"media mismatch":      {func(s *Signals, _ *Facts) { s.MediaMismatch = true }, 25, []string{ReasonMediaMismatch}},
+		"canvas tampered":     {func(s *Signals, _ *Facts) { s.CanvasTampered = true }, 30, []string{ReasonCanvasTampered}},
+		"stealth anti-detect": {func(s *Signals, _ *Facts) {
+			s.MediaMismatch, s.CanvasTampered = true, true
+		}, 55, []string{ReasonCanvasTampered, ReasonMediaMismatch}},
 		"headless stack": {func(s *Signals, _ *Facts) {
 			s.Webdriver, s.HeadlessUA, s.SoftwareGL = true, true, true
 		}, 100, []string{ReasonHeadlessUA, ReasonSoftwareGL, ReasonWebdriver}},
@@ -113,6 +118,10 @@ func TestContradictions(t *testing.T) {
 		{"tampered without webdriver", func(s *Signals) { s.NativeTampered = true }, ua, []string{ComboTamperedNoWebdriver}},
 		{"worker mismatch without webdriver", func(s *Signals) { s.WorkerMismatch = true }, ua, []string{ComboWorkerNoWebdriver}},
 		{"worker mismatch with webdriver", func(s *Signals) { s.WorkerMismatch, s.Webdriver = true, true }, ua, nil},
+		{"canvas tampered without webdriver", func(s *Signals) { s.CanvasTampered = true }, ua, []string{ComboCanvasNoWebdriver}},
+		{"canvas tampered with webdriver", func(s *Signals) { s.CanvasTampered, s.Webdriver = true, true }, ua, nil},
+		{"flagged canvas, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.CanvasTampered = 0, true }, ua, []string{ComboCanvasNoWebdriver}},
+		{"flagged media, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.MediaMismatch = 0, true }, ua, nil},
 		{"flagged worker, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.WorkerMismatch = 0, true }, ua, []string{ComboWorkerNoWebdriver}},
 		{"clean, no move", func(s *Signals) { s.PointerMovesBeforeClick = 0 }, ua, []string{ComboCleanNoMove}},
 		{"touch, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.PointerType = 0, PointerTouch }, ua, nil},
@@ -143,6 +152,16 @@ func TestWorkerMismatchAndUnsealedSignals(t *testing.T) {
 	}
 	if a := Assess(s, Facts{HeaderUA: ua}); a.Score != 45 || !reflect.DeepEqual(a.Reasons, []string{ReasonWorkerMismatch}) {
 		t.Fatalf("worker mismatch: %+v", a)
+	}
+	sm := human()
+	sm.MediaMismatch = true
+	if !sm.EnvFlagged() {
+		t.Fatal("MediaMismatch must flag EnvFlagged")
+	}
+	sc := human()
+	sc.CanvasTampered = true
+	if !sc.EnvFlagged() {
+		t.Fatal("CanvasTampered must flag EnvFlagged")
 	}
 	if a := Assess(human(), Facts{HeaderUA: ua, UnsealedSignalsScore: 30}); a.Score != 30 || !reflect.DeepEqual(a.Reasons, []string{ReasonUnsealedSignals}) {
 		t.Fatalf("unsealed signals: %+v", a)

@@ -117,6 +117,56 @@ BOTGUARD_SECRET_KEY=xxxxxxxx
 
 <span class="c">// 控制器：先校验普通字段，再单独校验 botguard</span>
 $request-&gt;validate(['botguard_token' =&gt; 'botguard:login']);</pre></div></div></div>
+      <div class="card"><div class="card-head"><h2>后端 · Go SDK</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-go">复制</button>
+<pre class="snippet" id="sn-go"><span class="c">// go get github.com/dkeepersun/BotGuard/packages/go</span>
+import botguard "github.com/dkeepersun/BotGuard/packages/go"
+
+client, err := botguard.New(
+    "{{$d.Endpoint}}",
+    os.Getenv("BOTGUARD_SECRET_ID"),
+    os.Getenv("BOTGUARD_SECRET_KEY"),   <span class="c">// 只放服务端</span>
+    botguard.WithAppKey("{{$a.AppKey}}"),
+)
+res, err := client.VerifyToken(ctx, r.PostFormValue("botguard_token"), "login")
+if err != nil || !res.Passed {
+    <span class="c">// err != nil 为配置或网络异常；!res.Passed 提示用户重新验证</span>
+} else if res.StepUp() != "" {
+    <span class="c">// 通过，但获取成本较低或风险偏高：追加短信验证码等二次验证后再放行</span>
+}</pre></div></div></div>
+      <div class="card"><div class="card-head"><h2>后端 · Node.js SDK</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-node">复制</button>
+<pre class="snippet" id="sn-node"><span class="c">// npm install @botguard/node</span>
+import { Client } from '@botguard/node';
+
+const client = new Client(
+  '{{$d.Endpoint}}',
+  process.env.BOTGUARD_SECRET_ID,
+  process.env.BOTGUARD_SECRET_KEY,   <span class="c">// 只放服务端</span>
+  { appKey: '{{$a.AppKey}}' }
+);
+const res = await client.verifyToken(req.body.botguard_token, 'login');
+if (!res.passed) {
+  <span class="c">// 拒绝本次请求，提示用户重新验证（res.reason）</span>
+} else if (res.stepUp() !== null) {
+  <span class="c">// 通过，但获取成本较低或风险偏高：追加短信验证码等二次验证后再放行</span>
+}</pre></div></div></div>
+      <div class="card"><div class="card-head"><h2>后端 · Python SDK</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-python">复制</button>
+<pre class="snippet" id="sn-python"><span class="c"># pip install botguard</span>
+import os
+from botguard import Client
+
+client = Client(
+    '{{$d.Endpoint}}',
+    os.environ['BOTGUARD_SECRET_ID'],
+    os.environ['BOTGUARD_SECRET_KEY'],   <span class="c"># 只放服务端</span>
+    app_key='{{$a.AppKey}}',
+)
+res = client.verify_token(form.get('botguard_token'), 'login')
+if not res.passed:
+    <span class="c"># 拒绝本次请求，提示用户重新验证（res.reason）</span>
+    ...
+elif res.step_up() is not None:
+    <span class="c"># 通过，但获取成本较低或风险偏高：追加短信验证码等二次验证后再放行</span>
+    ...</pre></div></div></div>
     </div>
   </section>
 
