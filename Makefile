@@ -32,6 +32,8 @@ test-sdk:
 	php packages/php/tests/run.php
 	php packages/laravel/tests/stepup.php
 	cd packages/go && go vet ./... ./gin/... ./gozero/... && go test ./... ./gin/... ./gozero/...
+	node --test packages/node/test/*.test.mjs
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=packages/python/src python3 -B -m unittest discover -s packages/python/tests
 	npm ci --prefix packages/browser --no-audit --no-fund
 	npm test --prefix packages/browser
 
