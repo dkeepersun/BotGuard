@@ -73,6 +73,14 @@ type AdminConfig struct {
 		// installed (deb/rpm and release-tarball installs under systemd).
 		OneClick bool `json:",default=true"`
 	}
+	// Alert watches the deployment and messages the channels set up in the
+	// console (docs/deploy.md 告警通知). Without a channel nothing is sent.
+	Alert struct {
+		Enabled         bool `json:",default=true"`
+		IntervalSeconds int  `json:",default=30"`
+		// RemindHours repeats an alert that lasts; 0 never does.
+		RemindHours int `json:",default=6"`
+	}
 }
 
 // LegacyMySQL is the pre-Database configuration block.
@@ -110,6 +118,12 @@ func (c AdminConfig) Validate() error {
 	}
 	if c.EventLog.IntervalSeconds < 1 || c.EventLog.IntervalSeconds > 60 {
 		return errors.New("EventLog.IntervalSeconds must be within [1, 60]")
+	}
+	if c.Alert.IntervalSeconds < 10 || c.Alert.IntervalSeconds > 60 {
+		return errors.New("Alert.IntervalSeconds must be within [10, 60]")
+	}
+	if c.Alert.RemindHours < 0 || c.Alert.RemindHours > 168 {
+		return errors.New("Alert.RemindHours must be within [0, 168]")
 	}
 	if c.Cleanup.AuditLogDays < 0 || c.Cleanup.RetiredSecretDays < 0 || c.Cleanup.EventDays < 0 {
 		return errors.New("Cleanup days must not be negative (0 keeps rows forever)")

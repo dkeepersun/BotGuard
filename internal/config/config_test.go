@@ -21,6 +21,7 @@ func TestAdminConfigValidation(t *testing.T) {
 		c.Cleanup.IntervalMinutes = 60
 		c.EventLog.IntervalSeconds = 2
 		c.Update.IntervalHours = 6
+		c.Alert.IntervalSeconds, c.Alert.RemindHours = 30, 6
 		return c
 	}
 	if err := base("0.0.0.0", true).Validate(); err != nil {
@@ -56,6 +57,11 @@ func TestAdminConfigValidation(t *testing.T) {
 	c.Update.IntervalHours = 0
 	if c.Validate() == nil {
 		t.Fatal("Update.IntervalHours 0 accepted")
+	}
+	c = base("127.0.0.1", true)
+	c.Alert.IntervalSeconds = 1
+	if c.Validate() == nil {
+		t.Fatal("Alert.IntervalSeconds 1 accepted")
 	}
 }
 

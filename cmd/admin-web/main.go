@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dkeepersun/BotGuard/internal/adminweb"
@@ -14,6 +16,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/logic"
 	"github.com/dkeepersun/BotGuard/internal/migration"
 	"github.com/dkeepersun/BotGuard/internal/repository"
+	"github.com/dkeepersun/BotGuard/internal/service/alert"
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen/photos"
 	"github.com/dkeepersun/BotGuard/internal/service/sealer"
@@ -113,38 +116,67 @@ func main() {
 		"程序版本":         version.String(),
 	}
 	httpClient := &http.Client{Timeout: 2 * time.Second}
+	// Shown, and sent in alerts: without any user name and password.
+	gatewayShown := "地址无效"
+	if u, err := url.Parse(c.GatewayURL); err == nil {
+		u.User = nil
+		gatewayShown = u.String()
+	}
 	checks := func(ctx context.Context) []adminweb.Check {
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		var out []adminweb.Check
-		raw, err := db.Raw()
-		dbOK := err == nil && raw.PingContext(ctx) == nil
-		out = append(out, adminweb.Check{Name: dbName, OK: dbOK, Detail: map[bool]string{true: "连接正常", false: "无法连接"}[dbOK]})
-		redisOK := rds.PingCtx(ctx)
-		out = append(out, adminweb.Check{Name: "Redis", OK: redisOK, Detail: map[bool]string{true: "连接正常", false: "无法连接（会话与统计不可用）"}[redisOK]})
-		if dbOK {
+		// Side by side: one that hangs must not use up the others' time and
+		// make them look broken too.
+		var wg sync.WaitGroup
+		var stores, cache, gateway []adminweb.Check
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			raw, err := db.Raw()
+			dbOK := err == nil && raw.PingContext(ctx) == nil
+			stores = append(stores, adminweb.Check{Name: dbName, OK: dbOK, Detail: map[bool]string{true: "连接正常", false: "无法连接"}[dbOK]})
+			if !dbOK {
+				stores = append(stores, adminweb.Check{Name: "库结构", Detail: "未检查（数据库无法连接）", Unknown: true})
+				return
+			}
 			applied, err := migration.Applied(ctx, raw, db.Driver)
 			ok := err == nil && applied >= latest
 			detail := fmt.Sprintf("已执行 %04d，程序需要 %04d", applied, latest)
 			if !ok {
 				detail += "：请执行 botguard-ctl migrate up"
 			}
-			out = append(out, adminweb.Check{Name: "库结构", OK: ok, Detail: detail})
-		}
-		out = append(out, adminweb.Check{Name: "KEK", OK: seal != nil, Detail: kek})
-		if c.GatewayURL != "" {
-			gw := adminweb.Check{Name: "gateway", Detail: c.GatewayURL}
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.GatewayURL, "/")+"/readyz", nil)
-			if resp, err := httpClient.Do(req); err == nil {
-				resp.Body.Close()
-				gw.OK = resp.StatusCode == http.StatusOK
-				gw.Detail += fmt.Sprintf("（/readyz %d）", resp.StatusCode)
-			} else {
+			stores = append(stores, adminweb.Check{Name: "库结构", OK: ok, Detail: detail})
+		}()
+		go func() {
+			defer wg.Done()
+			ok := rds.PingCtx(ctx)
+			cache = append(cache, adminweb.Check{Name: "Redis", OK: ok, Detail: map[bool]string{true: "连接正常", false: "无法连接（会话与统计不可用）"}[ok]})
+		}()
+		go func() {
+			defer wg.Done()
+			if c.GatewayURL == "" {
+				return
+			}
+			gw := adminweb.Check{Name: "gateway", Detail: gatewayShown}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.GatewayURL, "/")+"/readyz", nil)
+			if err == nil {
+				var resp *http.Response
+				if resp, err = httpClient.Do(req); err == nil {
+					resp.Body.Close()
+					gw.OK = resp.StatusCode == http.StatusOK
+					gw.Detail += fmt.Sprintf("（/readyz %d）", resp.StatusCode)
+				}
+			}
+			if err != nil {
 				gw.Detail += "（无法访问）"
 			}
-			out = append(out, gw)
-		}
-		return out
+			gateway = append(gateway, gw)
+		}()
+		wg.Wait()
+		out := append(stores[:1:1], cache...)
+		out = append(out, stores[1:]...)
+		out = append(out, adminweb.Check{Name: "KEK", OK: seal != nil, Detail: kek})
+		return append(out, gateway...)
 	}
 
 	app := &logic.AppAdmin{Repo: repo, Sealer: seal, Now: time.Now}
@@ -168,8 +200,30 @@ func main() {
 			web.Upgrader = &update.Upgrader{RequestFile: update.DefaultRequestFile, Dir: update.DefaultDir}
 		}
 	}
+	web.AlertsOn = c.Alert.Enabled
+	web.Alerts = &logic.Alerts{Channels: repository.NewAlertChannels(db), Store: repository.NewAlertStore(rds), Health: web.Health,
+		State: repository.NewState(rds), Apps: repo, Sealer: seal, Sender: alert.NewSender(web.PublicEndpoint, 8*time.Second),
+		Interval: time.Duration(c.Alert.IntervalSeconds) * time.Second, Remind: time.Duration(c.Alert.RemindHours) * time.Hour,
+		Now: time.Now, RedisName: "Redis", Checks: func(ctx context.Context) []logic.Dependency {
+			var out []logic.Dependency
+			for _, k := range checks(ctx) {
+				// A missing KEK is how the console was set up, not a failure.
+				if k.Name != "KEK" {
+					out = append(out, logic.Dependency(k))
+				}
+			}
+			return out
+		}}
 	if err := web.Register(server); err != nil {
 		log.Fatal(err)
+	}
+	rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := web.Alerts.Reseal(rctx); err != nil {
+		logx.Errorf("reseal alert channels: %v", err)
+	}
+	cancel()
+	if c.Alert.Enabled {
+		go web.Alerts.Run(context.Background())
 	}
 	if c.EventLog.Enabled {
 		sync := &repository.EventSync{Stats: stats, Log: eventLog, Batch: 1000, PassLimit: 20000, Apps: func(ctx context.Context) ([]int64, error) {

@@ -150,7 +150,8 @@ EventQueueLimit: 20000
 # degrade and puzzle-pool counts to Redis (kept 24 h) for the admin console's
 # 运行状况 page. A minute with any 503, any degrade, or at least
 # RateLimitedPerMinute RATE_LIMITED answers is recorded as an anomaly and
-# logged at alert level (error.log); nothing is sent anywhere. Instance defaults to
+# logged at alert level (error.log); the admin console sends it to the alert
+# channels set up there, if any (docs/deploy.md 告警通知). Instance defaults to
 # hostname:port.
 Monitor:
   RateLimitedPerMinute: 300

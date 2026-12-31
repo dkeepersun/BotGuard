@@ -22,7 +22,7 @@
     {{else}}<tr><td colspan="10"><div class="empty">还没有 gateway 上报。gateway 升级到带运行监控的版本、连上同一个 Redis 后，每分钟会出现一条记录。</div></td></tr>{{end}}
     </tbody></table></div></div>
 
-  <div class="card mt"><div class="card-head"><h2>异常记录<span class="hint">只记录，不发送通知；最近 100 条</span></h2></div>
+  <div class="card mt"><div class="card-head"><h2>异常记录<span class="hint">最近 100 条{{if can .Me "system.manage"}}；在<a href="/alerts" data-tab-open="alerts" data-title="告警通知">告警通知</a>里设置发送到哪里{{end}}</span></h2></div>
     <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>时间</th><th>实例</th><th>类型</th><th>说明</th></tr></thead><tbody>
     {{range $d.Anomalies}}<tr><td class="mono nowrap">{{unix .At}}</td><td class="mono">{{.Instance}}</td><td>{{if eq .Kind "unavailable"}}<span class="badge bad">{{anomaly .Kind}}</span>{{else}}<span class="badge warn">{{anomaly .Kind}}</span>{{end}}</td><td>{{.Detail}}</td></tr>
     {{else}}<tr><td colspan="4"><div class="empty">没有异常</div></td></tr>{{end}}

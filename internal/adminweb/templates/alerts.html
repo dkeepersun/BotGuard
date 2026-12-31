@@ -1,0 +1,73 @@
+{{define "alert-rules"}}<div class="form-row"><span class="label">告警内容</span><div class="chips">
+  {{range .}}<label class="chip"><input type="checkbox" name="rules" value="{{.}}" checked>{{alertRule .}}</label>{{end}}</div></div>{{end}}
+{{template "head" .}}{{$d := .Data}}
+<div class="wrap">
+  <div class="page-head"><div><h1>告警通知</h1><div class="sub">出现异常和恢复时发到群机器人或 Webhook{{if $d.CheckedAt}} · 最近检查 {{unix $d.CheckedAt}}{{end}}</div></div>
+    <div class="tools"><a class="btn" href="/alerts">刷新</a>{{if $d.KEK}}<button class="btn primary" data-open="dlg-alert">＋ 添加渠道</button>{{end}}</div></div>
+
+  {{if not $d.On}}<div class="alert warn"><span>告警已关闭（<code>admin-web.yaml</code> 的 <code>Alert.Enabled: false</code>），不会检查，也不会发送。</span></div>{{end}}
+  {{if not $d.KEK}}<div class="alert warn"><span>没有配置 <code>BOTGUARD_SECRET_KEK</code>。机器人地址要用它加密保存，配置并重启管理后台后才能添加渠道，已有的渠道在此之前也无法发送。</span></div>{{end}}
+  {{if $d.Stalled}}<div class="alert warn"><span>超过 5 分钟没有检查，请查看管理后台的日志。</span></div>{{end}}
+
+  <div class="card"><div class="card-head"><h2>发送渠道</h2></div>
+    <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>名称</th><th>类型</th><th>状态</th><th>告警内容</th><th>最近发送</th><th class="actions">操作</th></tr></thead><tbody>
+    {{range $d.Channels}}<tr><td><span class="cell-title">{{.Name}}</span><div class="cell-sub mono">{{.Host}}</div></td>
+      <td class="nowrap">{{alertKind .Kind}}{{if .Signed}} <span class="badge plain">签名</span>{{end}}</td>
+      <td>{{if .Enabled}}<span class="badge ok">启用</span>{{else}}<span class="badge">停用</span>{{end}}</td>
+      <td class="cell-sub">{{if eq (len .Rules) (len $d.Rules)}}全部{{else}}{{range $i, $r := .Rules}}{{if $i}}、{{end}}{{alertRule $r}}{{end}}{{end}}</td>
+      <td class="cell-sub">{{with .Delivery}}{{if .Err}}<span class="bad-text">{{unix .FailAt}} 失败：{{.Err}}</span><div>已连续失败 {{.Fails}} 次，有未送达的告警时会自动重试</div>{{else if .OKAt}}{{unix .OKAt}} 成功{{else}}暂无发送记录{{end}}{{else}}暂无发送记录{{end}}</td>
+      <td class="actions">
+        <form method="post" action="/alerts/{{.ID}}/test">{{template "csrf" $.CSRF}}<button class="btn sm">发送测试</button></form>
+        {{if $d.KEK}}<button class="btn sm" data-open="dlg-alert-edit" data-fill-id="{{.ID}}" data-fill-name="{{.Name}}" data-fill-who="{{alertKind .Kind}}（{{.Host}}）" data-fill-url="" data-fill-secret="" data-fill-enabled="{{if .Enabled}}1{{else}}0{{end}}" data-fill-rules="{{join .Rules ","}}">编辑</button>{{end}}
+        <form method="post" action="/alerts/{{.ID}}/status">{{template "csrf" $.CSRF}}<input type="hidden" name="enabled" value="{{if .Enabled}}0{{else}}1{{end}}"><button class="btn sm">{{if .Enabled}}停用{{else}}启用{{end}}</button></form>
+        <form method="post" action="/alerts/{{.ID}}/delete" data-confirm="删除渠道 {{.Name}}？之后不再向它发送告警。" data-danger data-ok-text="删除">{{template "csrf" $.CSRF}}<button class="btn sm danger">删除</button></form></td></tr>
+    {{else}}<tr><td colspan="6"><div class="empty">还没有渠道，出现异常时不会通知任何人。</div></td></tr>{{end}}
+    </tbody></table></div></div>
+
+  <div class="card mt"><div class="card-head"><h2>当前告警</h2></div>
+    <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>开始时间</th><th>类型</th><th>问题</th><th>说明</th></tr></thead><tbody>
+    {{range $d.Current}}<tr><td class="mono nowrap">{{unix .Since}}</td><td class="nowrap"><span class="badge bad">{{alertRule .Rule}}</span></td><td>{{.Title}}</td><td class="cell-sub" style="white-space:pre-line">{{.Detail}}</td></tr>
+    {{else}}<tr><td colspan="4"><div class="empty">没有正在发生的告警</div></td></tr>{{end}}
+    </tbody></table></div></div>
+
+  <div class="card mt"><div class="card-head"><h2>告警记录<span class="hint">最近 100 条，保留 30 天</span></h2></div>
+    <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>时间</th><th>状态</th><th>类型</th><th>问题</th><th>说明</th></tr></thead><tbody>
+    {{range $d.History}}{{$over := eq .Status "resolved"}}<tr><td class="mono nowrap">{{if $over}}{{unix .EndedAt}}{{else}}{{unix .StartedAt}}{{end}}</td>
+      <td>{{if $over}}<span class="badge ok">恢复</span>{{else}}<span class="badge bad">异常</span>{{end}}</td><td class="nowrap">{{alertRule .Rule}}</td><td>{{.Title}}</td><td class="cell-sub" style="white-space:pre-line">{{.Detail}}</td></tr>
+    {{else}}<tr><td colspan="5"><div class="empty">还没有记录</div></td></tr>{{end}}
+    </tbody></table></div></div>
+
+  <div class="card mt"><div class="card-head"><h2>说明</h2></div><div class="card-body"><ul style="margin:0;padding-left:18px;line-height:2">
+    <li><b>依赖故障</b>：数据库、Redis、库结构或 gateway 的 <code>/readyz</code> 异常超过 1 分钟；<b>gateway 失联</b>：约 5 分钟没有上报；<b>应用被刷</b>：某个应用进入被刷模式。其余几种和「运行状况」页的异常记录相同。</li>
+    <li>同一个问题只通知一次{{if $d.Remind}}，一直没恢复时每 {{$d.Remind}} 小时提醒一次{{end}}；消失 5 分钟后发送恢复通知。</li>
+    <li>检查由管理后台执行，<b>管理后台或整台服务器停机时发不出告警</b>，请另外用外部监控检查 gateway 的 <code>/healthz</code>。</li>
+    <li>消息里有 gateway 实例名、应用名称和 gateway 地址，没有访客的 IP 或验证内容。</li>
+  </ul></div></div>
+</div>
+{{if $d.KEK}}<dialog class="modal" id="dlg-alert"><form method="post" action="/alerts/save">{{template "csrf" .CSRF}}
+  <div class="m-head"><h3>添加渠道</h3><button type="button" class="x" data-close aria-label="关闭">×</button></div>
+  <div class="m-body">
+    <div class="form-row"><label>名称</label><input class="input" name="name" required maxlength="32" placeholder="例如 运维群"></div>
+    <div class="form-row"><span class="label">类型</span><div class="radio-cards">
+      <label class="radio-card"><input type="radio" name="kind" value="dingtalk" checked><b>钉钉</b><span>安全设置选“加签”，或自定义关键词 BotGuard</span></label>
+      <label class="radio-card"><input type="radio" name="kind" value="feishu"><b>飞书</b><span>可以开启签名校验</span></label>
+      <label class="radio-card"><input type="radio" name="kind" value="wecom"><b>企业微信</b><span>不需要签名密钥</span></label>
+      <label class="radio-card"><input type="radio" name="kind" value="webhook"><b>通用 Webhook</b><span>向你的地址 POST JSON</span></label></div></div>
+    <div class="form-row"><label>地址</label><input class="input mono" name="url" required maxlength="1000" autocomplete="off" placeholder="https://"><div class="help">在群设置里添加自定义机器人后，完整复制它的 Webhook 地址。</div></div>
+    <div class="form-row"><label>签名密钥</label><input class="input mono" type="password" name="secret" maxlength="200" autocomplete="new-password" placeholder="没有开启签名就留空"></div>
+    {{template "alert-rules" $d.Rules}}
+    <div class="alert info" style="margin:0">地址和密钥加密保存，之后不再显示。</div>
+  </div>
+  <div class="m-foot"><button type="button" class="btn" data-close>取消</button><button class="btn primary">添加</button></div></form></dialog>
+<dialog class="modal" id="dlg-alert-edit"><form method="post" action="/alerts/save">{{template "csrf" .CSRF}}<input type="hidden" name="id">
+  <div class="m-head"><h3>编辑渠道</h3><button type="button" class="x" data-close aria-label="关闭">×</button></div>
+  <div class="m-body">
+    <div class="form-row"><label>类型</label><input class="input" name="who" readonly tabindex="-1"></div>
+    <div class="form-row"><label>名称</label><input class="input" name="name" required maxlength="32"></div>
+    <div class="form-row"><label>新地址</label><input class="input mono" name="url" maxlength="1000" autocomplete="off" placeholder="不更换就留空"></div>
+    <div class="form-row"><label>新签名密钥</label><input class="input mono" type="password" name="secret" maxlength="200" autocomplete="new-password" placeholder="不更换就留空"><div class="help">更换密钥时要同时填写地址；只填地址表示不使用签名。</div></div>
+    {{template "alert-rules" $d.Rules}}
+    <div class="form-row" style="margin-bottom:0"><label class="switch"><input type="checkbox" name="enabled" value="1"> 启用</label></div>
+  </div>
+  <div class="m-foot"><button type="button" class="btn" data-close>取消</button><button class="btn primary">保存</button></div></form></dialog>{{end}}
+{{template "foot" .}}

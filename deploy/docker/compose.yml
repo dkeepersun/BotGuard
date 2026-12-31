@@ -42,6 +42,8 @@ services:
 
   gateway:
     <<: *botguard
+    # 固定主机名：重建容器后仍是同一个实例，不会误报失联。
+    hostname: gateway
     command: ["gateway", "-f", "/etc/botguard/gateway.yaml"]
     ports:
       - "${BOTGUARD_LISTEN:-0.0.0.0}:${BOTGUARD_PORT:-8090}:8090"
@@ -60,6 +62,9 @@ services:
       # 容器里监听 0.0.0.0，但端口只发布到宿主机的 127.0.0.1，允许 HTTP 会话 Cookie。
       # 对外开放管理后台时请改为经 HTTPS 反向代理访问，并在配置里打开 CookieSecure。
       BOTGUARD_ADMIN_INSECURE_COOKIE: "1"
+      # 发送告警和检查更新要经过代理时，在 .env 里设置。
+      HTTPS_PROXY: ${BOTGUARD_HTTPS_PROXY:-}
+      NO_PROXY: ${BOTGUARD_NO_PROXY:-}
     ports:
       - "127.0.0.1:${BOTGUARD_ADMIN_PORT:-8091}:8091"
     depends_on:

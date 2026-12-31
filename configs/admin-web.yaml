@@ -88,3 +88,13 @@ Update:
   Check: true
   IntervalHours: 6
   OneClick: true
+
+# The console checks the database, Redis and every gateway each
+# IntervalSeconds and messages the channels set up under 系统管理 → 告警通知
+# (DingTalk, Feishu, WeCom or a webhook) when something breaks and when it is
+# over; docs/deploy.md 告警通知. RemindHours repeats an alert that lasts,
+# 0 never does. Nothing is sent until a channel exists.
+Alert:
+  Enabled: true
+  IntervalSeconds: 30
+  RemindHours: 6

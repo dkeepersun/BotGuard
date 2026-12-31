@@ -47,7 +47,7 @@ type updateView struct {
 
 // gatewayStale matches the health page: no summary for this long and the
 // gateway is presumed gone.
-const gatewayStale = 3 * time.Minute
+const gatewayStale = logic.GatewayStale
 
 func (s *Server) versions(ctx context.Context) (updateView, error) {
 	v := updateView{Enabled: s.Updates != nil, Running: s.Version}

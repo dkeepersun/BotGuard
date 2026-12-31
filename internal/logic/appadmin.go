@@ -47,6 +47,9 @@ func validAppText(name, remark string) error {
 	if n := utf8.RuneCountInString(strings.TrimSpace(name)); n < 1 || n > 128 {
 		return invalid("应用名称长度须为 1–128 个字符")
 	}
+	if oneLine(name) != name {
+		return invalid("应用名称不能包含换行或控制字符")
+	}
 	if utf8.RuneCountInString(remark) > 255 {
 		return invalid("备注不能超过 255 个字符")
 	}

@@ -146,6 +146,7 @@ docker compose exec admin-web botguard-ctl admin create -username admin
 | `BOTGUARD_PORT` | `8090` | gateway 对外端口 |
 | `BOTGUARD_ADMIN_PORT` | `8091` | 管理后台端口（只绑定 127.0.0.1） |
 | `BOTGUARD_TRUSTED_PROXIES` | 空 | 反向代理的地址或网段，逗号分隔，见下 |
+| `BOTGUARD_HTTPS_PROXY`、`BOTGUARD_NO_PROXY` | 空 | 管理后台访问外网（发送告警、检查更新）用的代理，以及不走代理的地址 |
 
 **放在 nginx 等反向代理后面时**，必须让 gateway 知道哪些地址是代理，否则所有用户共用一个 IP 的限流额度。推荐把端口只绑定到本机，再信任 Docker 网桥的网段（容器里看到的是网桥地址，不是 127.0.0.1）：
 
