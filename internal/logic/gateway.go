@@ -26,6 +26,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
+	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
 	"github.com/dkeepersun/BotGuard/internal/service/pow"
 	"github.com/dkeepersun/BotGuard/internal/service/risk"
@@ -128,6 +129,9 @@ type Settings struct {
 type Gateway struct {
 	Apps  repository.AppStore
 	State *repository.State
+	// Ledger persists consumed tokens in SQL for actions with DurableConsume;
+	// nil falls back to Redis-only.
+	Ledger *repository.TokenLedger
 	// Stats feeds the admin console; nil disables it.
 	Stats    *repository.Stats
 	Limiter  *repository.RateLimiter
@@ -255,8 +259,9 @@ type VerifyInput struct {
 	// UserIP is the optional visitor IP reported by the business server in
 	// client_ip. UserIPRaw is the raw string from JSON, parsed after field
 	// validation when UserIP is unset.
-	UserIP    netip.Addr
-	UserIPRaw string
+	UserIP     netip.Addr
+	UserIPRaw  string
+	IntentHash string
 }
 
 type VerifyOutput struct {
@@ -353,6 +358,9 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 		}
 		in.UserIP = addr.Unmap()
 	}
+	if in.IntentHash != "" && !intent.ValidHash(in.IntentHash) {
+		return nil, errx.InvalidRequest("intent_hash 格式错误")
+	}
 	// Unknown secret ids miss every cache, so an IP that keeps failing
 	// authentication is cut off before it can turn into MySQL queries.
 	// Zero disables the limit (tests and embedded use; config requires >= 1).
@@ -403,17 +411,50 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 		userPrefix = clientip.Prefix(in.UserIP)
 		digestInput += "|" + userPrefix
 	}
+	if in.IntentHash != "" {
+		digestInput += "|intent:" + in.IntentHash
+	}
 	digest := sha256.Sum256([]byte(digestInput))
+	reqDigest := hex.EncodeToString(digest[:])
+	nowUnix := g.Now().Unix()
+
+	act, hasAct := app.Actions[in.Action]
+	durable := g.Ledger != nil && hasAct && act.DurableConsume
+	if durable {
+		stored, lerr := g.Ledger.ByRequestID(ctx, app.ID, in.RequestID)
+		if lerr != nil && !errors.Is(lerr, domain.ErrNotFound) {
+			logx.WithContext(ctx).Errorf("token ledger lookup by request_id: %v", lerr)
+			return nil, errx.ErrUnavailable
+		}
+		if stored != nil {
+			if stored.RequestDigest != reqDigest {
+				return nil, errx.ErrIdempotency
+			}
+			return parseVerifyOutcome(app.AppKey, in.Action, stored.Outcome)
+		}
+		if forced == "" {
+			byTok, lerr := g.Ledger.ByTokenHash(ctx, app.ID, tokenHash)
+			if lerr != nil && !errors.Is(lerr, domain.ErrNotFound) {
+				logx.WithContext(ctx).Errorf("token ledger lookup by token_hash: %v", lerr)
+				return nil, errx.ErrUnavailable
+			}
+			if byTok != nil {
+				forced = repository.ReasonConsumed
+			}
+		}
+	}
+
 	outcome, _, err := g.State.Consume(ctx, repository.ConsumeInput{
 		AppID:          app.ID,
 		RequestID:      in.RequestID,
-		RequestDigest:  hex.EncodeToString(digest[:]),
+		RequestDigest:  reqDigest,
 		TokenHash:      tokenHash,
 		Action:         in.Action,
 		UserPrefix:     userPrefix,
+		IntentHash:     in.IntentHash,
 		AllowedOrigins: app.Origins,
 		Forced:         forced,
-		Now:            g.Now().Unix(),
+		Now:            nowUnix,
 		ResultTTL:      g.Settings.ResultTTL,
 	})
 	if errors.Is(err, repository.ErrIdempotencyConflict) {
@@ -423,6 +464,58 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 		logx.WithContext(ctx).Errorf("consume token: %v", err)
 		return nil, errx.ErrUnavailable
 	}
+
+	if durable && strings.HasPrefix(outcome, repository.PassPrefix) {
+		expUnix := nowUnix + int64(max(g.Settings.TokenTTL, g.Settings.ResultTTL)/time.Second) + int64(g.Settings.ClockSkew/time.Second) + 60
+		recErr := g.Ledger.Record(ctx, repository.ConsumedToken{
+			AppID:         app.ID,
+			TokenHash:     tokenHash,
+			RequestID:     in.RequestID,
+			RequestDigest: reqDigest,
+			Outcome:       outcome,
+			ConsumedAt:    nowUnix,
+			ExpiresAt:     expUnix,
+		})
+		if errors.Is(recErr, domain.ErrDuplicate) {
+			byReq, rerr := g.Ledger.ByRequestID(ctx, app.ID, in.RequestID)
+			if rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
+				logx.WithContext(ctx).Errorf("token ledger conflict re-read request_id: %v", rerr)
+				return nil, errx.ErrUnavailable
+			}
+			if byReq != nil {
+				if byReq.RequestDigest != reqDigest {
+					return nil, errx.ErrIdempotency
+				}
+				outcome = byReq.Outcome
+			} else {
+				byTok, terr := g.Ledger.ByTokenHash(ctx, app.ID, tokenHash)
+				if terr != nil && !errors.Is(terr, domain.ErrNotFound) {
+					logx.WithContext(ctx).Errorf("token ledger conflict re-read token_hash: %v", terr)
+					return nil, errx.ErrUnavailable
+				}
+				if byTok != nil && byTok.RequestID != in.RequestID {
+					if serr := g.State.StoreOutcome(ctx, app.ID, in.RequestID, reqDigest, repository.ReasonConsumed, g.Settings.ResultTTL); serr != nil {
+						logx.WithContext(ctx).Errorf("overwrite redis outcome after ledger conflict: %v", serr)
+						return nil, errx.ErrUnavailable
+					}
+					outcome = repository.ReasonConsumed
+				} else if byTok != nil {
+					if byTok.RequestDigest != reqDigest {
+						return nil, errx.ErrIdempotency
+					}
+					outcome = byTok.Outcome
+				}
+			}
+		} else if recErr != nil {
+			logx.WithContext(ctx).Errorf("record consumed token: %v", recErr)
+			return nil, errx.ErrUnavailable
+		}
+	}
+
+	return parseVerifyOutcome(app.AppKey, in.Action, outcome)
+}
+
+func parseVerifyOutcome(appKey, action, outcome string) (*VerifyOutput, error) {
 	if rest, ok := strings.CutPrefix(outcome, repository.PassPrefix); ok {
 		// verified_at:kind:level:reasons:origin. Older stored results stop
 		// after reasons or verified_at, and kind and later may be empty.
@@ -431,7 +524,7 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 		if err != nil {
 			return nil, errx.ErrUnavailable
 		}
-		out := &VerifyOutput{Success: true, AppKey: app.AppKey, Action: in.Action, VerifiedAt: at}
+		out := &VerifyOutput{Success: true, AppKey: appKey, Action: action, VerifiedAt: at}
 		if len(parts) >= 4 {
 			out.ChallengeKind, out.RiskLevel = parts[1], parts[2]
 			if parts[3] != "" {

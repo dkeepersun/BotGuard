@@ -28,6 +28,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/gridcount"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
 	"github.com/dkeepersun/BotGuard/internal/service/mirror"
 	"github.com/dkeepersun/BotGuard/internal/service/pow"
@@ -97,9 +98,10 @@ type sealedState struct {
 	// What the gateway saw at issue, compared on solve: the pointer the
 	// widget was activated with, the client's network prefix and the issue
 	// time in unix milliseconds. Challenges from older gateways lack them.
-	Pointer  string `json:"p,omitempty"`
-	Prefix   string `json:"n,omitempty"`
-	IssuedMs int64  `json:"i,omitempty"`
+	Pointer    string `json:"p,omitempty"`
+	Prefix     string `json:"n,omitempty"`
+	IssuedMs   int64  `json:"i,omitempty"`
+	IntentHash string `json:"h,omitempty"`
 }
 
 type gridState struct {
@@ -113,6 +115,7 @@ type gridState struct {
 type IssueInput struct {
 	AppKey   string
 	Action   string
+	Intent   string
 	Origin   string
 	ClientIP netip.Addr
 	HeaderUA string
@@ -487,6 +490,28 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 	if !ok || !policy.Enabled {
 		return nil, origin, errx.ErrActionForbidden
 	}
+	var intentHash string
+	if policy.RequireIntent && in.Intent == "" {
+		return nil, origin, errx.ErrIntentRequired
+	}
+	if in.Intent != "" {
+		ticket, perr := intent.Parse(in.Intent)
+		if perr != nil || !ticket.ValidWindow(now, g.Settings.ClockSkew) {
+			return nil, origin, errx.ErrIntentInvalid
+		}
+		pair, serr := g.Apps.SecretPair(ctx, ticket.SecretID)
+		if errors.Is(serr, domain.ErrNotFound) {
+			return nil, origin, errx.ErrIntentInvalid
+		}
+		if serr != nil {
+			logx.WithContext(ctx).Errorf("intent secret pair lookup: %v", serr)
+			return nil, origin, errx.ErrUnavailable
+		}
+		if pair.AppID != app.ID || !pair.Usable(now) || !ticket.Verify(pair.SecretKey, app.AppKey, in.Action) {
+			return nil, origin, errx.ErrIntentInvalid
+		}
+		intentHash = ticket.IntentHash
+	}
 	lang := prompt.Lang(in.Lang)
 	policy = readable(policy, lang)
 	// The page's kinds / levels count only where the action opts in: anyone
@@ -655,7 +680,7 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		return nil, origin, errx.ErrUnavailable
 	}
 	state := sealedState{Score: assessment.Score, Reasons: assessment.Reasons, Ladder: ladder,
-		Pointer: risk.PointerMouse, Prefix: prefix, IssuedMs: now.UnixMilli()}
+		Pointer: risk.PointerMouse, Prefix: prefix, IssuedMs: now.UnixMilli(), IntentHash: intentHash}
 	if in.Signals != nil {
 		state.Pointer = in.Signals.PointerType
 		// A start without a click reports "mouse" for want of a pointer; the
@@ -1126,7 +1151,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	keyTTL := g.Settings.TokenTTL + g.Settings.ResultTTL
 	rec := repository.TokenRecord{Action: p.Action, Origin: p.Origin, ExpiresAt: exp, Kind: p.Kind,
 		RiskLevel: solveLevel, Reasons: final.Reasons,
-		Prefix: clientip.Prefix(in.ClientIP)}
+		Prefix: clientip.Prefix(in.ClientIP), IntentHash: state.IntentHash}
 	if err := g.State.PutToken(ctx, app.ID, hashToken(token), rec, keyTTL); err != nil {
 		// The challenge is already marked; failing here issues fewer tokens, never more.
 		logx.WithContext(ctx).Errorf("store token: %v", err)

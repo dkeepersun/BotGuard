@@ -124,6 +124,12 @@ type ActionPolicy struct {
 	// challenge request). Off by default: a bot would always ask for the
 	// easiest kind.
 	ClientSelect bool
+	// RequireIntent requires POST /v1/challenges to carry a valid server-signed
+	// bgi1 business intent ticket.
+	RequireIntent bool
+	// DurableConsume enforces SQL durable token consumption on POST /v1/verify
+	// against Redis failover double-spend.
+	DurableConsume bool
 }
 
 type App struct {

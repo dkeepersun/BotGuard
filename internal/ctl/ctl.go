@@ -63,7 +63,7 @@ const usage = `用法：botguard-ctl <命令> [参数]
   list remove -app app_key -ip IP|CIDR              移除应用 IP/网段黑白名单规则
   list show   -app app_key                          查看应用的 IP/网段黑白名单
   action set -app app_key -action 名称 [-mode adaptive] [-kinds slider,rotate,click_text,click_shape] [-client-kinds=false]
-             [-enabled=true] [-puzzles 8] [-difficulty 2000]
+             [-require-intent=false] [-durable-consume=false] [-enabled=true] [-puzzles 8] [-difficulty 2000]
                                                     新增或修改 action；只修改显式给出的参数。
                                                     mode：invisible（无感）、interactive（每次从 kinds 随机出题）、
                                                     adaptive（按风险出题，新建 action 的默认值）；slider 等同
@@ -71,6 +71,11 @@ const usage = `用法：botguard-ctl <命令> [参数]
                                                     的浏览器组件都能显示的 8 种；mirror、clock、grid_count 需要
                                                     组件 0.3.0 及以上，要显式加上
                                                     client-kinds：是否采纳页面请求里的 kinds / levels，默认否
+                                                    require-intent：是否强制要求服务端预签发 bgi1 业务意图，默认否
+                                                    durable-consume：是否开启 SQL 持久化防双花账本，默认否
+  policy save     -app app_key [-note 备注]         保存当前应用策略快照（保留最近 50 份）
+  policy list     -app app_key                      列出应用的策略快照
+  policy rollback -app app_key -id 编号             一键回滚应用策略到指定快照（自动保存回滚前快照）
   secret create -app app_key [-ttl 0]               生成密钥对（secret_id + secret_key），secret_key 只显示这一次
   secret revoke -secret secret_id                   吊销密钥对
   secret rotate -secret secret_id [-grace 24h] [-ttl 0]
@@ -142,7 +147,7 @@ func describe(err error) string {
 	case errors.Is(err, logic.ErrInvalid):
 		return strings.TrimPrefix(err.Error(), logic.ErrInvalid.Error()+": ")
 	case errors.Is(err, domain.ErrNotFound):
-		return "未找到指定的应用、来源、名单规则或密钥对"
+		return "未找到指定的应用、来源、名单规则、策略快照或密钥对"
 	case errors.Is(err, domain.ErrDuplicate):
 		return "记录已存在"
 	case errors.Is(err, domain.ErrInvalidState):
@@ -245,6 +250,12 @@ func (a *App) run(ctx context.Context, args []string) error {
 		return a.listShow(ctx, rest)
 	case "action set":
 		return a.actionSet(ctx, rest)
+	case "policy save":
+		return a.policySave(ctx, rest)
+	case "policy list":
+		return a.policyList(ctx, rest)
+	case "policy rollback":
+		return a.policyRollback(ctx, rest)
 	case "secret create":
 		return a.secretCreate(ctx, rest)
 	case "secret revoke":
@@ -428,9 +439,9 @@ func (a *App) appShow(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.Out, "  （无）")
 	} else {
 		w := tabwriter.NewWriter(a.Out, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "  名称\t状态\t模式\t题型\t页面指定\tpuzzles\tdifficulty")
+		fmt.Fprintln(w, "  名称\t状态\t模式\t题型\t页面指定\tpuzzles\tdifficulty\t意图绑定\t防双花账本")
 		for _, x := range d.Actions {
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d\t%d\n", x.Action, enabledText(x.Enabled), x.Mode, x.Kinds, allowedText(x.Client), x.Puzzles, x.Difficulty)
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n", x.Action, enabledText(x.Enabled), x.Mode, x.Kinds, allowedText(x.Client), x.Puzzles, x.Difficulty, enabledText(x.RequireIntent), enabledText(x.DurableConsume))
 		}
 		_ = w.Flush()
 	}
@@ -638,6 +649,8 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 	mode := fs.String("mode", domain.ModeAdaptive, "")
 	kinds := fs.String("kinds", strings.Join(domain.DefaultKinds, ","), "")
 	clientKinds := fs.Bool("client-kinds", false, "")
+	requireIntent := fs.Bool("require-intent", false, "")
+	durableConsume := fs.Bool("durable-consume", false, "")
 	if err := parse(fs, args, "app", "action"); err != nil {
 		return err
 	}
@@ -660,7 +673,8 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 	for _, x := range d.Actions {
 		if x.Action == *action {
 			p = domain.ActionPolicy{Enabled: x.Enabled, Mode: x.Mode, Kinds: repository.ParseKinds(x.Kinds),
-				ClientSelect: x.Client, Puzzles: x.Puzzles, Difficulty: x.Difficulty}
+				ClientSelect: x.Client, Puzzles: x.Puzzles, Difficulty: x.Difficulty,
+				RequireIntent: x.RequireIntent, DurableConsume: x.DurableConsume}
 		}
 	}
 	fs.Visit(func(f *flag.Flag) {
@@ -675,6 +689,10 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 			p.Mode = *mode
 		case "client-kinds":
 			p.ClientSelect = *clientKinds
+		case "require-intent":
+			p.RequireIntent = *requireIntent
+		case "durable-consume":
+			p.DurableConsume = *durableConsume
 		case "kinds":
 			p.Kinds = nil
 			for _, k := range strings.Split(*kinds, ",") {
@@ -690,9 +708,96 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 	if p.Mode == domain.ModeSlider {
 		p.Mode, p.Kinds = domain.ModeInteractive, []string{domain.KindSlider}
 	}
-	fmt.Fprintf(a.Out, "action %s：%s，模式 %s，题型 %s，页面指定题型 %s，puzzles=%d，difficulty=%d（每次验证期望总尝试次数约 %d）\n",
-		*action, enabledText(p.Enabled), p.Mode, strings.Join(p.Kinds, ","), allowedText(p.ClientSelect), p.Puzzles, p.Difficulty, uint64(p.Puzzles)*p.Difficulty)
+	fmt.Fprintf(a.Out, "action %s：%s，模式 %s，题型 %s，页面指定题型 %s，意图绑定 %s，防双花账本 %s，puzzles=%d，difficulty=%d（每次验证期望总尝试次数约 %d）\n",
+		*action, enabledText(p.Enabled), p.Mode, strings.Join(p.Kinds, ","), allowedText(p.ClientSelect), enabledText(p.RequireIntent), enabledText(p.DurableConsume), p.Puzzles, p.Difficulty, uint64(p.Puzzles)*p.Difficulty)
 	fmt.Fprintln(a.Out, "注意：gateway 的 Challenge.MaxDifficulty 会限制实际难度。")
+	return nil
+}
+
+func (a *App) policySave(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("policy save", flag.ContinueOnError)
+	app := fs.String("app", "", "")
+	note := fs.String("note", "", "")
+	if err := parse(fs, args, "app"); err != nil {
+		return err
+	}
+	adm, err := a.admin(ctx)
+	if err != nil {
+		return err
+	}
+	snap, err := adm.SavePolicySnapshot(ctx, *app, *note)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Out, "已保存策略快照 #%d（策略版本 %d）\n", snap.ID, snap.PolicyVersion)
+	return nil
+}
+
+func (a *App) policyList(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("policy list", flag.ContinueOnError)
+	app := fs.String("app", "", "")
+	if err := parse(fs, args, "app"); err != nil {
+		return err
+	}
+	adm, err := a.admin(ctx)
+	if err != nil {
+		return err
+	}
+	snaps, err := adm.ListPolicySnapshots(ctx, *app)
+	if err != nil {
+		return err
+	}
+	if len(snaps) == 0 {
+		fmt.Fprintln(a.Out, "（无策略快照）")
+		return nil
+	}
+	w := tabwriter.NewWriter(a.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "编号\t策略版本\t操作人\t创建时间\t备注")
+	for _, s := range snaps {
+		actor := "-"
+		if s.Actor != "" {
+			actor = s.Actor
+		}
+		rem := "-"
+		if s.Note != "" {
+			rem = s.Note
+		}
+		fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%s\n", s.ID, s.PolicyVersion, actor, s.CreatedAt.UTC().Format(time.RFC3339), rem)
+	}
+	return w.Flush()
+}
+
+func (a *App) policyRollback(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("policy rollback", flag.ContinueOnError)
+	app := fs.String("app", "", "")
+	id := fs.Int64("id", 0, "")
+	if err := parse(fs, args, "app"); err != nil {
+		return err
+	}
+	setID := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "id" {
+			setID = true
+		}
+	})
+	if !setID {
+		return usageError("缺少参数 -id")
+	}
+	if *id <= 0 {
+		return usageError("-id 必须为正整数")
+	}
+	adm, err := a.admin(ctx)
+	if err != nil {
+		return err
+	}
+	if err := adm.RollbackPolicySnapshot(ctx, *app, *id); err != nil {
+		return err
+	}
+	d, err := adm.AppDetail(ctx, *app)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Out, "已回滚应用 %s 到策略快照 #%d（已自动保存回滚前快照，当前策略版本 %d）\n", *app, *id, d.PolicyVersion)
 	return nil
 }
 
@@ -962,7 +1067,7 @@ func (a *App) dataPurge(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Out, "已删除审计日志 %d 条、失效密钥对 %d 个、事件 %d 条、过期名单 %d 条\n", p.AuditLog, p.Secrets, p.Events, p.ListEntries)
+	fmt.Fprintf(a.Out, "已删除审计日志 %d 条、失效密钥对 %d 个、事件 %d 条、过期名单 %d 条、过期消费记录 %d 条\n", p.AuditLog, p.Secrets, p.Events, p.ListEntries, p.ConsumedTokens)
 	return nil
 }
 

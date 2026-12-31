@@ -118,3 +118,31 @@ func TestRetentionPurgesOldExpiredListEntries(t *testing.T) {
 		t.Fatalf("unexpected first remaining entry: %+v", detail.ListEntries)
 	}
 }
+
+func TestRetentionPurgesExpiredConsumedTokens(t *testing.T) {
+	_, db := testdb.Open(t)
+	ctx := context.Background()
+	now := time.Unix(1_790_000_000, 0).UTC()
+	ledger := repository.NewTokenLedger(db)
+
+	for _, rec := range []repository.ConsumedToken{
+		{AppID: 1, TokenHash: "0000000000000000000000000000000000000000000000000000000000000001", RequestID: "r1", RequestDigest: "d1", Outcome: "PASS:1", ConsumedAt: now.Unix() - 100, ExpiresAt: now.Unix() - 1},
+		{AppID: 1, TokenHash: "0000000000000000000000000000000000000000000000000000000000000002", RequestID: "r2", RequestDigest: "d2", Outcome: "PASS:2", ConsumedAt: now.Unix() - 50, ExpiresAt: now.Unix()},
+		{AppID: 1, TokenHash: "0000000000000000000000000000000000000000000000000000000000000003", RequestID: "r3", RequestDigest: "d3", Outcome: "PASS:3", ConsumedAt: now.Unix(), ExpiresAt: now.Unix() + 60},
+	} {
+		if err := ledger.Record(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	p, err := repository.NewRetention(db, 0, 0, 0).Purge(ctx, now)
+	if err != nil || p.ConsumedTokens != 2 {
+		t.Fatalf("purged consumed tokens: %+v %v", p, err)
+	}
+	if _, err := ledger.ByRequestID(ctx, 1, "r1"); err == nil {
+		t.Fatal("r1 should have been purged")
+	}
+	if got, err := ledger.ByRequestID(ctx, 1, "r3"); err != nil || got.Outcome != "PASS:3" {
+		t.Fatalf("r3 should remain: %+v %v", got, err)
+	}
+}

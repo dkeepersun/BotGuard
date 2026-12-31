@@ -83,6 +83,7 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 		Logic: &logic.Gateway{
 			Apps:    apps,
 			State:   repository.NewState(rds),
+			Ledger:  repository.NewTokenLedger(db),
 			Stats:   stats,
 			Limiter: repository.NewRateLimiter(rds),
 			Keys:    keys,

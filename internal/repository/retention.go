@@ -27,6 +27,8 @@ type Retention struct {
 	// ListEntries is how long expired IP/CIDR list entries stay before
 	// deletion; defaults to 7 days when any retention is active.
 	ListEntries time.Duration
+	// Ledger purges expired rows in botguard_consumed_token.
+	Ledger *TokenLedger
 }
 
 const defaultExpiredListRetention = 7 * 24 * time.Hour
@@ -36,17 +38,20 @@ func NewRetention(db *store.DB, auditLog, retiredSecrets, events time.Duration) 
 	if auditLog > 0 || retiredSecrets > 0 || events > 0 {
 		listEntries = defaultExpiredListRetention
 	}
-	return &Retention{db: db, AuditLog: auditLog, RetiredSecrets: retiredSecrets, Events: events, ListEntries: listEntries}
+	return &Retention{db: db, AuditLog: auditLog, RetiredSecrets: retiredSecrets, Events: events, ListEntries: listEntries, Ledger: NewTokenLedger(db)}
 }
 
 type Purged struct {
-	AuditLog    int64
-	Secrets     int64
-	Events      int64
-	ListEntries int64
+	AuditLog       int64
+	Secrets        int64
+	Events         int64
+	ListEntries    int64
+	ConsumedTokens int64
 }
 
-func (p Purged) total() int64 { return p.AuditLog + p.Secrets + p.Events + p.ListEntries }
+func (p Purged) total() int64 {
+	return p.AuditLog + p.Secrets + p.Events + p.ListEntries + p.ConsumedTokens
+}
 
 // purgeBatch bounds each DELETE, so the console and SQLite readers are never
 // blocked for long behind one huge statement.
@@ -111,6 +116,17 @@ func (r *Retention) Purge(ctx context.Context, now time.Time) (Purged, error) {
 			p.ListEntries, _ = res.RowsAffected()
 		}
 	}
+	ledger := r.Ledger
+	if ledger == nil && r.db != nil {
+		ledger = NewTokenLedger(r.db)
+	}
+	if ledger != nil {
+		n, err := ledger.DeleteExpired(ctx, now.Unix())
+		if err != nil {
+			return p, err
+		}
+		p.ConsumedTokens = n
+	}
 	if r.db.Driver == store.SQLite {
 		r.compactSQLite(ctx, p.total() > 0)
 	}
@@ -168,7 +184,7 @@ func (r *Retention) Run(ctx context.Context, every time.Duration, now func() tim
 		case err != nil:
 			logx.WithContext(ctx).Errorf("data cleanup failed: %v", err)
 		case p.total() > 0:
-			logx.WithContext(ctx).Infof("data cleanup: deleted %d audit rows, %d retired secret pairs, %d events, %d expired list entries", p.AuditLog, p.Secrets, p.Events, p.ListEntries)
+			logx.WithContext(ctx).Infof("data cleanup: deleted %d audit rows, %d retired secret pairs, %d events, %d expired list entries, %d expired consumed tokens", p.AuditLog, p.Secrets, p.Events, p.ListEntries, p.ConsumedTokens)
 		}
 		select {
 		case <-ctx.Done():

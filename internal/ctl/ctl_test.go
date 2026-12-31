@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/password"
 	"github.com/dkeepersun/BotGuard/internal/store"
 	"github.com/dkeepersun/BotGuard/internal/testdb"
@@ -70,6 +71,10 @@ func TestUsageErrorsNeedNoDatabase(t *testing.T) {
 	r.run(2, "list", "remove", "-app", "pk_x")
 	r.run(2, "list", "show")
 	r.run(2, "app", "risk")
+	r.run(2, "policy", "save")
+	r.run(2, "policy", "list")
+	r.run(2, "policy", "rollback", "-app", "pk_x")
+	r.run(2, "policy", "rollback", "-app", "pk_x", "-id", "0")
 	r.run(2, "app", "list", "extra")
 	r.run(2, "action", "set", "-app", "pk_x", "-action", "login", "-mode", "slider", "-kinds", "click_text")
 	if out := r.run(1, "app", "list"); !strings.Contains(out, DriverEnv) {
@@ -331,5 +336,75 @@ func TestListAndRiskCommands(t *testing.T) {
 	}
 	if out := r.run(0, "app", "risk", "-app", app, "-medium", "0", "-high", "0"); !strings.Contains(out, "使用网关默认配置") {
 		t.Fatalf("app risk reset: %s", out)
+	}
+}
+
+func TestPolicySnapshotsAndActionSwitchesCLI(t *testing.T) {
+	dsn, db := testdb.Open(t)
+	r := newRunner(t, dsn)
+	clock := time.Date(2026, 12, 31, 18, 0, 0, 0, time.UTC)
+	r.app.Now = func() time.Time { return clock }
+
+	app := field(t, r.run(0, "app", "create", "-name", "快照测试"), "app_key")
+	r.run(0, "origin", "add", "-app", app, "-origin", "https://snap.example")
+	r.run(0, "app", "risk", "-app", app, "-medium", "20", "-high", "60")
+	r.run(0, "list", "add", "-app", app, "-ip", "203.0.113.77", "-effect", "block", "-remark", "bot")
+	if out := r.run(0, "action", "set", "-app", app, "-action", "pay", "-mode", "interactive", "-kinds", "rotate,spatial", "-require-intent", "-durable-consume"); !strings.Contains(out, "意图绑定 启用，防双花账本 启用") {
+		t.Fatalf("action set switches: %s", out)
+	}
+	// Unspecified flags preserve require-intent and durable-consume.
+	if out := r.run(0, "action", "set", "-app", app, "-action", "pay", "-difficulty", "5000"); !strings.Contains(out, "意图绑定 启用，防双花账本 启用") {
+		t.Fatalf("action set did not preserve switches: %s", out)
+	}
+	show := strings.Join(strings.Fields(r.run(0, "app", "show", "-app", app)), " ")
+	if !strings.Contains(show, "pay 启用 interactive rotate,spatial 不允许 8 5000 启用 启用") {
+		t.Fatalf("app show missing action switches: %s", show)
+	}
+
+	if out := r.run(0, "policy", "list", "-app", app); !strings.Contains(out, "无策略快照") {
+		t.Fatalf("empty policy list: %s", out)
+	}
+	saveOut := r.run(0, "policy", "save", "-app", app, "-note", "v1-baseline")
+	if !strings.Contains(saveOut, "已保存策略快照 #1") {
+		t.Fatalf("policy save: %s", saveOut)
+	}
+	listOut := strings.Join(strings.Fields(r.run(0, "policy", "list", "-app", app)), " ")
+	if !strings.Contains(listOut, "1 6") || !strings.Contains(listOut, "v1-baseline") {
+		t.Fatalf("policy list: %s", listOut)
+	}
+
+	// Modify configuration, then roll back to snapshot #1.
+	r.run(0, "action", "set", "-app", app, "-action", "pay", "-require-intent=false", "-durable-consume=false")
+	r.run(0, "app", "risk", "-app", app, "-medium", "0", "-high", "0")
+	r.run(0, "list", "remove", "-app", app, "-ip", "203.0.113.77")
+
+	rbOut := r.run(0, "policy", "rollback", "-app", app, "-id", "1")
+	if !strings.Contains(rbOut, "已回滚应用 "+app+" 到策略快照 #1") {
+		t.Fatalf("policy rollback: %s", rbOut)
+	}
+	restoredShow := strings.Join(strings.Fields(r.run(0, "app", "show", "-app", app)), " ")
+	if !strings.Contains(restoredShow, "风险阈值：medium=20, high=60") || !strings.Contains(restoredShow, "pay 启用 interactive rotate,spatial 不允许 8 5000 启用 启用") {
+		t.Fatalf("restored app show: %s", restoredShow)
+	}
+	restoredList := r.run(0, "list", "show", "-app", app)
+	if !strings.Contains(restoredList, "203.0.113.77/32") {
+		t.Fatalf("restored ip list: %s", restoredList)
+	}
+	// Pre-rollback snapshot was automatically recorded as #2.
+	afterList := r.run(0, "policy", "list", "-app", app)
+	if !strings.Contains(afterList, "回滚前自动快照") {
+		t.Fatalf("missing auto pre-rollback snapshot: %s", afterList)
+	}
+	r.run(1, "policy", "rollback", "-app", app, "-id", "999")
+
+	// Also verify data purge cleans expired consumed tokens.
+	if err := repository.NewTokenLedger(db).Record(context.Background(), repository.ConsumedToken{
+		AppID: 1, TokenHash: strings.Repeat("f", 64), RequestID: "cli-r1", RequestDigest: strings.Repeat("e", 64),
+		Outcome: "PASS:1", ConsumedAt: clock.Unix() - 120, ExpiresAt: clock.Unix() - 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.run(0, "data", "purge"); !strings.Contains(out, "过期消费记录 1 条") {
+		t.Fatalf("data purge consumed tokens: %s", out)
 	}
 }

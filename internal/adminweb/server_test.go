@@ -236,6 +236,9 @@ func TestConsoleEndToEnd(t *testing.T) {
 		"商城", key, "https://gw.example/sdk/v1/load.js", "还没有允许来源", "login", "data-app-switch", "论坛",
 		"@botguard/node", "{ appKey: '" + key + "' }", "!res.passed", "res.stepUp()",
 		"pip install botguard", "from botguard import Client", "app_key='" + key + "'", "if not res.passed:", "res.step_up()",
+		`id="sn-java"`, "后端 · Java SDK",
+		`BotGuardClient.builder("https://gw.example", System.getenv("BOTGUARD_SECRET_ID"), System.getenv("BOTGUARD_SECRET_KEY")).appKey("` + key + `").build()`,
+		`VerifyResult res = client.verifyToken(token, "login");`, "!res.isPassed()", "res.stepUp() != null",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("app page missing %q", want)
@@ -264,9 +267,11 @@ func TestConsoleEndToEnd(t *testing.T) {
 		t.Fatal("page selection must default to off")
 	}
 	b.post("/apps/"+key+"/actions/save", url.Values{"_csrf": {token}, "action": {"pay"}, "enabled": {"1"}, "mode": {"interactive"},
-		"kinds": {"rotate", "click_shape"}, "client_select": {"1"}, "puzzles": {"8"}, "difficulty": {"4000"}})
-	if _, body = b.get("/apps/" + key + "?tab=actions"); !strings.Contains(body, "页面可指定题型") || !strings.Contains(body, `data-fill-client-select="1"`) {
-		t.Fatal("page selection switch not saved")
+		"kinds": {"rotate", "click_shape"}, "client_select": {"1"}, "require_intent": {"1"}, "durable_consume": {"1"}, "puzzles": {"8"}, "difficulty": {"4000"}})
+	if _, body = b.get("/apps/" + key + "?tab=actions"); !strings.Contains(body, "页面可指定题型") || !strings.Contains(body, `data-fill-client-select="1"`) ||
+		!strings.Contains(body, "强制业务意图绑定") || !strings.Contains(body, "持久化防双花账本") ||
+		!strings.Contains(body, `data-fill-require-intent="1"`) || !strings.Contains(body, `data-fill-durable-consume="1"`) {
+		t.Fatal("action switches not saved or badges missing")
 	}
 	// The secret key is shown once, in a dialog over the app's secrets tab.
 	resp, body = b.post("/apps/"+key+"/secrets/create", url.Values{"_csrf": {token}, "ttl_days": {"0"}})
@@ -374,9 +379,40 @@ func TestConsoleEndToEnd(t *testing.T) {
 		t.Fatal("removed cidr still shown in policy table")
 	}
 
+	// Policy snapshots & one-click rollback on /apps/:key?tab=policy.
+	if resp, _ := b.post("/apps/"+key+"/policy/snapshots/save", url.Values{"note": {"无CSRF"}}); resp.StatusCode != 403 {
+		t.Fatalf("snapshot save without csrf: %d", resp.StatusCode)
+	}
+	if resp, _ := b.do("POST", "/apps/"+key+"/policy/snapshots/save", url.Values{"_csrf": {token}, "note": {"跨站"}}, "https://evil.example"); resp.StatusCode != 403 {
+		t.Fatalf("cross-origin snapshot save: %d", resp.StatusCode)
+	}
+	if resp, _ := b.post("/apps/"+key+"/policy/snapshots/save", url.Values{"_csrf": {token}, "note": {"大促前基线"}}); resp.Header.Get("Location") != "/apps/"+key+"?tab=policy" {
+		t.Fatalf("snapshot save redirect: %s", resp.Header.Get("Location"))
+	}
+	_, policyBody = b.get("/apps/" + key + "?tab=policy")
+	for _, want := range []string{"策略版本快照与回滚", "大促前基线", "#1", "一键回滚"} {
+		if !strings.Contains(policyBody, want) {
+			t.Fatalf("snapshot table missing %q", want)
+		}
+	}
+	// Mutate risk thresholds, then one-click rollback to snapshot #1.
+	b.post("/apps/"+key+"/risk", url.Values{"_csrf": {token}, "risk_medium": {"0"}, "risk_high": {"0"}})
+	if resp, _ := b.post("/apps/"+key+"/policy/snapshots/rollback", url.Values{"snapshot_id": {"1"}}); resp.StatusCode != 403 {
+		t.Fatalf("snapshot rollback without csrf: %d", resp.StatusCode)
+	}
+	if resp, _ := b.post("/apps/"+key+"/policy/snapshots/rollback", url.Values{"_csrf": {token}, "snapshot_id": {"1"}}); resp.Header.Get("Location") != "/apps/"+key+"?tab=policy" {
+		t.Fatalf("snapshot rollback redirect: %s", resp.Header.Get("Location"))
+	}
+	_, policyBody = b.get("/apps/" + key + "?tab=policy")
+	for _, want := range []string{"已回滚到快照 #1", `value="25"`, `value="65"`, "回滚前自动快照"} {
+		if !strings.Contains(policyBody, want) {
+			t.Fatalf("after rollback policy tab missing %q", want)
+		}
+	}
+
 	// The audit log has the whole story, and no secret.
 	_, body = b.get("/audit")
-	for _, want := range []string{"创建应用", "添加来源", "保存策略", "修改风险阈值", "添加名单规则", "移除名单规则", "创建密钥对", "修改密码", "登录失败"} {
+	for _, want := range []string{"创建应用", "添加来源", "保存策略", "修改风险阈值", "添加名单规则", "移除名单规则", "保存策略快照", "回滚策略快照", "创建密钥对", "修改密码", "登录失败"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("audit missing %s", want)
 		}
@@ -419,6 +455,12 @@ func TestConsoleEndToEnd(t *testing.T) {
 	}
 	if resp, _ := v.post("/apps/"+key+"/lists/remove", url.Values{"_csrf": {vt}, "cidr": {"198.51.100.0/24"}}); resp.StatusCode != 403 {
 		t.Fatalf("viewer list remove: %d", resp.StatusCode)
+	}
+	if resp, _ := v.post("/apps/"+key+"/policy/snapshots/save", url.Values{"_csrf": {vt}, "note": {"viewer"}}); resp.StatusCode != 403 {
+		t.Fatalf("viewer snapshot save: %d", resp.StatusCode)
+	}
+	if resp, _ := v.post("/apps/"+key+"/policy/snapshots/rollback", url.Values{"_csrf": {vt}, "snapshot_id": {"1"}}); resp.StatusCode != 403 {
+		t.Fatalf("viewer snapshot rollback: %d", resp.StatusCode)
 	}
 	if _, body := v.get("/menus"); strings.Contains(body, "/admins") || strings.Contains(body, "/audit") {
 		t.Fatal("viewer menu shows admin pages")
@@ -532,6 +574,8 @@ func TestMustChangePasswordBlocksWriteActions(t *testing.T) {
 		{"/apps/" + appKey + "/risk", url.Values{"_csrf": {token}, "risk_medium": {"20"}, "risk_high": {"60"}}},
 		{"/apps/" + appKey + "/lists/add", url.Values{"_csrf": {token}, "ip": {"203.0.113.1"}, "effect": {"block"}}},
 		{"/apps/" + appKey + "/lists/remove", url.Values{"_csrf": {token}, "cidr": {"203.0.113.1/32"}}},
+		{"/apps/" + appKey + "/policy/snapshots/save", url.Values{"_csrf": {token}, "note": {"bypass"}}},
+		{"/apps/" + appKey + "/policy/snapshots/rollback", url.Values{"_csrf": {token}, "snapshot_id": {"1"}}},
 		{"/apps/" + appKey + "/secrets/create", url.Values{"_csrf": {token}, "ttl_days": {"0"}}},
 		{"/admins/create", url.Values{"_csrf": {token}, "username": {"rogue"}, "role": {"owner"}}},
 		{"/alerts/save", url.Values{"_csrf": {token}, "name": {"告警"}, "kind": {"webhook"}, "url": {"https://hook.example/x"}, "rules": alert.Rules}},
@@ -592,6 +636,9 @@ func TestReasonTextLabels(t *testing.T) {
 		"IP_ALLOWLISTED":        "IP 白名单放行",
 		"IP_FORBIDDEN":          "IP 已被封禁",
 		"CLICK_PATH_SUSPICIOUS": "点击轨迹异常",
+		"INTENT_MISMATCH":       "业务意图不符",
+		"INTENT_REQUIRED":       "缺少业务意图凭证",
+		"INTENT_INVALID":        "业务意图凭证无效",
 	} {
 		if got := reasonText(code); got != want {
 			t.Errorf("reasonText(%q) = %q, want %q", code, got, want)

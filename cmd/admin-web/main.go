@@ -241,6 +241,7 @@ func main() {
 	if c.Cleanup.Enabled {
 		days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
 		retention := repository.NewRetention(db, days(c.Cleanup.AuditLogDays), days(c.Cleanup.RetiredSecretDays), days(c.Cleanup.EventDays))
+		retention.Ledger = repository.NewTokenLedger(db)
 		go retention.Run(context.Background(), time.Duration(c.Cleanup.IntervalMinutes)*time.Minute, time.Now)
 	}
 	log.Printf("BotGuard admin console on %s:%d", c.Host, c.Port)

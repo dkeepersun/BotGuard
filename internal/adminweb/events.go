@@ -55,7 +55,7 @@ var historyReasons = []string{risk.ReasonWebdriver, risk.ReasonHeadlessUA, risk.
 
 // historyResults are the result codes offered besides pass / fail.
 var historyResults = []string{"ANSWER_INVALID", "PROOF_INVALID", "CHALLENGE_INVALID", "TOKEN_INVALID", "TOKEN_EXPIRED", "TOKEN_CONSUMED",
-	"ACTION_MISMATCH", "APP_MISMATCH", "UNAVAILABLE"}
+	"ACTION_MISMATCH", "APP_MISMATCH", "INTENT_MISMATCH", "UNAVAILABLE"}
 
 // oldResults ended a solve before its answer was judged; gateways since
 // v0.8.1 only count those, so just older records carry them.

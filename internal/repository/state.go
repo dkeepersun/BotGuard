@@ -21,6 +21,7 @@ const (
 	ReasonAction   = "ACTION_MISMATCH"
 	ReasonOrigin   = "ORIGIN_NOT_ALLOWED"
 	ReasonApp      = "APP_MISMATCH"
+	ReasonIntent   = "INTENT_MISMATCH"
 )
 
 var ErrIdempotencyConflict = errors.New("request_id reused with a different request")
@@ -32,8 +33,8 @@ var ErrIdempotencyConflict = errors.New("request_id reused with a different requ
 // KEYS[1] result key, KEYS[2] token key
 // ARGV[1] request digest, ARGV[2] now, ARGV[3] result ttl, ARGV[4] action,
 // ARGV[5] forced rejection reason or ”, ARGV[6] visitor network prefix from
-// verify client_ip or ”, ARGV[7..] allowed origin patterns, matched as
-// domain.OriginMatches does
+// verify client_ip or ”, ARGV[7] expected intent_hash or ”, ARGV[8..] allowed
+// origin patterns, matched as domain.OriginMatches does
 //
 // A pass is PASS:verified_at:kind:level:reasons:origin; origin is last since
 // it contains colons.
@@ -51,11 +52,12 @@ local function finish(outcome)
   return {'NEW', outcome}
 end
 if ARGV[5] ~= '' then return finish(ARGV[5]) end
-local t = redis.call('HMGET', KEYS[2], 'action', 'origin', 'exp', 'consumed', 'kind', 'level', 'reasons', 'prefix')
+local t = redis.call('HMGET', KEYS[2], 'action', 'origin', 'exp', 'consumed', 'kind', 'level', 'reasons', 'prefix', 'intent')
 if not t[1] then return finish('TOKEN_INVALID') end
 if t[4] == '1' then return finish('TOKEN_CONSUMED') end
 if tonumber(t[3]) <= tonumber(ARGV[2]) then return finish('TOKEN_EXPIRED') end
 if t[1] ~= ARGV[4] then return finish('ACTION_MISMATCH') end
+if (t[9] or '') ~= ARGV[7] then return finish('INTENT_MISMATCH') end
 local function matches(p, o)
   if p == '*' then return true end
   local i = string.find(p, '://*.', 1, true)
@@ -64,7 +66,7 @@ local function matches(p, o)
   return #o > #prefix + #suffix and string.sub(o, 1, #prefix) == prefix and string.sub(o, -#suffix) == suffix
 end
 local allowed = false
-for i = 7, #ARGV do
+for i = 8, #ARGV do
   if matches(ARGV[i], t[2]) then allowed = true break end
 end
 if not allowed then return finish('ORIGIN_NOT_ALLOWED') end
@@ -83,7 +85,7 @@ return finish('PASS:' .. ARGV[2] .. ':' .. (t[5] or '') .. ':' .. (t[6] or '') .
 
 const putTokenScript = `
 redis.call('HSET', KEYS[1], 'action', ARGV[1], 'origin', ARGV[2], 'exp', ARGV[3], 'consumed', '0',
-  'kind', ARGV[5], 'level', ARGV[6], 'reasons', ARGV[7], 'prefix', ARGV[8])
+  'kind', ARGV[5], 'level', ARGV[6], 'reasons', ARGV[7], 'prefix', ARGV[8], 'intent', ARGV[9])
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 return 1
 `
@@ -207,6 +209,9 @@ type TokenRecord struct {
 	// Prefix is the solver's network prefix (IPv4 /24, IPv6 /48), compared
 	// against verify's optional client_ip.
 	Prefix string
+	// IntentHash is the optional 64-char hex SHA-256 of the pre-signed bgi1
+	// business intent subject sealed into the challenge.
+	IntentHash string
 }
 
 // PutToken keeps the record for keyTTL (longer than the logical expiry) so
@@ -214,7 +219,7 @@ type TokenRecord struct {
 func (s *State) PutToken(ctx context.Context, appID int64, tokenHash string, rec TokenRecord, keyTTL time.Duration) error {
 	_, err := s.rds.EvalCtx(ctx, putTokenScript, []string{tokenKey(appID, tokenHash)},
 		rec.Action, rec.Origin, strconv.FormatInt(rec.ExpiresAt, 10), strconv.Itoa(ceilSeconds(keyTTL)),
-		rec.Kind, rec.RiskLevel, strings.Join(rec.Reasons, ","), rec.Prefix)
+		rec.Kind, rec.RiskLevel, strings.Join(rec.Reasons, ","), rec.Prefix, rec.IntentHash)
 	return err
 }
 
@@ -225,6 +230,7 @@ type ConsumeInput struct {
 	TokenHash      string
 	Action         string
 	UserPrefix     string
+	IntentHash     string
 	AllowedOrigins []string
 	// Forced records this rejection without touching the token, for tokens
 	// rejected before lookup (malformed, other app). It still goes through
@@ -237,7 +243,7 @@ type ConsumeInput struct {
 // Consume returns the stored outcome (PassPrefix+verified_at or a reason) and
 // whether it was replayed from an earlier identical request.
 func (s *State) Consume(ctx context.Context, in ConsumeInput) (outcome string, replayed bool, err error) {
-	args := []any{in.RequestDigest, strconv.FormatInt(in.Now, 10), strconv.Itoa(ceilSeconds(in.ResultTTL)), in.Action, in.Forced, in.UserPrefix}
+	args := []any{in.RequestDigest, strconv.FormatInt(in.Now, 10), strconv.Itoa(ceilSeconds(in.ResultTTL)), in.Action, in.Forced, in.UserPrefix, in.IntentHash}
 	for _, o := range in.AllowedOrigins {
 		args = append(args, o)
 	}
@@ -263,6 +269,12 @@ func (s *State) Consume(ctx context.Context, in ConsumeInput) (outcome string, r
 	default:
 		return "", false, fmt.Errorf("verify script returned kind %q", kind)
 	}
+}
+
+// StoreOutcome writes or overwrites the verify idempotency key for requestID
+// (used when a durable SQL ledger unique-constraint race overrides Redis).
+func (s *State) StoreOutcome(ctx context.Context, appID int64, requestID, requestDigest, outcome string, resultTTL time.Duration) error {
+	return s.rds.SetexCtx(ctx, resultKey(appID, requestID), requestDigest+"|"+outcome, ceilSeconds(resultTTL))
 }
 
 func (s *State) Ping(ctx context.Context) bool { return s.rds.PingCtx(ctx) }

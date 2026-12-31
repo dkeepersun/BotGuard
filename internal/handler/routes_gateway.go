@@ -210,6 +210,7 @@ func (g *Gateway) challenges(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AppKey        string        `json:"app_key"`
 		Action        string        `json:"action"`
+		Intent        string        `json:"intent"`
 		Signals       *risk.Signals `json:"signals"`
 		SignalsSealed string        `json:"signals_sealed"`
 		Fallback      bool          `json:"fallback"`
@@ -227,7 +228,7 @@ func (g *Gateway) challenges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, origin, err := g.Logic.Issue(r.Context(), logic.IssueInput{
-		AppKey: body.AppKey, Action: body.Action, Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r),
+		AppKey: body.AppKey, Action: body.Action, Intent: body.Intent, Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r),
 		HeaderUA: r.UserAgent(), Signals: body.Signals, SignalsSealed: body.SignalsSealed, Fallback: body.Fallback,
 		TLSFingerprint: g.tlsFingerprint(r), SecCHUA: r.Header.Get("Sec-CH-UA"),
 		SecCHUAPlatform: r.Header.Get("Sec-CH-UA-Platform"), SecCHUAMobile: r.Header.Get("Sec-CH-UA-Mobile"),
@@ -287,11 +288,12 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) verify(w http.ResponseWriter, r *http.Request) {
 	g.Monitor.Request(routeVerify)
 	var body struct {
-		AppKey    string `json:"app_key"`
-		Token     string `json:"token"`
-		Action    string `json:"action"`
-		RequestID string `json:"request_id"`
-		ClientIP  string `json:"client_ip"`
+		AppKey     string `json:"app_key"`
+		Token      string `json:"token"`
+		Action     string `json:"action"`
+		RequestID  string `json:"request_id"`
+		ClientIP   string `json:"client_ip"`
+		IntentHash string `json:"intent_hash"`
 	}
 	raw, err := readBody(w, r)
 	if err == nil {
@@ -302,14 +304,18 @@ func (g *Gateway) verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := g.Logic.Verify(r.Context(), logic.VerifyInput{
-		ClientIP:  g.IPs.Resolve(r),
-		SecretID:  r.Header.Get(signature.HeaderSecretID),
-		Timestamp: r.Header.Get(signature.HeaderTimestamp),
-		Nonce:     r.Header.Get(signature.HeaderNonce),
-		Signature: r.Header.Get(signature.HeaderSignature),
-		Body:      raw,
-		AppKey:    body.AppKey, Token: body.Token, Action: body.Action, RequestID: body.RequestID,
-		UserIPRaw: body.ClientIP,
+		ClientIP:   g.IPs.Resolve(r),
+		SecretID:   r.Header.Get(signature.HeaderSecretID),
+		Timestamp:  r.Header.Get(signature.HeaderTimestamp),
+		Nonce:      r.Header.Get(signature.HeaderNonce),
+		Signature:  r.Header.Get(signature.HeaderSignature),
+		Body:       raw,
+		AppKey:     body.AppKey,
+		Token:      body.Token,
+		Action:     body.Action,
+		RequestID:  body.RequestID,
+		UserIPRaw:  body.ClientIP,
+		IntentHash: body.IntentHash,
 	})
 	if err != nil {
 		g.fail(w, r, routeVerify, err, body.RequestID)

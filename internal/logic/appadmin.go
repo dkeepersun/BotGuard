@@ -158,7 +158,8 @@ func (a *AppAdmin) SetAction(ctx context.Context, appKey, action string, p domai
 		return invalid("difficulty 须在 1–%d 之间", MaxDifficulty)
 	}
 	ctx = repository.Audited(ctx, "action.set", appKey, map[string]any{"action": action, "enabled": p.Enabled, "mode": p.Mode,
-		"kinds": p.Kinds, "client_select": p.ClientSelect, "puzzles": p.Puzzles, "difficulty": p.Difficulty})
+		"kinds": p.Kinds, "client_select": p.ClientSelect, "puzzles": p.Puzzles, "difficulty": p.Difficulty,
+		"require_intent": p.RequireIntent, "durable_consume": p.DurableConsume})
 	return a.Repo.UpsertAction(ctx, appKey, action, p)
 }
 
@@ -380,4 +381,50 @@ func (a *AppAdmin) RemoveListEntry(ctx context.Context, appKey, rawIP string) (s
 	}
 	ctx = repository.Audited(ctx, "list.remove", appKey, map[string]any{"cidr": cidr})
 	return cidr, a.Repo.RemoveListEntry(ctx, appKey, cidr)
+}
+
+func validSnapshotNote(note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > 255 {
+		return "", invalid("快照备注不能超过 255 个字符")
+	}
+	if oneLine(note) != note {
+		return "", invalid("快照备注不能包含换行或控制字符")
+	}
+	if strings.ContainsAny(note, "<>") {
+		return "", invalid("快照备注不能包含 < 或 >")
+	}
+	return note, nil
+}
+
+// SavePolicySnapshot saves a point-in-time snapshot of the app's policy.
+func (a *AppAdmin) SavePolicySnapshot(ctx context.Context, appKey, note string) (*repository.PolicySnapshot, error) {
+	if !domain.ValidAppKey(appKey) {
+		return nil, invalid("app_key 格式错误")
+	}
+	clean, err := validSnapshotNote(note)
+	if err != nil {
+		return nil, err
+	}
+	return a.Repo.SavePolicySnapshot(ctx, appKey, clean, "", "", "")
+}
+
+// ListPolicySnapshots returns the app's snapshots, newest first.
+func (a *AppAdmin) ListPolicySnapshots(ctx context.Context, appKey string) ([]repository.PolicySnapshot, error) {
+	if !domain.ValidAppKey(appKey) {
+		return nil, invalid("app_key 格式错误")
+	}
+	return a.Repo.ListPolicySnapshots(ctx, appKey)
+}
+
+// RollbackPolicySnapshot atomically saves a pre-rollback snapshot and restores
+// the app's policy from snapshotID.
+func (a *AppAdmin) RollbackPolicySnapshot(ctx context.Context, appKey string, snapshotID int64) error {
+	if !domain.ValidAppKey(appKey) {
+		return invalid("app_key 格式错误")
+	}
+	if snapshotID <= 0 {
+		return invalid("快照编号须为正整数")
+	}
+	return a.Repo.RollbackPolicySnapshot(ctx, appKey, snapshotID, "", "", "")
 }

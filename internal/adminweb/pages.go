@@ -176,16 +176,22 @@ type listRow struct {
 	Expired bool
 }
 
+type snapshotRow struct {
+	repository.PolicySnapshot
+	Summary string
+}
+
 type appDetailView struct {
-	App      *repository.AppDetail
-	Counts   Counts
-	Trend    Trend
-	Actions  []actionRow
-	Secrets  []secretRow
-	Lists    []listRow
-	Endpoint string
-	Tab      string
-	Kinds    []Ranked
+	App       *repository.AppDetail
+	Counts    Counts
+	Trend     Trend
+	Actions   []actionRow
+	Secrets   []secretRow
+	Lists     []listRow
+	Snapshots []snapshotRow
+	Endpoint  string
+	Tab       string
+	Kinds     []Ranked
 	// Apps feeds the app switcher.
 	Apps []repository.AppSummary
 	// Reveal is a secret pair just created or rotated, shown once in a dialog.
@@ -289,6 +295,21 @@ func (s *Server) loadAppDetail(ctx context.Context, key string) (appDetailView, 
 			v.ActiveLists++
 		}
 		v.Lists = append(v.Lists, listRow{ListEntryDetail: le, Expired: expired})
+	}
+	snaps, err := s.Apps.ListPolicySnapshots(ctx, key)
+	if err != nil {
+		return appDetailView{}, err
+	}
+	for _, sp := range snaps {
+		summary := ""
+		if sd, perr := sp.ParseData(); perr == nil {
+			riskSummary := "网关默认阈值"
+			if sd.RiskMedium > 0 && sd.RiskHigh > sd.RiskMedium {
+				riskSummary = fmt.Sprintf("阈值 %d/%d", sd.RiskMedium, sd.RiskHigh)
+			}
+			summary = fmt.Sprintf("%d 来源 · %d action · %d 名单 · %s", len(sd.Origins), len(sd.Actions), len(sd.IPList), riskSummary)
+		}
+		v.Snapshots = append(v.Snapshots, snapshotRow{PolicySnapshot: sp, Summary: summary})
 	}
 	return v, nil
 }
@@ -416,6 +437,47 @@ func (s *Server) listRemove(w http.ResponseWriter, r *http.Request, p *logic.Pri
 	return "", errRedirect{appBack(key, "policy")}
 }
 
+func (s *Server) policySnapshotSave(w http.ResponseWriter, r *http.Request, p *logic.Principal) (string, error) {
+	key := pathvar.Vars(r)["key"]
+	note := strings.TrimSpace(r.PostFormValue("note"))
+	var (
+		snap *repository.PolicySnapshot
+		err  error
+	)
+	if s.Console != nil {
+		snap, err = s.Console.SavePolicySnapshot(r.Context(), key, note, p.Actor(), s.clientIP(r), "")
+	} else {
+		snap, err = s.Apps.SavePolicySnapshot(s.actor(r, p), key, note)
+	}
+	if err != nil {
+		return "", err
+	}
+	s.setFlash(w, "ok", fmt.Sprintf("策略快照 #%d（策略版本 %d）已保存", snap.ID, snap.PolicyVersion))
+	return "", errRedirect{appBack(key, "policy")}
+}
+
+func (s *Server) policySnapshotRollback(w http.ResponseWriter, r *http.Request, p *logic.Principal) (string, error) {
+	key := pathvar.Vars(r)["key"]
+	rawID := strings.TrimSpace(r.PostFormValue("snapshot_id"))
+	if rawID == "" {
+		rawID = strings.TrimSpace(r.PostFormValue("id"))
+	}
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || id <= 0 {
+		return "", fmt.Errorf("%w: 快照编号须为正整数", logic.ErrInvalid)
+	}
+	if s.Console != nil {
+		err = s.Console.RollbackPolicySnapshot(r.Context(), key, id, p.Actor(), s.clientIP(r), "")
+	} else {
+		err = s.Apps.RollbackPolicySnapshot(s.actor(r, p), key, id)
+	}
+	if err != nil {
+		return "", err
+	}
+	s.setFlash(w, "ok", fmt.Sprintf("已回滚到快照 #%d（回滚前配置已自动保存快照），约 10 秒内生效", id))
+	return "", errRedirect{appBack(key, "policy")}
+}
+
 func (s *Server) actionSave(w http.ResponseWriter, r *http.Request, p *logic.Principal) (string, error) {
 	key := pathvar.Vars(r)["key"]
 	puzzles, err1 := strconv.Atoi(r.PostFormValue("puzzles"))
@@ -424,8 +486,16 @@ func (s *Server) actionSave(w http.ResponseWriter, r *http.Request, p *logic.Pri
 		return "", fmt.Errorf("%w: PoW 题数和难度必须是正整数", logic.ErrInvalid)
 	}
 	action := strings.TrimSpace(r.PostFormValue("action"))
-	policy := domain.ActionPolicy{Enabled: r.PostFormValue("enabled") == "1", Mode: r.PostFormValue("mode"),
-		Kinds: r.PostForm["kinds"], ClientSelect: r.PostFormValue("client_select") == "1", Puzzles: puzzles, Difficulty: difficulty}
+	policy := domain.ActionPolicy{
+		Enabled:        r.PostFormValue("enabled") == "1",
+		Mode:           r.PostFormValue("mode"),
+		Kinds:          r.PostForm["kinds"],
+		ClientSelect:   r.PostFormValue("client_select") == "1",
+		RequireIntent:  r.PostFormValue("require_intent") == "1",
+		DurableConsume: r.PostFormValue("durable_consume") == "1",
+		Puzzles:        puzzles,
+		Difficulty:     difficulty,
+	}
 	if err := s.Apps.SetAction(s.actor(r, p), key, action, policy); err != nil {
 		return "", err
 	}

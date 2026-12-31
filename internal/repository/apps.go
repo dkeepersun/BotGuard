@@ -71,13 +71,15 @@ type listEntryRow struct {
 }
 
 type actionRow struct {
-	Action     string `db:"action"`
-	Enabled    bool   `db:"enabled"`
-	Mode       string `db:"challenge_mode"`
-	Kinds      string `db:"challenge_kinds"`
-	Client     bool   `db:"client_select"`
-	Puzzles    int    `db:"pow_puzzles"`
-	Difficulty uint64 `db:"pow_difficulty"`
+	Action         string `db:"action"`
+	Enabled        bool   `db:"enabled"`
+	Mode           string `db:"challenge_mode"`
+	Kinds          string `db:"challenge_kinds"`
+	Client         bool   `db:"client_select"`
+	Puzzles        int    `db:"pow_puzzles"`
+	Difficulty     uint64 `db:"pow_difficulty"`
+	RequireIntent  bool   `db:"require_intent"`
+	DurableConsume bool   `db:"durable_consume"`
 }
 
 type secretRow struct {
@@ -111,7 +113,7 @@ func (r *SQLApps) AppByKey(ctx context.Context, appKey string) (*domain.App, err
 	}
 	var actions []actionRow
 	if err := r.conn.QueryRowsCtx(ctx, &actions,
-		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty FROM botguard_app_action WHERE app_id = ?", row.ID); err != nil {
+		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume FROM botguard_app_action WHERE app_id = ?", row.ID); err != nil {
 		return nil, err
 	}
 	var listRows []listEntryRow
@@ -177,7 +179,8 @@ func (r *SQLApps) AppByKey(ctx context.Context, appKey string) (*domain.App, err
 			logx.WithContext(ctx).Errorf("app %d action %s has unknown mode %q, using adaptive", row.ID, a.Action, a.Mode)
 		}
 		app.Actions[a.Action] = domain.ActionPolicy{Enabled: a.Enabled, Mode: mode, Kinds: kinds,
-			Puzzles: a.Puzzles, Difficulty: a.Difficulty, ClientSelect: a.Client}
+			Puzzles: a.Puzzles, Difficulty: a.Difficulty, ClientSelect: a.Client,
+			RequireIntent: a.RequireIntent, DurableConsume: a.DurableConsume}
 	}
 	return app, nil
 }

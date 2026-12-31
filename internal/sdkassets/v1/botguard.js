@@ -111,7 +111,8 @@ export const MESSAGES = {
     network: '無法連線驗證服務（網路錯誤，或目前來源未被允許）', http: '驗證服務回傳 HTTP {status}', timeout: '驗證計算逾時', worker: 'Worker 出錯',
     RATE_LIMITED: '請求過於頻繁，請稍後再試', CHALLENGE_EXPIRED: '驗證已過期，請重試', CHALLENGE_INVALID: '驗證資料無效，請重試',
     CHALLENGE_USED: '驗證已提交，請重試', PROOF_INVALID: '驗證計算結果無效，請重試', ORIGIN_NOT_ALLOWED: '目前來源未被允許',
-    APP_FORBIDDEN: '應用程式不可用', ACTION_FORBIDDEN: '此操作未啟用驗證', UNAVAILABLE: '驗證服務暫時無法使用，請稍後再試',
+    APP_FORBIDDEN: '應用程式不可用', ACTION_FORBIDDEN: '此操作未啟用驗證', INTENT_REQUIRED: '此操作需要伺服器預先簽發業務意圖',
+    INTENT_INVALID: '業務意圖憑證無效或已過期', UNAVAILABLE: '驗證服務暫時無法使用，請稍後再試',
   },
   en: {
     dialog: 'Human verification', close: 'Close', retry: 'Retry', confirm: 'Confirm', clear: 'Reset', refresh: 'New puzzle', fallback: 'Can’t complete it?',
@@ -136,7 +137,9 @@ export const MESSAGES = {
     timeout: 'Verification timed out', worker: 'Worker failed',
     RATE_LIMITED: 'Too many requests, please try again later', CHALLENGE_EXPIRED: 'The puzzle expired, please try again', CHALLENGE_INVALID: 'Invalid puzzle data, please try again',
     CHALLENGE_USED: 'Already submitted, please try again', PROOF_INVALID: 'Invalid computation result, please try again', ORIGIN_NOT_ALLOWED: 'This site is not allowed',
-    APP_FORBIDDEN: 'This application is unavailable', ACTION_FORBIDDEN: 'Verification is not enabled for this action', UNAVAILABLE: 'The verification service is unavailable, please try again later',
+    APP_FORBIDDEN: 'This application is unavailable', ACTION_FORBIDDEN: 'Verification is not enabled for this action',
+    INTENT_REQUIRED: 'This action requires a server-signed intent ticket', INTENT_INVALID: 'Invalid or expired intent ticket',
+    UNAVAILABLE: 'The verification service is unavailable, please try again later',
   },
 };
 
@@ -543,10 +546,24 @@ function adoptStyle(root, nonce) {
 const ElementBase = globalThis.HTMLElement ?? class {};
 
 export class BotGuardWidget extends ElementBase {
-  static observedAttributes = ['width', 'image-height', 'accent', 'radius', 'endpoint', 'app-key', 'action', 'field-name', 'lang', 'mode'];
+  static observedAttributes = ['width', 'image-height', 'accent', 'radius', 'endpoint', 'app-key', 'action', 'intent', 'field-name', 'lang', 'mode'];
 
   /** Optional replacement for fetch, see postJSON. */
   transport = null;
+
+  /** Server-signed bgi1 intent ticket sent with POST /v1/challenges when non-empty. */
+  get intent() {
+    return this.getAttribute('intent') || '';
+  }
+
+  set intent(v) {
+    this.setIntent(v);
+  }
+
+  setIntent(v) {
+    if (v == null || v === '') this.removeAttribute('intent');
+    else this.setAttribute('intent', String(v));
+  }
 
   #texts = null;
   #remote = null; // the console's appearance for this app, once fetched
@@ -916,8 +933,10 @@ export class BotGuardWidget extends ElementBase {
       const sealedIssue = await sealSignals(signals, appKey, action);
       if (!round.live) return;
       const issueSignals = sealedIssue ? { signals_sealed: sealedIssue } : { signals };
+      const intent = this.getAttribute('intent') || '';
+      const intentField = intent ? { intent } : {};
       const t0 = performance.now();
-      const ch = await postJSON(`${endpoint}/v1/challenges`, { app_key: appKey, action, ...issueSignals, fallback, widget: VERSION, lang: this.#lang(), ...selection(this) }, this.transport);
+      const ch = await postJSON(`${endpoint}/v1/challenges`, { app_key: appKey, action, ...intentField, ...issueSignals, fallback, widget: VERSION, lang: this.#lang(), ...selection(this) }, this.transport);
       if (!round.live) return;
       const perPuzzle = expectedAttempts(ch.params.target);
       this.#emit('botguard:challenge', { kind: ch.kind });
@@ -1886,6 +1905,7 @@ export function init(config) {
   w.setAttribute('endpoint', config.endpoint || '');
   w.setAttribute('app-key', config.appKey || '');
   w.setAttribute('action', config.action || '');
+  if (config.intent != null && config.intent !== '') w.setAttribute('intent', String(config.intent));
   if (config.fieldName) w.setAttribute('field-name', config.fieldName);
   const mode = ['popup', 'float', 'inline'].includes(config.mode) ? config.mode : 'embed';
   w.setAttribute('mode', mode);
@@ -1913,6 +1933,9 @@ export function init(config) {
   return {
     element: w,
     get token() { return w.token; },
+    get intent() { return w.intent; },
+    set intent(v) { w.setIntent(v); },
+    setIntent: (v) => w.setIntent(v),
     verify: () => w.verify(),
     reset: () => w.reset(),
     destroy() {

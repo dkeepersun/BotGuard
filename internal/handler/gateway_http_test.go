@@ -29,6 +29,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/challenge"
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
+	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/pow"
 	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/signature"
@@ -44,8 +45,11 @@ func (apps) AppByKey(_ context.Context, k string) (*domain.App, error) {
 		return nil, domain.ErrNotFound
 	}
 	return &domain.App{ID: 1, AppKey: k, Enabled: true, Origins: []string{"https://a.example", "app://com.example.shop"},
-		Actions: map[string]domain.ActionPolicy{"login": {Enabled: true, Mode: domain.ModeInvisible, Puzzles: 2, Difficulty: 8}},
-		UI:      domain.AppUI{Lang: "en", Theme: "dark", Texts: map[string]string{"idle": "Prove you are human"}}}, nil
+		Actions: map[string]domain.ActionPolicy{
+			"login": {Enabled: true, Mode: domain.ModeInvisible, Puzzles: 2, Difficulty: 8},
+			"pay":   {Enabled: true, Mode: domain.ModeInvisible, Puzzles: 2, Difficulty: 8, RequireIntent: true},
+		},
+		UI: domain.AppUI{Lang: "en", Theme: "dark", Texts: map[string]string{"idle": "Prove you are human"}}}, nil
 }
 
 func (apps) SecretPair(_ context.Context, id string) (*domain.SecretPair, error) {
@@ -294,6 +298,66 @@ func TestUIEndpoint(t *testing.T) {
 	}
 	if w, env := call(t, h, http.MethodGet, "/v1/ui?app_key=nope", "", "https://a.example", "", ""); w.Code != 403 || env.Code != "APP_FORBIDDEN" {
 		t.Fatalf("unknown app: %d %+v", w.Code, env)
+	}
+}
+
+func TestIntentHTTPFlowAndCORSHeaders(t *testing.T) {
+	h := newServer(t, 100)
+	const origin = "https://a.example"
+
+	// Missing intent on pay -> 403 INTENT_REQUIRED with CORS header for allowed origin.
+	w, env := call(t, h, http.MethodPost, "/v1/challenges", "text/plain", origin, "", `{"app_key":"app_public","action":"pay"}`)
+	if w.Code != http.StatusForbidden || env.Code != "INTENT_REQUIRED" || w.Header().Get("Access-Control-Allow-Origin") != origin {
+		t.Fatalf("INTENT_REQUIRED: %d %+v %v", w.Code, env, w.Header())
+	}
+
+	// Bad intent on pay -> 400 INTENT_INVALID with CORS header for allowed origin.
+	w, env = call(t, h, http.MethodPost, "/v1/challenges", "text/plain", origin, "", `{"app_key":"app_public","action":"pay","intent":"bgi1.bad"}`)
+	if w.Code != http.StatusBadRequest || env.Code != "INTENT_INVALID" || w.Header().Get("Access-Control-Allow-Origin") != origin {
+		t.Fatalf("INTENT_INVALID: %d %+v %v", w.Code, env, w.Header())
+	}
+
+	// Disallowed origin gets 403 ORIGIN_NOT_ALLOWED without CORS header even when intent is missing.
+	w, env = call(t, h, http.MethodPost, "/v1/challenges", "text/plain", "https://evil.example", "", `{"app_key":"app_public","action":"pay"}`)
+	if w.Code != http.StatusForbidden || env.Code != "ORIGIN_NOT_ALLOWED" || w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("disallowed origin: %d %+v %v", w.Code, env, w.Header())
+	}
+
+	// Full HTTP round-trip with valid bgi1 ticket and verify intent_hash.
+	const subject = "order:42:user:alice"
+	ticket, err := intent.Sign("app_public", "key_public", []byte("s3cret"), "pay", subject, 5*time.Minute, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issueBody, _ := json.Marshal(map[string]string{"app_key": "app_public", "action": "pay", "intent": ticket})
+	w, env = call(t, h, http.MethodPost, "/v1/challenges", "text/plain", origin, "", string(issueBody))
+	if w.Code != http.StatusOK || env.Code != "OK" || w.Header().Get("Access-Control-Allow-Origin") != origin {
+		t.Fatalf("valid intent challenge: %d %+v", w.Code, env)
+	}
+	var ch logic.IssueOutput
+	_ = json.Unmarshal(env.Data, &ch)
+	nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
+	solveBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "challenge": ch.Challenge, "nonces": nonces})
+	w, env = call(t, h, http.MethodPost, "/v1/solutions", "application/json", origin, "", string(solveBody))
+	if w.Code != http.StatusOK {
+		t.Fatalf("solve: %d %+v", w.Code, env)
+	}
+	var sol logic.SolveOutput
+	_ = json.Unmarshal(env.Data, &sol)
+
+	// Verify without intent_hash -> 200 INTENT_MISMATCH.
+	vMissing, _ := json.Marshal(map[string]string{"app_key": "app_public", "token": sol.Token, "action": "pay", "request_id": "http-intent-1"})
+	w, env = call(t, h, http.MethodPost, "/v1/verify", "application/json", "", "s3cret", string(vMissing))
+	if w.Code != http.StatusOK || string(env.Data) != `{"success":false,"reason":"INTENT_MISMATCH"}` {
+		t.Fatalf("verify missing intent_hash: %d %s", w.Code, env.Data)
+	}
+
+	// Verify with matching intent_hash -> 200 PASS.
+	ih, _ := intent.HashSubject(subject)
+	vOK, _ := json.Marshal(map[string]string{"app_key": "app_public", "token": sol.Token, "action": "pay", "request_id": "http-intent-2", "intent_hash": ih})
+	w, env = call(t, h, http.MethodPost, "/v1/verify", "application/json", "", "s3cret", string(vOK))
+	if w.Code != http.StatusOK || !strings.Contains(string(env.Data), `"success":true`) {
+		t.Fatalf("verify matching intent_hash: %d %s", w.Code, env.Data)
 	}
 }
 

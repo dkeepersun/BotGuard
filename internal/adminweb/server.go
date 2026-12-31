@@ -163,7 +163,7 @@ func (s *Server) funcs() template.FuncMap {
 				return "bad"
 			case strings.HasPrefix(op, "auth."):
 				return "blue"
-			case strings.HasPrefix(op, "secret."), strings.HasPrefix(op, "admin."):
+			case strings.HasPrefix(op, "secret."), strings.HasPrefix(op, "admin."), strings.HasSuffix(op, ".rollback"):
 				return "violet"
 			}
 			return "ok"
@@ -177,12 +177,13 @@ func (s *Server) funcs() template.FuncMap {
 	}
 }
 
-var opGroups = map[string]string{"app.": "应用", "origin.": "允许来源", "action.": "验证策略", "list.": "黑白名单", "secret.": "密钥对", "background.": "背景图", "ui.": "外观与文案", "admin.": "管理员", "auth.": "登录", "alert.": "告警通知", "system.": "系统"}
+var opGroups = map[string]string{"app.": "应用", "origin.": "允许来源", "action.": "验证策略", "list.": "黑白名单", "policy.": "策略快照", "secret.": "密钥对", "background.": "背景图", "ui.": "外观与文案", "admin.": "管理员", "auth.": "登录", "alert.": "告警通知", "system.": "系统"}
 
 var opNames = map[string]string{
 	"app.create": "创建应用", "app.update": "修改应用", "app.enable": "启用应用", "app.disable": "停用应用", "app.risk": "修改风险阈值",
 	"origin.add": "添加来源", "origin.remove": "移除来源", "action.set": "保存策略", "action.delete": "删除策略",
 	"list.add": "添加名单规则", "list.remove": "移除名单规则",
+	"policy.snapshot": "保存策略快照", "policy.rollback": "回滚策略快照",
 	"secret.create": "创建密钥对", "secret.rotate": "轮换密钥对", "secret.revoke": "吊销密钥对",
 	"admin.create": "创建管理员", "admin.enable": "启用管理员", "admin.disable": "停用管理员", "admin.role": "修改角色",
 	"admin.password_reset": "重置密码", "admin.password_change": "修改密码", "admin.profile": "修改资料",
@@ -310,6 +311,8 @@ func (s *Server) Register(srv *rest.Server) error {
 		post("/apps/:key/risk", s.action(logic.PermManageApps, s.appRiskSave)),
 		post("/apps/:key/lists/add", s.action(logic.PermManageApps, s.listAdd)),
 		post("/apps/:key/lists/remove", s.action(logic.PermManageApps, s.listRemove)),
+		post("/apps/:key/policy/snapshots/save", s.action(logic.PermManageApps, s.policySnapshotSave)),
+		post("/apps/:key/policy/snapshots/rollback", s.action(logic.PermManageApps, s.policySnapshotRollback)),
 		post("/apps/:key/actions/save", s.action(logic.PermManageApps, s.actionSave)),
 		post("/apps/:key/actions/delete", s.action(logic.PermManageApps, s.actionDelete)),
 		post("/apps/:key/secrets/create", s.action(logic.PermManageSecrets, s.secretCreate)),
