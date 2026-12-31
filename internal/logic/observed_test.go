@@ -805,8 +805,8 @@ func TestArgon2idGatewayPolicyAndLimiter(t *testing.T) {
 	// Wrong Argon2id proof returns 422 PROOF_INVALID and burns the challenge (409 CHALLENGE_USED).
 	cBad := h.issueFor(t, "login", highSig, false)
 	badNonces := []string{"0", "0"}
-	for pow.Verify(cBad.Algorithm, cBad.ChallengeID, cBad.Params, badNonces) == nil {
-		badNonces[0] += "1"
+	for n := 1; pow.Verify(cBad.Algorithm, cBad.ChallengeID, cBad.Params, badNonces) == nil; n++ {
+		badNonces[0] = strconv.Itoa(n)
 	}
 	if _, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: cBad.Challenge, Nonces: badNonces, Origin: originA, ClientIP: h.ip}); code(err) != "PROOF_INVALID" {
 		t.Fatalf("wrong argon2id proof: %v", err)
