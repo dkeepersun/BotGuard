@@ -80,6 +80,9 @@ type AdminConfig struct {
 		IntervalSeconds int  `json:",default=30"`
 		// RemindHours repeats an alert that lasts; 0 never does.
 		RemindHours int `json:",default=6"`
+		// AllowPrivateWebhook lets webhook channels target loopback and
+		// private networks; link-local / cloud metadata stays blocked.
+		AllowPrivateWebhook bool `json:",default=false"`
 	}
 }
 

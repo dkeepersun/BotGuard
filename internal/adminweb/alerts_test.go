@@ -29,6 +29,12 @@ func TestAlertsPage(t *testing.T) {
 	if body := save(url.Values{"name": {"运维群"}, "kind": {"dingtalk"}, "url": {addr}, "rules": alert.Rules}); !strings.Contains(body, "oapi.dingtalk.com") {
 		t.Fatal("wrong address accepted")
 	}
+	// Loopback webhook addresses are rejected by default (AllowPrivateWebhook=false).
+	if body := save(url.Values{"name": {"运维群"}, "kind": {"webhook"}, "url": {addr}, "secret": {"SIGNKEY"}, "rules": alert.Rules}); !strings.Contains(body, "本机或内网") {
+		t.Fatalf("private webhook accepted by default: %.400s", body)
+	}
+	e.web.Alerts.AllowPrivateWebhook = true
+	e.web.Alerts.Sender.SetAllowPrivate(true)
 	body := save(url.Values{"name": {"运维群"}, "kind": {"webhook"}, "url": {addr}, "secret": {"SIGNKEY"}, "rules": alert.Rules})
 	if !strings.Contains(body, "渠道已添加") || !strings.Contains(body, "运维群") || strings.Contains(body, "TOKEN123") || strings.Contains(body, "SIGNKEY") {
 		t.Fatal("channel page")

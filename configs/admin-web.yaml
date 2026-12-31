@@ -98,3 +98,8 @@ Alert:
   Enabled: true
   IntervalSeconds: 30
   RemindHours: 6
+  # Webhook channels reject loopback, private (RFC1918 / ULA) and CGNAT
+  # addresses by default to prevent SSRF; set true when your webhook receiver
+  # runs on an internal network. Link-local / cloud metadata (169.254.0.0/16,
+  # fe80::/10) is always blocked.
+  AllowPrivateWebhook: false

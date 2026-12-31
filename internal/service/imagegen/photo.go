@@ -317,7 +317,7 @@ func NormalizeAt(data []byte, quality int) ([]byte, error) {
 	if cfg.Width < MinUploadWidth || cfg.Height < MinUploadHeight {
 		return nil, ErrUploadTooSmall
 	}
-	if cfg.Width*cfg.Height > MaxUploadPixels {
+	if int64(cfg.Width)*int64(cfg.Height) > MaxUploadPixels {
 		return nil, errors.New("图片太大，请先缩小到 4000 万像素以内")
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))

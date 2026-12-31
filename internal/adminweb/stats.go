@@ -26,6 +26,9 @@ var reasonNames = map[string]string{
 	"IP_CHANGED": "签发与提交不在同一网段", "SOLVE_TOO_FAST": "作答过快", "POINTER_MISMATCH": "输入方式前后不一致",
 	"CDP": "调试协议控制（Puppeteer / Playwright 或打开了开发者工具）", "NATIVE_TAMPERED": "浏览器原生函数被改写",
 	"TRAJECTORY_SMOOTH": "拖动速度过于平滑", "APP_UNDER_ATTACK": "应用处于被刷模式",
+	"WORKER_MISMATCH": "Worker 环境不一致", "CLIENT_HINTS_MISMATCH": "请求头特征矛盾",
+	"TLS_UA_MISMATCH": "TLS 指纹与浏览器不符", "UNSEALED_SIGNALS": "信号未封装",
+	"VERIFY_IP_CHANGED": "核验网段变化",
 	// Verify rejections.
 	"TOKEN_INVALID": "token 无效", "TOKEN_EXPIRED": "token 过期", "TOKEN_CONSUMED": "token 已被使用",
 	"ACTION_MISMATCH": "action 不符", "ORIGIN_NOT_ALLOWED": "来源不允许", "APP_MISMATCH": "应用不符",

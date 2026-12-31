@@ -63,6 +63,13 @@ func TestAdminConfigValidation(t *testing.T) {
 	if c.Validate() == nil {
 		t.Fatal("Alert.IntervalSeconds 1 accepted")
 	}
+	var shipped AdminConfig
+	if err := conf.Load("../../configs/admin-web.yaml", &shipped, conf.UseEnv()); err != nil {
+		t.Fatal(err)
+	}
+	if shipped.Alert.AllowPrivateWebhook {
+		t.Fatal("AllowPrivateWebhook must default to false in admin-web.yaml")
+	}
 }
 
 // The shipped configuration must validate, and MaxDifficulty 0 must not:

@@ -398,3 +398,138 @@ func TestSafeNext(t *testing.T) {
 		}
 	}
 }
+
+func TestSameOriginPolicy(t *testing.T) {
+	e := newEnv(t)
+	ctx := repository.WithActor(context.Background(), "cli:test", "")
+	pw, err := e.console.CreateAdmin(ctx, nil, "", "root", "根", logic.RoleOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := e.browser()
+
+	// Headerless POST to /login (no Origin and no Sec-Fetch-Site) must be rejected with 403.
+	if resp, _ := b.do("POST", "/login", url.Values{"username": {"root"}, "password": {pw}}, ""); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("headerless login POST: got %d, want 403", resp.StatusCode)
+	}
+	// Origin: null (e.g. sandboxed iframe) must also be rejected with 403.
+	if resp, _ := b.do("POST", "/login", url.Values{"username": {"root"}, "password": {pw}}, "null"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("null Origin login POST: got %d, want 403", resp.StatusCode)
+	}
+	// Sec-Fetch-Site other than same-origin (without Origin) must be rejected with 403.
+	for _, site := range []string{"cross-site", "same-site", "none"} {
+		req, _ := http.NewRequest("POST", b.base+"/login", strings.NewReader(url.Values{"username": {"root"}, "password": {pw}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Sec-Fetch-Site", site)
+		resp, err := b.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("Sec-Fetch-Site=%s login POST: got %d, want 403", site, resp.StatusCode)
+		}
+	}
+	// Sec-Fetch-Site: same-origin (without Origin) succeeds.
+	req, _ := http.NewRequest("POST", b.base+"/login", strings.NewReader(url.Values{"username": {"root"}, "password": {pw}, "next": {"/"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	resp, err := b.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("Sec-Fetch-Site=same-origin login POST: got %d, want 303", resp.StatusCode)
+	}
+
+	// Headerless POST to an authenticated action is also rejected with 403.
+	token := b.csrf("/profile?force=1")
+	if resp, _ := b.do("POST", "/profile/password", url.Values{"_csrf": {token}, "current": {pw}, "new": {"Strong-Pass-2026"}, "confirm": {"Strong-Pass-2026"}}, ""); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("headerless form POST: got %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestMustChangePasswordBlocksWriteActions(t *testing.T) {
+	e := newEnv(t)
+	ctx := repository.WithActor(context.Background(), "cli:test", "")
+	appKey, err := e.web.Apps.CreateApp(ctx, "现有应用", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, err := e.console.CreateAdmin(ctx, nil, "", "freshroot", "新管理员", logic.RoleOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b := e.browser()
+	b.login("freshroot", pw)
+	token := b.csrf("/profile?force=1")
+
+	// All write POST actions other than /profile/password and /logout must fail with 403.
+	blocked := []struct {
+		path string
+		form url.Values
+	}{
+		{"/apps/create", url.Values{"_csrf": {token}, "name": {"绕过应用"}}},
+		{"/apps/" + appKey + "/update", url.Values{"_csrf": {token}, "name": {"篡改"}}},
+		{"/apps/" + appKey + "/secrets/create", url.Values{"_csrf": {token}, "ttl_days": {"0"}}},
+		{"/admins/create", url.Values{"_csrf": {token}, "username": {"rogue"}, "role": {"owner"}}},
+		{"/alerts/save", url.Values{"_csrf": {token}, "name": {"告警"}, "kind": {"webhook"}, "url": {"https://hook.example/x"}, "rules": alert.Rules}},
+		{"/profile/name", url.Values{"_csrf": {token}, "display_name": {"改名"}}},
+		{"/profile/totp/begin", url.Values{"_csrf": {token}}},
+		{"/system/update-check", url.Values{"_csrf": {token}}},
+	}
+	for _, tc := range blocked {
+		resp, body := b.post(tc.path, tc.form)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "请先修改初始密码") {
+			t.Fatalf("POST %s with MustChangePassword: got %d %q, want 403", tc.path, resp.StatusCode, body)
+		}
+	}
+	// Multipart upload (s.upload -> s.form) must also fail with 403.
+	if resp := b.upload("/apps/"+appKey+"/backgrounds/upload", token, map[string][]byte{"a.png": testPNG(t, 1, 800, 500)}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("upload with MustChangePassword: got %d, want 403", resp.StatusCode)
+	}
+
+	// Verify none of the blocked mutations took effect.
+	if apps, err := e.apps.ListApps(ctx); err != nil || len(apps) != 1 || apps[0].Name != "现有应用" {
+		t.Fatalf("apps mutated: %+v %v", apps, err)
+	}
+	if admins, err := e.console.Admins.List(ctx); err != nil || len(admins) != 1 {
+		t.Fatalf("admins mutated: %+v %v", admins, err)
+	}
+	if channels, err := e.web.Alerts.Channels.List(ctx); err != nil || len(channels) != 0 {
+		t.Fatalf("alert channels mutated: %+v %v", channels, err)
+	}
+
+	// POST /logout is permitted while MustChangePassword is true.
+	if resp, _ := b.post("/logout", url.Values{"_csrf": {token}}); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" {
+		t.Fatalf("logout with MustChangePassword: got %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Log back in; POST /profile/password is permitted and clears MustChangePassword.
+	b.login("freshroot", pw)
+	token = b.csrf("/profile?force=1")
+	if resp, _ := b.post("/profile/password", url.Values{"_csrf": {token}, "current": {pw}, "new": {"Changed-Pass-2026"}, "confirm": {"Changed-Pass-2026"}}); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" {
+		t.Fatalf("password change: got %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	b.login("freshroot", "Changed-Pass-2026")
+	token = b.csrf("/apps")
+	if resp, _ := b.post("/apps/create", url.Values{"_csrf": {token}, "name": {"正常应用"}}); resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/apps?open=app_") {
+		t.Fatalf("create app after password change: got %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+func TestReasonTextLabels(t *testing.T) {
+	for code, want := range map[string]string{
+		"WORKER_MISMATCH":       "Worker 环境不一致",
+		"CLIENT_HINTS_MISMATCH": "请求头特征矛盾",
+		"TLS_UA_MISMATCH":       "TLS 指纹与浏览器不符",
+		"UNSEALED_SIGNALS":      "信号未封装",
+		"VERIFY_IP_CHANGED":     "核验网段变化",
+	} {
+		if got := reasonText(code); got != want {
+			t.Errorf("reasonText(%q) = %q, want %q", code, got, want)
+		}
+	}
+}
