@@ -14,6 +14,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/dkeepersun/BotGuard/internal/domain"
+	"github.com/dkeepersun/BotGuard/internal/errx"
 	"github.com/dkeepersun/BotGuard/internal/logic"
 	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/challenge"
@@ -273,5 +274,22 @@ func TestUIEndpoint(t *testing.T) {
 	}
 	if w, env := call(t, h, http.MethodGet, "/v1/ui?app_key=nope", "", "https://a.example", "", ""); w.Code != 403 || env.Code != "APP_FORBIDDEN" {
 		t.Fatalf("unknown app: %d %+v", w.Code, env)
+	}
+}
+
+// A visitor who closes the page is no reason to alert; a deadline that ran
+// out is, and so are the visitor's own errors counted as before.
+func TestLeft(t *testing.T) {
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	late, cancel2 := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel2()
+	at := func(ctx context.Context) *http.Request {
+		return httptest.NewRequest("POST", "/v1/solutions", nil).WithContext(ctx)
+	}
+	if !left(at(gone), routeSolutions, errx.ErrUnavailable) || left(at(late), routeSolutions, errx.ErrUnavailable) ||
+		left(at(context.Background()), routeSolutions, errx.ErrUnavailable) || left(at(gone), routeSolutions, errx.InvalidRequest("x")) ||
+		left(at(gone), routeVerify, errx.ErrUnavailable) {
+		t.Fatal("wrong requests counted")
 	}
 }

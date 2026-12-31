@@ -42,7 +42,11 @@ type Server struct {
 	EventDays int
 	// Health holds the gateways' per-minute summaries.
 	Health *repository.HealthStore
-	IPs    *clientip.Resolver
+	// Alerts manages where alerts go; AlertsOn is whether they are watched
+	// for (Alert.Enabled).
+	Alerts   *logic.Alerts
+	AlertsOn bool
+	IPs      *clientip.Resolver
 	// Checks reports the state of each dependency for the system page and
 	// /readyz: name -> "" when healthy, otherwise a reason.
 	Checks func(ctx context.Context) []Check
@@ -73,9 +77,10 @@ type Server struct {
 
 // Check is one dependency's health for the system page.
 type Check struct {
-	Name   string
-	OK     bool
-	Detail string
+	Name    string
+	OK      bool
+	Detail  string
+	Unknown bool // not checked because something else is down
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -123,13 +128,15 @@ func (s *Server) funcs() template.FuncMap {
 		"unix": func(sec int64) string {
 			return time.Unix(sec, 0).In(cst).Format("01-02 15:04")
 		},
-		"anomaly": func(kind string) string { return anomalyLabels[kind] },
-		"num":     formatNum,
-		"pct":     formatPct,
-		"json":    func(v any) template.JS { b, _ := json.Marshal(v); return template.JS(b) },
-		"join":    strings.Join,
-		"has":     func(list []string, v string) bool { return contains(list, v) },
-		"kinds":   func() []string { return domain.InteractiveKinds },
+		"anomaly":   func(kind string) string { return anomalyLabels[kind] },
+		"alertRule": func(rule string) string { return alertRules[rule] },
+		"alertKind": func(kind string) string { return alertKinds[kind] },
+		"num":       formatNum,
+		"pct":       formatPct,
+		"json":      func(v any) template.JS { b, _ := json.Marshal(v); return template.JS(b) },
+		"join":      strings.Join,
+		"has":       func(list []string, v string) bool { return contains(list, v) },
+		"kinds":     func() []string { return domain.InteractiveKinds },
 		// defaultKinds pre-ticks a new action; newWidget marks the kinds that
 		// need widget domain.MinWidget.
 		"defaultKinds":  func() []string { return domain.DefaultKinds },
@@ -170,7 +177,7 @@ func (s *Server) funcs() template.FuncMap {
 	}
 }
 
-var opGroups = map[string]string{"app.": "应用", "origin.": "允许来源", "action.": "验证策略", "secret.": "密钥对", "background.": "背景图", "ui.": "外观与文案", "admin.": "管理员", "auth.": "登录", "system.": "系统"}
+var opGroups = map[string]string{"app.": "应用", "origin.": "允许来源", "action.": "验证策略", "secret.": "密钥对", "background.": "背景图", "ui.": "外观与文案", "admin.": "管理员", "auth.": "登录", "alert.": "告警通知", "system.": "系统"}
 
 var opNames = map[string]string{
 	"app.create": "创建应用", "app.update": "修改应用", "app.enable": "启用应用", "app.disable": "停用应用",
@@ -182,7 +189,8 @@ var opNames = map[string]string{
 	"auth.login": "登录", "auth.logout": "退出", "auth.login_failed": "登录失败",
 	"system.upgrade": "一键升级",
 	"background.set": "修改背景来源", "background.add": "上传背景图", "background.delete": "删除背景图",
-	"ui.set": "修改外观与文案",
+	"ui.set":       "修改外观与文案",
+	"alert.create": "添加告警渠道", "alert.update": "修改告警渠道", "alert.enable": "启用告警渠道", "alert.disable": "停用告警渠道", "alert.delete": "删除告警渠道",
 }
 
 func opName(op string) string {
@@ -335,12 +343,18 @@ func (s *Server) Register(srv *rest.Server) error {
 		post("/system/update-check", s.action(logic.PermSystem, s.updateCheck)),
 		post("/system/upgrade", s.action(logic.PermSystem, s.upgradeStart)),
 		get("/system/upgrade", s.page(logic.PermSystem, s.upgradePage)),
+		get("/alerts", s.page(logic.PermSystem, s.alertsPage)),
+		post("/alerts/save", s.action(logic.PermSystem, s.alertSave)),
+		post("/alerts/:id/status", s.action(logic.PermSystem, s.alertStatus)),
+		post("/alerts/:id/delete", s.action(logic.PermSystem, s.alertDelete)),
 		get("/api/upgrade", s.page(logic.PermSystem, s.upgradeAPI)),
 	})
 	// Uploads need a larger body and longer than the console's timeout:
 	// each picture is decoded, scaled and re-encoded.
 	srv.AddRoute(post("/apps/:key/backgrounds/upload", s.upload(logic.PermManageApps, s.backgroundUpload)),
 		rest.WithMaxBytes(maxUploadRequest), rest.WithTimeout(2*time.Minute))
+	// Waits for the other side to answer, longer than the console's timeout.
+	srv.AddRoute(post("/alerts/:id/test", s.action(logic.PermSystem, s.alertTest)), rest.WithTimeout(12*time.Second))
 	static := webui.StaticHandler()
 	for _, path := range webui.Paths() {
 		srv.AddRoute(rest.Route{Method: http.MethodGet, Path: "/static/" + path, Handler: func(w http.ResponseWriter, r *http.Request) {
@@ -499,6 +513,9 @@ func (s *Server) menus(w http.ResponseWriter, r *http.Request, p *logic.Principa
 	}
 	if p.Can(logic.PermAudit) {
 		sys.Children = append(sys.Children, item("audit", "审计日志", "layui-icon-log", "/audit"))
+	}
+	if p.Can(logic.PermSystem) {
+		sys.Children = append(sys.Children, item("alerts", "告警通知", "layui-icon-notice", "/alerts"))
 	}
 	sys.Children = append(sys.Children, item("sysinfo", "系统状态", "layui-icon-engine", "/system"), item("profile", "个人设置", "layui-icon-username", "/profile"))
 	out = append(out, sys)

@@ -209,6 +209,11 @@ v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
    macOS 备份程序目录下的 `etc` 和 `data`。MySQL 部署请自己用 `mysqldump --single-transaction` 备份数据库。
 3. SQLite 启动时如果有待执行的迁移，会先把旧库备份到数据库所在目录的 `backups/before-<迁移编号>.db`，保留 3 份，所以磁盘上要留出数据库大小的空间。备份失败只记日志，不影响启动；手动执行 `botguard-ctl migrate up` 时则不迁移。
 
+### 从 v0.8.2 升级到 v0.9.0
+
+1. **迁移 0011**：新增告警渠道表 `botguard_alert_channel`。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
+2. **告警通知要自己添加渠道**，升级后不会自动发送任何消息，见下文「告警通知」。配置不用改。
+
 ### 更换 KEK
 
 1. 生成新值：`echo "k1:$(openssl rand -base64 32)"`（`k1` 换成新的编号，例如 `k2`）。
@@ -218,6 +223,8 @@ v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
 
 管理员的动态码（TOTP）密钥也用 KEK 加密。清空旧值之前，开启了动态码的管理员需要重新设置动态码，否则这些账号的动态码将无法验证。
 
+告警渠道的地址也用 KEK 加密，管理后台带着新旧两个值启动时会自动换用新值，不用处理。
+
 ## 运行监控
 
 gateway 自己统计接口请求、错误码（限流 429、服务不可用 503 等）、图片题降级次数和题库余量，有两种看法：
@@ -225,7 +232,7 @@ gateway 自己统计接口请求、错误码（限流 429、服务不可用 503 
 - **管理后台「数据分析 → 运行状况」**：每台 gateway 每分钟往 Redis 写一条摘要（保留 24 小时），页面显示近 60 分钟的趋势、各实例的最近上报时间（超过 3 分钟没有上报标为失联）和异常记录。多台 gateway 共用一个 Redis 即可，不用额外部署。
 - **Prometheus 指标**：`gateway.yaml` 的 `DevServer` 在 `127.0.0.1:6470/metrics` 导出 `botguard_gateway_requests_total`、`botguard_gateway_errors_total{code}`、`botguard_gateway_degraded_total{cause}`、`botguard_gateway_puzzle_pool_ready{kind}`，以及 go-zero 自带的 `http_server_requests_*` 和 Go 运行时指标。这个端口没有认证，只监听本机或内网地址；pprof 默认关闭。同一台机器跑多个 gateway 时给每个配不同端口。
 
-**异常记录**：某一分钟出现 503、出现降级，或限流拒绝达到 `Monitor.RateLimitedPerMinute`（默认 300）时，记一条异常，显示在「运行状况」页，并写入 gateway 的错误日志（日志目录下的 `error.log`，级别 `alert`，内容以 `health anomaly` 开头）。目前只记录，不发送通知。
+**异常记录**：某一分钟出现 503、出现降级，或限流拒绝达到 `Monitor.RateLimitedPerMinute`（默认 300）时，记一条异常，显示在「运行状况」页，并写入 gateway 的错误日志（日志目录下的 `error.log`，级别 `alert`，内容以 `health anomaly` 开头）。要收到通知，见下文「告警通知」。
 
 | 异常 | 常见原因 | 处理 |
 | --- | --- | --- |
@@ -234,6 +241,47 @@ gateway 自己统计接口请求、错误码（限流 429、服务不可用 503 
 | 限流激增 | 单个 IP 刷接口，或 nginx 后面没配 `TrustedProxies`，所有用户共用一个 IP | 先检查 `TrustedProxies`；确认是攻击就在 nginx 或防火墙封 IP |
 
 实例名默认是 `主机名:端口`，可以用 `Monitor.Instance` 指定。
+
+### 告警通知
+
+超级管理员在管理后台「系统管理 → 告警通知」添加渠道后，出现问题和恢复时会发消息。支持钉钉、飞书、企业微信的群机器人和通用 Webhook，最多 10 个渠道，每个渠道可以选择接收哪些内容。没有渠道时不发送。
+
+| 告警 | 什么时候发 |
+| --- | --- |
+| 依赖故障 | 数据库、Redis、库结构或 gateway 的 `/readyz`（`BOTGUARD_GATEWAY_URL`）异常超过 1 分钟 |
+| gateway 失联 | 某个实例约 5 分钟没有上报。10 分钟内有新名称的实例接替时不算失联。自己编排容器时请固定主机名或设置 `Monitor.Instance`，否则停机更久后重建会误报 |
+| 服务不可用、容量降级、限流激增 | 与上面的异常记录相同 |
+| 应用被刷 | 某个应用进入被刷模式，见 [challenge-types.md](challenge-types.md) §5.1 |
+
+- 同一个问题只通知一次，一直没恢复时每 6 小时提醒一次（`Alert.RemindHours`，0 为不提醒）；消失 5 分钟后发送恢复通知。同时出现的多个问题合并成一条消息。
+- 发送失败会自动重试，间隔从 30 秒逐步加长到 5 分钟，失败原因显示在告警通知页。问题恢复时仍没送达的，之后 1 小时内继续尝试，只发一条恢复消息。
+- **检查由管理后台执行，管理后台或整台服务器停机时发不出告警。** 请另外用外部监控检查 gateway 的 `/healthz`。
+- 主动下线一台 gateway 时会收到一次失联告警，24 小时后不再提醒。
+- 部署了多个管理后台时只有一个负责发送；它停止后，其他的约 90 秒后接手。Redis 故障期间无法协调，每个管理后台都会发，可能收到重复消息；这期间重启管理后台，会忘记已经发过的告警，可能重复通知或缺少恢复通知。如果 Redis 的数据丢失，丢失前约 30 秒内刚发出的告警也可能没有恢复通知。
+- 管理后台要能访问机器人的地址；需要代理时，在 `botguard.env` 设 `HTTPS_PROXY`；Docker 部署在 `.env` 设 `BOTGUARD_HTTPS_PROXY`（需要新版 `compose.yml`）。
+- 渠道地址和签名密钥用 `BOTGUARD_SECRET_KEK` 加密保存在数据库里，保存后不再显示。
+- 消息里有实例名、应用名称和 app_key、gateway 地址，没有访客的 IP 和验证内容。
+
+检查间隔和开关在 `admin-web.yaml` 的 `Alert` 里，旧配置没有这一段时使用默认值（开启，每 30 秒检查一次）。
+
+**各渠道的设置**：钉钉的安全设置选“加签”并把密钥填到“签名密钥”，或选“自定义关键词”并填 `BotGuard`；飞书开启“签名校验”时填上密钥；企业微信只需要地址。
+
+**通用 Webhook** 收到的是 `POST` JSON，返回 2xx 表示成功，不跟随重定向：
+
+```json
+{
+  "source": "botguard",
+  "site": "https://gw.example.com",
+  "sent_at": 1800000000,
+  "text": "BotGuard 告警\n…",
+  "alerts": [
+    { "status": "firing", "rule": "dependency", "key": "dependency:Redis", "title": "Redis 异常",
+      "detail": "无法连接（会话与统计不可用）", "started_at": 1799999940 }
+  ]
+}
+```
+
+`status` 是 `firing`（出现）、`reminder`（仍未恢复）或 `resolved`（恢复，另带 `ended_at`）；`rule` 是 `dependency`、`gateway_lost`、`unavailable`、`degraded`、`rate_limited`、`attack`，测试消息是 `test`。填了签名密钥时带两个请求头：`X-BotGuard-Timestamp`（Unix 秒）和 `X-BotGuard-Signature`，后者是以密钥对 `时间戳 + "\n" + 原始请求体` 计算的 HMAC-SHA256（十六进制小写）。接收方应核对签名，并拒绝时间戳相差太大的请求。同一条消息可能重复送达，`firing` 和 `resolved` 可以用 `key`、`status` 和 `started_at` 去重；`reminder` 每次提醒这三项都相同，不要这样去重。
 
 ## 前置 nginx
 

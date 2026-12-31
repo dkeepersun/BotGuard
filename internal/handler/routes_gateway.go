@@ -126,13 +126,22 @@ func decodeBytes(body []byte, v any) error {
 	return nil
 }
 
+// left: the visitor went away mid-request, which cancels its queries and
+// looks like an outage without being one. Not so for verify: a backend that
+// hangs up has waited its whole timeout, often shorter than the gateway's.
+func left(r *http.Request, route string, e *errx.Error) bool {
+	return route != routeVerify && e.Code == errx.ErrUnavailable.Code && errors.Is(r.Context().Err(), context.Canceled)
+}
+
 // fail answers with the contract error and counts it for route.
-func (g *Gateway) fail(w http.ResponseWriter, route string, err error, requestID string) {
+func (g *Gateway) fail(w http.ResponseWriter, r *http.Request, route string, err error, requestID string) {
 	var e *errx.Error
 	if !errors.As(err, &e) {
 		e = errx.ErrUnavailable
 	}
-	g.Monitor.Fail(route, e.Code)
+	if !left(r, route, e) {
+		g.Monitor.Fail(route, e.Code)
+	}
 	response.Fail(w, e.Status, e.Code, e.Message, requestID, e.RetryAfter)
 }
 
@@ -193,7 +202,7 @@ func (g *Gateway) challenges(w http.ResponseWriter, r *http.Request) {
 		Lang string `json:"lang"`
 	}
 	if err := decode(w, r, &body); err != nil {
-		g.fail(w, routeChallenges, err, rid)
+		g.fail(w, r, routeChallenges, err, rid)
 		return
 	}
 	out, origin, err := g.Logic.Issue(r.Context(), logic.IssueInput{
@@ -203,7 +212,7 @@ func (g *Gateway) challenges(w http.ResponseWriter, r *http.Request) {
 	})
 	cors(w, origin)
 	if err != nil {
-		g.fail(w, routeChallenges, err, rid)
+		g.fail(w, r, routeChallenges, err, rid)
 		return
 	}
 	response.OK(w, out, rid)
@@ -216,7 +225,7 @@ func (g *Gateway) ui(w http.ResponseWriter, r *http.Request) {
 	out, origin, err := g.Logic.UI(r.Context(), r.URL.Query().Get("app_key"), requestOrigin(r))
 	cors(w, origin)
 	if err != nil {
-		g.fail(w, routeUI, err, rid)
+		g.fail(w, r, routeUI, err, rid)
 		return
 	}
 	response.OKCached(w, out, rid, 60)
@@ -233,7 +242,7 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 		Signals   *risk.Signals       `json:"signals"`
 	}
 	if err := decodeLimit(w, r, &body, maxSolveBody); err != nil {
-		g.fail(w, routeSolutions, err, rid)
+		g.fail(w, r, routeSolutions, err, rid)
 		return
 	}
 	out, origin, err := g.Logic.Solve(r.Context(), logic.SolveInput{
@@ -243,7 +252,7 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 	})
 	cors(w, origin)
 	if err != nil {
-		g.fail(w, routeSolutions, err, rid)
+		g.fail(w, r, routeSolutions, err, rid)
 		return
 	}
 	response.OK(w, out, rid)
@@ -262,7 +271,7 @@ func (g *Gateway) verify(w http.ResponseWriter, r *http.Request) {
 		err = decodeBytes(raw, &body)
 	}
 	if err != nil {
-		g.fail(w, routeVerify, err, "")
+		g.fail(w, r, routeVerify, err, "")
 		return
 	}
 	out, err := g.Logic.Verify(r.Context(), logic.VerifyInput{
@@ -275,7 +284,7 @@ func (g *Gateway) verify(w http.ResponseWriter, r *http.Request) {
 		AppKey:    body.AppKey, Token: body.Token, Action: body.Action, RequestID: body.RequestID,
 	})
 	if err != nil {
-		g.fail(w, routeVerify, err, body.RequestID)
+		g.fail(w, r, routeVerify, err, body.RequestID)
 		return
 	}
 	response.OK(w, out, body.RequestID)

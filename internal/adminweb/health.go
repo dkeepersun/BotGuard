@@ -68,7 +68,7 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request, p *logic.Pri
 			s.serverError(w, r, err)
 			return
 		}
-		hi := healthInstance{Name: in.Name, LastSeen: in.LastSeen, Stale: now.Sub(in.LastSeen) > 3*time.Minute,
+		hi := healthInstance{Name: in.Name, LastSeen: in.LastSeen, Stale: now.Sub(in.LastSeen) > logic.GatewayStale,
 			Pending: s.awaitingReport(in.LastSeen), PoolMin: -1}
 		if len(minutes) > 0 {
 			hi.Last = minutes[0]

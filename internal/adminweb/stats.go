@@ -251,6 +251,7 @@ var detailLabels = map[string]string{
 	"action": "action", "enabled": "状态", "mode": "出题方式", "kinds": "题型", "client_select": "页面指定题型", "puzzles": "PoW 子题数", "difficulty": "每题难度",
 	"origin": "来源", "name": "名称", "remark": "备注", "role": "角色", "username": "用户名", "new_secret_id": "新密钥对",
 	"grace": "宽限期", "expires_at": "过期时间", "totp": "动态码", "mfa": "动态码", "reason": "原因", "display_name": "显示名称", "app_key": "应用",
+	"kind": "渠道类型", "host": "发送到", "address_changed": "更换地址",
 }
 
 var detailOrder = []string{"username", "name", "action", "origin", "enabled", "mode", "kinds", "client_select", "puzzles", "difficulty", "role",
@@ -300,6 +301,8 @@ func auditDetail(raw string) []DetailItem {
 			switch k {
 			case "totp":
 				val = map[bool]string{true: "已开启", false: "未开启"}[v]
+			case "address_changed":
+				val = map[bool]string{true: "是", false: "否"}[v]
 			case "mfa":
 				val = map[bool]string{true: "已验证", false: "未使用"}[v]
 			}
@@ -320,6 +323,10 @@ func auditDetail(raw string) []DetailItem {
 		default:
 			val = fmt.Sprint(v)
 			switch k {
+			case "kind":
+				if n, ok := alertKinds[val]; ok {
+					val = n
+				}
 			case "mode":
 				if n, ok := modeNames[val]; ok {
 					val = n

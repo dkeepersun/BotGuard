@@ -136,6 +136,21 @@ func (s *HealthStore) Recent(ctx context.Context, instance string, n int) ([]Hea
 	return out, nil
 }
 
+// FirstMinute is the start of the oldest minute kept for an instance: when
+// it began reporting, for one that began within the last day. Zero when
+// nothing is kept.
+func (s *HealthStore) FirstMinute(ctx context.Context, instance string) (time.Time, error) {
+	raw, err := s.rds.LrangeCtx(ctx, healthMinutesKey(instance), -1, -1)
+	if err != nil || len(raw) == 0 {
+		return time.Time{}, err
+	}
+	var m HealthMinute
+	if err := json.Unmarshal([]byte(raw[0]), &m); err != nil {
+		return time.Time{}, nil
+	}
+	return time.Unix(m.At, 0), nil
+}
+
 // Anomalies returns up to n of the latest anomalies, newest first.
 func (s *HealthStore) Anomalies(ctx context.Context, n int) ([]HealthAnomaly, error) {
 	raw, err := s.rds.LrangeCtx(ctx, healthAnomaliesKey, 0, n-1)

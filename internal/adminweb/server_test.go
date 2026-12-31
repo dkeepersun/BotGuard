@@ -16,6 +16,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/domain"
 	"github.com/dkeepersun/BotGuard/internal/logic"
 	"github.com/dkeepersun/BotGuard/internal/repository"
+	"github.com/dkeepersun/BotGuard/internal/service/alert"
 	"github.com/dkeepersun/BotGuard/internal/service/password"
 	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/sealer"
@@ -69,6 +70,11 @@ func newEnv(t *testing.T) *env {
 		Events: repository.NewEventLog(conn), EventDays: 30,
 		Checks:         func(context.Context) []Check { return []Check{{Name: "MySQL", OK: true}, {Name: "Redis", OK: true}} },
 		PublicEndpoint: "https://gw.example", SessionTTL: 8 * time.Hour, Info: map[string]string{"KEK": "k1"}}
+	web.AlertsOn = true
+	web.Alerts = &logic.Alerts{Channels: repository.NewAlertChannels(conn), Store: repository.NewAlertStore(rds), Health: health,
+		State: repository.NewState(rds), Apps: repo, Sealer: seal, Sender: alert.NewSender("https://gw.example", 2*time.Second), Now: time.Now,
+		Interval: 30 * time.Second, Remind: 6 * time.Hour, RedisName: "Redis",
+		Checks: func(context.Context) []logic.Dependency { return []logic.Dependency{{Name: "Redis", OK: true}} }}
 	rs := rest.MustNewServer(rest.RestConf{Host: "127.0.0.1", Port: 0})
 	if err := web.Register(rs); err != nil {
 		t.Fatal(err)
@@ -196,7 +202,7 @@ func TestConsoleEndToEnd(t *testing.T) {
 
 	// Every page renders for the owner.
 	for _, page := range []string{"/", "/console", "/apps", "/stats", "/stats?range=7d", "/stats?range=30d", "/events", "/events/history", "/events/history?from=&level=high&reason=CDP&after=1-2",
-		"/signals", "/signals?range=7d", "/health", "/preview", "/audit", "/admins", "/profile", "/system", "/menus", "/pear-config"} {
+		"/signals", "/signals?range=7d", "/health", "/preview", "/audit", "/admins", "/profile", "/system", "/alerts", "/menus", "/pear-config"} {
 		if resp, body := b.get(page); resp.StatusCode != 200 || strings.Contains(body, "页面渲染失败") {
 			t.Fatalf("%s: %d %.300s", page, resp.StatusCode, body)
 		}
