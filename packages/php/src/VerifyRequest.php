@@ -15,6 +15,7 @@ final class VerifyRequest
         public readonly string $token,
         public readonly string $action,
         public readonly string $requestId,
+        public readonly ?string $clientIp = null,
     ) {
     }
 
@@ -29,11 +30,15 @@ final class VerifyRequest
 
     public function toJson(): string
     {
-        return json_encode([
+        $body = [
             'app_key' => $this->appKey,
             'token' => $this->token,
             'action' => $this->action,
             'request_id' => $this->requestId,
-        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        ];
+        if ($this->clientIp !== null && $this->clientIp !== '') {
+            $body['client_ip'] = $this->clientIp;
+        }
+        return json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     }
 }

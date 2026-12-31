@@ -18,6 +18,10 @@ final class VerifyResult
     public const STEP_UP_DEGRADED = 'STEP_UP_DEGRADED';
     public const STEP_UP_HIGH_RISK = 'STEP_UP_HIGH_RISK';
 
+    /** Network-change risk reasons, see ipChanged(). */
+    public const IP_CHANGED = 'IP_CHANGED';
+    public const VERIFY_IP_CHANGED = 'VERIFY_IP_CHANGED';
+
     private function __construct(
         private readonly bool $ok,
         /** Contract reason code when rejected, e.g. TOKEN_EXPIRED. Unknown codes are still rejections. */
@@ -76,6 +80,20 @@ final class VerifyResult
             $this->riskLevel === 'high' => self::STEP_UP_HIGH_RISK,
             default => null,
         };
+    }
+
+    /**
+     * Whether a passed token switched network prefixes (IPv4 /24, IPv6 /48)
+     * between issue and solve (IP_CHANGED) or between solve and verify
+     * (VERIFY_IP_CHANGED, when clientIp was sent). Off in stepUp() because
+     * mobile visitors legitimately switch between Wi-Fi and cellular.
+     */
+    public function ipChanged(): bool
+    {
+        return $this->ok && (
+            in_array(self::VERIFY_IP_CHANGED, $this->riskReasons, true)
+            || in_array(self::IP_CHANGED, $this->riskReasons, true)
+        );
     }
 
     /** @return array<string, mixed> */

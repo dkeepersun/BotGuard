@@ -26,6 +26,7 @@ type Option func(*options)
 type options struct {
 	onReject func(*gin.Context, *botguard.Result)
 	onError  func(*gin.Context, error)
+	clientIP bool
 }
 
 // OnReject replaces the response for a rejected token (default: 403
@@ -43,6 +44,13 @@ func OnReject(f func(*gin.Context, *botguard.Result)) Option {
 // after it returns.
 func OnError(f func(*gin.Context, error)) Option {
 	return func(o *options) { o.onError = f }
+}
+
+// ClientIP forwards Gin's c.ClientIP() (resolved against
+// Engine.SetTrustedProxies) to the guard as VerifyRequest.ClientIP. An empty
+// or unparseable value is omitted safely.
+func ClientIP() Option {
+	return func(o *options) { o.clientIP = true }
 }
 
 // Protect lets the request through only when its token passes, reading the
@@ -66,7 +74,15 @@ func Protect(g *botguard.Guard, opts ...Option) gin.HandlerFunc {
 		f(&o)
 	}
 	return func(c *gin.Context) {
-		res, err := g.Check(c.Request)
+		var (
+			res *botguard.Result
+			err error
+		)
+		if o.clientIP {
+			res, err = g.CheckClientIP(c.Request, c.ClientIP())
+		} else {
+			res, err = g.Check(c.Request)
+		}
 		switch {
 		case err != nil:
 			o.onError(c, err)

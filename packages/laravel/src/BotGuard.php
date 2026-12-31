@@ -32,25 +32,31 @@ final class BotGuard
     /** @var array<string, VerifyResult|BotGuardException> */
     private array $memo = [];
     private VerifyResult|BotGuardException|null $last = null;
+    private ?string $lastStepUp = null;
 
     /**
      * @param Client|\Closure(): Client $client a client, or a resolver that is
      *   only called on the first verify; it throws CallerErrorException
      *   (NOT_CONFIGURED) when BotGuard is not configured, so booting the app
      *   and rendering pages never fail for that reason.
-     */
-    /**
      * @param array{fallback?: bool, degraded?: bool, high_risk?: bool} $accept
      *   step-up classes passes() lets through; all off by default.
      * @param list<string> $origins page origins a pass must come from, exact
      *   (https://shop.example.com) or https://*.example.com for any
      *   subdomain; empty checks nothing. See config('botguard.origins').
+     * @param (\Closure(): ?string)|string|null $clientIp visitor IP (or lazy
+     *   resolver for $request->ip()) sent when config('botguard.send_client_ip')
+     *   is enabled; values that are not valid IPs are omitted safely.
+     * @param bool $rejectIpChange when true, passes() treats $result->ipChanged()
+     *   as a failure.
      */
     public function __construct(
         private Client|\Closure $client,
         private readonly LoggerInterface $log,
         private readonly array $accept = [],
         array $origins = [],
+        private readonly \Closure|string|null $clientIp = null,
+        private readonly bool $rejectIpChange = false,
     ) {
         foreach ($origins as $o) {
             $o = rtrim(strtolower(trim((string) $o)), '/');
@@ -69,20 +75,21 @@ final class BotGuard
 
     /**
      * Full result: returns Passed/Rejected, throws CallerErrorException
-     * (including NOT_CONFIGURED and a malformed action) or
-     * UnknownResultException. Use this when you want to branch on each case.
+     * (including NOT_CONFIGURED and a malformed action or explicit clientIp)
+     * or UnknownResultException. Use this when you want to branch on each case.
      *
      * $token is the raw submitted value: null, arrays and other non-strings,
      * like malformed strings, are a local TOKEN_INVALID rejection that never
      * reaches the gateway.
      */
-    public function verify(mixed $token, string $action, ?string $requestId = null): VerifyResult
+    public function verify(mixed $token, string $action, ?string $requestId = null, ?string $clientIp = null): VerifyResult
     {
         $token = is_string($token) ? $token : '';
-        $key = $action . '|' . $token;
+        $ip = $clientIp ?? $this->resolveClientIp();
+        $key = $action . '|' . ($ip ?? '') . '|' . $token;
         if (!array_key_exists($key, $this->memo)) {
             try {
-                $this->memo[$key] = $this->client()->verifyToken($token, $action, $requestId);
+                $this->memo[$key] = $this->client()->verifyToken($token, $action, $requestId, $ip);
             } catch (BotGuardException $e) {
                 $this->memo[$key] = $e;
             }
@@ -102,6 +109,7 @@ final class BotGuard
      */
     public function passes(mixed $token, string $action): bool
     {
+        $this->lastStepUp = null;
         try {
             $result = $this->verify($token, $action);
             if (!$result->passed()) {
@@ -117,8 +125,15 @@ final class BotGuard
                 ]);
                 return false;
             }
+            if ($this->rejectIpChange && $result->ipChanged()) {
+                $this->log->info('BotGuard pass switched network prefixes, treated as a failure', [
+                    'action' => $action, 'risk_reasons' => $result->riskReasons,
+                ]);
+                return false;
+            }
             $why = self::stepUp($result);
             if ($why !== null && !$this->accepts($why)) {
+                $this->lastStepUp = $why;
                 $this->log->info('BotGuard pass needs a step-up, treated as a failure: ' . $why, [
                     'action' => $action, 'challenge_kind' => $result->challengeKind, 'risk_level' => $result->riskLevel,
                 ]);
@@ -191,11 +206,19 @@ final class BotGuard
      */
     public function lastStepUp(): ?string
     {
-        if (!$this->last instanceof VerifyResult) {
+        return $this->lastStepUp;
+    }
+
+    private function resolveClientIp(): ?string
+    {
+        if ($this->clientIp === null) {
             return null;
         }
-        $why = self::stepUp($this->last);
-        return $why !== null && !$this->accepts($why) ? $why : null;
+        $ip = $this->clientIp instanceof \Closure ? ($this->clientIp)() : $this->clientIp;
+        if (!is_string($ip) || $ip === '' || strlen($ip) > 64 || filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return null;
+        }
+        return $ip;
     }
 
     private function accepts(string $why): bool

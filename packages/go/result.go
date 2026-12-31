@@ -39,6 +39,16 @@ const (
 	RiskCapacityDegraded = "CAPACITY_DEGRADED"
 )
 
+// Network-change risk reasons. ReasonIPChanged means the solve came from a
+// different network prefix (IPv4 /24, IPv6 /48) than issue;
+// ReasonVerifyIPChanged means VerifyRequest.ClientIP is in a different
+// network prefix than solve. When RejectIPChange is enabled on a Guard,
+// ReasonVerifyIPChanged is also used as Result.Reason on rejection.
+const (
+	ReasonIPChanged       = "IP_CHANGED"
+	ReasonVerifyIPChanged = "VERIFY_IP_CHANGED"
+)
+
 // VerifyRequest is one verify call. Keep RequestID stable for the whole
 // business operation: retries after an unknown result must reuse it, never
 // mint a new one.
@@ -49,6 +59,12 @@ type VerifyRequest struct {
 	// Action is fixed by the handler, never taken from the browser.
 	Action    string
 	RequestID string
+	// ClientIP is the visitor's IPv4 or IPv6 address (optional, without port).
+	// When non-empty, the gateway compares its network prefix (IPv4 /24,
+	// IPv6 /48) against the address that solved the challenge and adds
+	// ReasonVerifyIPChanged to RiskReasons on mismatch. When empty, the field
+	// is omitted from the signed JSON body.
+	ClientIP string
 }
 
 // NewRequestID returns a UUID v4, suitable as a request_id.
@@ -115,6 +131,16 @@ func (r *Result) StepUp() string {
 // IsStepUp reports whether reason is one of the step-up reasons.
 func IsStepUp(reason string) bool {
 	return reason == ReasonStepUpFallback || reason == ReasonStepUpDegraded || reason == ReasonStepUpHighRisk
+}
+
+// IPChanged reports whether a passed token switched network prefixes
+// (IPv4 /24, IPv6 /48) between issue and solve (ReasonIPChanged) or between
+// solve and verify (ReasonVerifyIPChanged, when VerifyRequest.ClientIP was
+// provided). StepUp leaves this off by default because mobile visitors may
+// switch between Wi-Fi and cellular; check it explicitly or enable
+// RejectIPChange on Guard.
+func (r *Result) IPChanged() bool {
+	return r.Passed && (slices.Contains(r.RiskReasons, ReasonVerifyIPChanged) || slices.Contains(r.RiskReasons, ReasonIPChanged))
 }
 
 // CallerError is a mistake the caller has to fix in code or configuration:

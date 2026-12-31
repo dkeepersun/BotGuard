@@ -248,3 +248,87 @@ func TestGuardAllowedOrigins(t *testing.T) {
 		}()
 	}
 }
+
+func TestGuardClientIPAndRejectIPChange(t *testing.T) {
+	// WithClientIP normalizes host:port, bracketed IPv6, and zones; omits empty or malformed values.
+	ipCases := []struct {
+		raw  string
+		want string
+	}{
+		{"203.0.113.9", "203.0.113.9"},
+		{"203.0.113.9:54321", "203.0.113.9"},
+		{"2001:db8::7", "2001:db8::7"},
+		{"[2001:db8::7]:8443", "2001:db8::7"},
+		{"[2001:db8::7]", "2001:db8::7"},
+		{"[fe80::1%lo0]:1234", "fe80::1"},
+		{"", ""},
+		{"   ", ""},
+		{"unknown", ""},
+		{"203.0.113.1, 198.51.100.2", ""},
+		{"bad.host.example:80", ""},
+	}
+	for _, tc := range ipCases {
+		var seenBody map[string]string
+		gw := newGateway(t, func(_ int, b map[string]string) (int, http.Header, string) {
+			seenBody = b
+			return 200, nil, pass(b)
+		})
+		g := NewGuard(newClient(t, gw), "login", WithClientIP(func(*http.Request) string { return tc.raw }))
+		w, res := serve(g, form("tok"))
+		if w.Code != 200 || res == nil || !res.Passed {
+			t.Fatalf("raw %q: %d %s", tc.raw, w.Code, w.Body)
+		}
+		_, hasKey := seenBody["client_ip"]
+		if tc.want == "" && hasKey {
+			t.Errorf("raw %q: expected client_ip omitted, got %q (%s)", tc.raw, seenBody["client_ip"], gw.calls[0].body)
+		}
+		if tc.want != "" && seenBody["client_ip"] != tc.want {
+			t.Errorf("raw %q: client_ip=%q, want %q", tc.raw, seenBody["client_ip"], tc.want)
+		}
+	}
+
+	// WithClientIP(nil) is safe and omits client_ip.
+	gw := newGateway(t, func(_ int, b map[string]string) (int, http.Header, string) { return 200, nil, pass(b) })
+	if w, _ := serve(NewGuard(newClient(t, gw), "login", WithClientIP(nil)), form("tok")); w.Code != 200 || strings.Contains(gw.calls[0].body, "client_ip") {
+		t.Fatalf("nil clientIP: %d %s", w.Code, gw.calls[0].body)
+	}
+
+	// By default IP changes are allowed through (mobile Wi-Fi/cellular switch),
+	// while RejectIPChange holds both VERIFY_IP_CHANGED and IP_CHANGED with
+	// ReasonVerifyIPChanged and preserves risk fields for OnReject.
+	for _, reason := range []string{ReasonVerifyIPChanged, ReasonIPChanged} {
+		reply := func(_ int, b map[string]string) (int, http.Header, string) {
+			return 200, nil, `{"code":"OK","data":{"success":true,"app_key":"` + b["app_key"] +
+				`","action":"login","verified_at":1,"challenge_kind":"slider","risk_level":"medium","risk_reasons":["` + reason + `"],"origin":"https://shop.example.com"}}`
+		}
+		gw := newGateway(t, reply)
+		w, res := serve(NewGuard(newClient(t, gw), "login"), form("tok"))
+		if w.Code != 200 || res == nil || !res.Passed || !res.IPChanged() {
+			t.Fatalf("%s default: %d %+v", reason, w.Code, res)
+		}
+
+		var held *Result
+		gw = newGateway(t, reply)
+		strict := NewGuard(newClient(t, gw), "login", RejectIPChange(),
+			OnReject(func(w http.ResponseWriter, r *http.Request, res *Result) {
+				held = res
+				defaultReject(w, r, res)
+			}))
+		w, res = serve(strict, form("tok"))
+		var body map[string]string
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if w.Code != 403 || res != nil || body["code"] != "BOTGUARD_REJECTED" || body["reason"] != ReasonVerifyIPChanged {
+			t.Fatalf("%s RejectIPChange: %d %s", reason, w.Code, w.Body)
+		}
+		if held == nil || held.Passed || held.Reason != ReasonVerifyIPChanged || held.ChallengeKind != "slider" ||
+			held.RiskLevel != "medium" || held.Origin != "https://shop.example.com" || len(held.RiskReasons) != 1 || held.RiskReasons[0] != reason {
+			t.Fatalf("%s held result lost risk fields: %+v", reason, held)
+		}
+	}
+
+	// RejectIPChange lets passes without IP change through.
+	gw = newGateway(t, func(_ int, b map[string]string) (int, http.Header, string) { return 200, nil, pass(b) })
+	if w, res := serve(NewGuard(newClient(t, gw), "login", RejectIPChange()), form("tok")); w.Code != 200 || res == nil || !res.Passed {
+		t.Fatalf("RejectIPChange clean pass: %d %+v", w.Code, res)
+	}
+}

@@ -114,6 +114,17 @@ BOTGUARD_ORIGINS=https://shop.example.com,https://*.example.com
 
 通配只匹配子域名，不含 `example.com` 本身，规则与 gateway 的允许来源一致。名单外的来源、以及旧版 gateway 不返回来源的 token 都按未通过处理（记 info 日志）；名单里有格式错误的项时拒绝所有 token 并记 error 日志。`BotGuard::originAllowed($patterns, $result->origin)` 可以在 `verify()` 之后自己判断。需要 `botguard/laravel` 0.3.0 及以上。
 
+### 跨网段中继检测
+
+在正确配置好 Laravel 的 `TrustProxies` 中间件后，可以把 `$request->ip()` 随 `/v1/verify` 发给网关，检测打码平台或代理跨网段（IPv4 `/24`、IPv6 `/48`）中继：
+
+```dotenv
+BOTGUARD_SEND_CLIENT_IP=true      # 若 $request->ip() 为合法 IP 则作为 client_ip 发送，否则安全省略
+BOTGUARD_REJECT_IP_CHANGE=true    # passes() 与验证规则将跨网段（VERIFY_IP_CHANGED / IP_CHANGED）按未通过处理并记 info 日志
+```
+
+两项默认均为 `false`（手机用户在 Wi-Fi 与蜂窝网络之间切换时网段也会变化）。`verify($token, 'login', $requestId, $clientIp)` 仍原样返回网关结果，可通过 `$result->ipChanged()` 自行判断。
+
 ### token 什么时候被消耗
 
 规则一执行就会消耗 token。Laravel 在某个字段校验失败后，**仍会继续校验其余字段**（`bail` 只对同一个字段内的多条规则生效），所以把 `botguard` 规则写在数组最后并不能避免消耗：用户名写错时 token 照样被用掉，用户改完再提交只会得到“验证未通过”。两种做法：

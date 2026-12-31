@@ -26,7 +26,8 @@ $client = new Client('https://botguard.example.com', $secretId, $secretKey, ['ti
 // 先做普通字段校验，再核验；action 由当前接口写死，不能取自浏览器。
 // VerifyRequest 的 token 参数是 string：$_POST 里可能是数组，先过滤（verifyToken() 则可以直接接收原值）
 $token = $_POST['botguard_token'] ?? '';
-$request = new VerifyRequest($appKey, is_string($token) ? $token : '', 'login', VerifyRequest::newRequestId());
+// 第 5 个参数 $clientIp 可选（已配置可信代理后的访客 IP，为 null 或 '' 时不在请求体中发送）
+$request = new VerifyRequest($appKey, is_string($token) ? $token : '', 'login', VerifyRequest::newRequestId(), $clientIp);
 
 try {
     $result = $client->verify($request);
@@ -57,6 +58,7 @@ try {
 | action | `[a-z0-9_]`，1–32 字符 | 抛 `CallerErrorException`，`errorCode` 为 `INVALID_REQUEST`，`httpStatus` 为 0 |
 | app_key | `[A-Za-z0-9_-]`，8–64 字符 | 同上 |
 | request_id | `[A-Za-z0-9_-]`，1–64 字符 | 同上 |
+| client_ip（可选） | `null` / `''`（不发送），或 `<= 64` 字符且通过 `FILTER_VALIDATE_IP` 的 IPv4/IPv6 地址（不含端口） | 同上 |
 
 token 来自浏览器，空值、null、数组、非法 UTF-8、超长都只是“用户没通过”，可以直接把 `$_POST['botguard_token'] ?? null` 传给 `verifyToken()`；action、app_key、request_id 由后端决定，格式不对说明代码或配置有误，所以按调用方错误抛出。
 
@@ -87,13 +89,16 @@ token 来自浏览器，空值、null、数组、非法 UTF-8、超长都只是�
 ```php
 $result->challengeKind;  // invisible / slider / click_text / click_shape / fallback（旧版 gateway 为 null）
 $result->riskLevel;      // low / medium / high
-$result->riskReasons;    // 例如 ['NO_SIGNALS', 'IP_RECENT_FAILURES', 'FALLBACK_CHOSEN']
+$result->riskReasons;    // 例如 ['NO_SIGNALS', 'WORKER_MISMATCH', 'CLIENT_HINTS_MISMATCH', 'TLS_UA_MISMATCH', 'UNSEALED_SIGNALS', 'VERIFY_IP_CHANGED']
 $result->origin;         // 签发 token 的页面来源，如 https://shop.example.com；应用允许来源用了通配或 * 时，在这里核对自己的域名
+$result->ipChanged();    // passed() 且 riskReasons 含 VERIFY_IP_CHANGED 或 IP_CHANGED 时为 true
 
 if ($result->passed() && $result->stepUp() !== null) {
     // 必须再验一次，例如短信验证码，验过才放行
 }
 ```
+
+当传入了 `$clientIp` 且其网段（IPv4 `/24`、IPv6 `/48`）与解题网段不一致时，`riskReasons` 会带上 `VERIFY_IP_CHANGED`（签发到解题换网段为 `IP_CHANGED`）。由于手机用户可能在 Wi-Fi 与蜂窝网络之间切换，跨网段**不会触发 `stepUp()`**，对代答中继敏感的业务可单独检查 `$result->ipChanged()`。
 
 这些字段不改变“通过”这一结论。但有三类 token 机器人拿到的成本很低，`stepUp()`（0.1.2 起）会返回原因码，业务方要再验一次，不能只看 `passed()`：
 
@@ -112,6 +117,8 @@ if ($result->passed() && $result->stepUp() !== null) {
 ```php
 $client = new Client($endpoint, $secretId, $secretKey, ['app_key' => 'app_xxx']);
 $result = $client->verifyToken($_POST['botguard_token'] ?? null, 'login');   // 非字符串在本地判为 TOKEN_INVALID
+// 也可附带 request_id 与访客 IP：
+$result = $client->verifyToken($_POST['botguard_token'] ?? null, 'login', null, $clientIp);
 ```
 
 Laravel 项目请直接用 `botguard/laravel`（见 packages/laravel/README.md）。

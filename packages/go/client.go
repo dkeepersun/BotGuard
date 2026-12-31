@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -150,16 +151,30 @@ func (c *Client) AppKey() string { return c.appKey }
 // after an unknown result, call Verify with a request_id derived from your
 // own operation instead.
 func (c *Client) VerifyToken(ctx context.Context, token, action string) (*Result, error) {
+	return c.VerifyTokenWithIP(ctx, token, action, "")
+}
+
+// VerifyTokenWithIP is VerifyToken with the visitor's IP address, so the
+// gateway can flag tokens solved on one network prefix and submitted from
+// another (Result.IPChanged). Pass "" when no client IP is available.
+func (c *Client) VerifyTokenWithIP(ctx context.Context, token, action, clientIP string) (*Result, error) {
 	if c.appKey == "" {
 		return nil, &CallerError{Code: "NOT_CONFIGURED", Message: "VerifyToken 需要在 New 时传入 WithAppKey"}
 	}
-	return c.Verify(ctx, VerifyRequest{AppKey: c.appKey, Token: token, Action: action, RequestID: NewRequestID()})
+	return c.Verify(ctx, VerifyRequest{
+		AppKey:    c.appKey,
+		Token:     token,
+		Action:    action,
+		RequestID: NewRequestID(),
+		ClientIP:  clientIP,
+	})
 }
 
-// Verify checks one token. A malformed app_key, action or request_id is the
-// caller's to fix and returns a *CallerError (INVALID_REQUEST) before
-// anything is sent. A malformed token comes from the browser and is a local
-// rejection with reason TOKEN_INVALID, as the gateway would answer.
+// Verify checks one token. A malformed app_key, action, request_id or
+// non-empty client_ip is the caller's to fix and returns a *CallerError
+// (INVALID_REQUEST) before anything is sent. A malformed token comes from the
+// browser and is a local rejection with reason TOKEN_INVALID, as the gateway
+// would answer.
 func (c *Client) Verify(ctx context.Context, req VerifyRequest) (*Result, error) {
 	if err := checkCallerFields(req); err != nil {
 		return nil, err
@@ -167,9 +182,13 @@ func (c *Client) Verify(ctx context.Context, req VerifyRequest) (*Result, error)
 	if !tokenPattern.MatchString(req.Token) {
 		return &Result{Reason: ReasonTokenInvalid, RequestID: req.RequestID}, nil
 	}
-	body, err := json.Marshal(map[string]string{
+	payload := map[string]string{
 		"app_key": req.AppKey, "token": req.Token, "action": req.Action, "request_id": req.RequestID,
-	})
+	}
+	if req.ClientIP != "" {
+		payload["client_ip"] = req.ClientIP
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, &CallerError{Code: "INVALID_REQUEST", Message: err.Error(), RequestID: req.RequestID}
 	}
@@ -183,6 +202,14 @@ func (c *Client) Verify(ctx context.Context, req VerifyRequest) (*Result, error)
 	}
 }
 
+func validClientIP(s string) bool {
+	if len(s) > 64 {
+		return false
+	}
+	addr, err := netip.ParseAddr(s)
+	return err == nil && addr.Zone() == ""
+}
+
 func checkCallerFields(req VerifyRequest) error {
 	var bad string
 	switch {
@@ -192,6 +219,8 @@ func checkCallerFields(req VerifyRequest) error {
 		bad = "action 格式错误：应为 [a-z0-9_]，1–32 个字符，并由后端写死"
 	case !requestIDPattern.MatchString(req.RequestID):
 		bad = "request_id 格式错误：应为 [A-Za-z0-9_-]，1–64 个字符"
+	case req.ClientIP != "" && !validClientIP(req.ClientIP):
+		bad = "client_ip 格式错误：应为合法的 IPv4 或 IPv6 地址（不含端口）"
 	default:
 		return nil
 	}
