@@ -4,6 +4,12 @@
 // automation visible, and the server weighs them alongside facts it observes
 // itself.
 
+import { spawnWorker } from './spawn.js';
+
+// Injected in memory when the gateway serves /sdk/v1/signals.js; stays null in
+// the npm package and on disk so embedded copies match src/ byte for byte.
+const SEAL_CONFIG = null;
+
 const AUTOMATION_GLOBALS = [
   '__playwright__binding__', '__pwInitScripts', '_phantom', 'callPhantom', '__nightmare',
   'domAutomation', 'domAutomationController', '__selenium_unwrapped', '__webdriver_evaluate',
@@ -115,6 +121,67 @@ function nativeTampered(win, nav) {
   }
 }
 
+const WORKER_PROBE_MS = 150;
+let workerEnvCtor = null;
+let workerEnvCache = null;
+
+function probeWorkerEnv() {
+  const spawned = spawnWorker();
+  if (!spawned) return Promise.resolve(null);
+  const { worker, revoke } = spawned;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { worker.terminate(); } catch { /* ignore */ }
+      try { revoke(); } catch { /* ignore */ }
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), WORKER_PROBE_MS);
+    worker.onmessage = (e) => {
+      const d = e && e.data;
+      if (d && d.type === 'env') finish(d);
+    };
+    worker.onerror = (e) => {
+      e?.preventDefault?.();
+      finish(null);
+    };
+    try {
+      worker.postMessage({ type: 'env' });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+// Stealth patches often spoof window.navigator while leaving DedicatedWorker
+// WorkerNavigator untouched. Cached once per page; returns false when workers
+// are unavailable or silent (SSR, JSDOM, strict CSP).
+async function workerMismatch(win, nav) {
+  try {
+    const ctor = (win && win.Worker) || globalThis.Worker;
+    if (!ctor) return false;
+    if (workerEnvCache === null || workerEnvCtor !== ctor) {
+      workerEnvCtor = ctor;
+      workerEnvCache = probeWorkerEnv();
+    }
+    const env = await workerEnvCache;
+    if (!env) return false;
+    if (env.webdriver === true || /HeadlessChrome|PhantomJS/i.test(env.ua || '')) return true;
+    if ((env.ua || '') !== (nav.userAgent || '')) return true;
+    if ((env.platform || '') !== (nav.platform || '')) return true;
+    if ((env.hc ?? null) !== (nav.hardwareConcurrency ?? null)) return true;
+    const mainLangs = nav.languages ? Array.from(nav.languages) : [];
+    const workerLangs = Array.isArray(env.langs) ? env.langs : [];
+    if (mainLangs.length !== workerLangs.length || mainLangs.some((l, i) => l !== workerLangs[i])) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Environment signals. Call at activation, not at page load: a page loaded in
  * a background tab or a not-yet-shown WebView reports a 0×0 outer window.
@@ -122,6 +189,7 @@ function nativeTampered(win, nav) {
 export async function collectEnvironment(win = globalThis.window, nav = globalThis.navigator, doc = globalThis.document) {
   const ua = nav.userAgent || '';
   const docKeys = doc ? Object.keys(doc) : [];
+  const [permMismatch, workMismatch] = await Promise.all([permissionMismatch(win, nav), workerMismatch(win, nav)]);
   return {
     webdriver: nav.webdriver === true,
     headless_ua: /HeadlessChrome|PhantomJS/i.test(ua),
@@ -130,12 +198,89 @@ export async function collectEnvironment(win = globalThis.window, nav = globalTh
     desktop_no_plugins: !MOBILE.test(ua) && !!nav.plugins && nav.plugins.length === 0,
     no_languages: !nav.languages || nav.languages.length === 0,
     ua_platform_mismatch: platformMismatch(nav),
-    permission_mismatch: await permissionMismatch(win, nav),
+    permission_mismatch: permMismatch,
+    worker_mismatch: workMismatch,
     automation_globals: AUTOMATION_GLOBALS.some((k) => k in win) || docKeys.some((k) => /^\$(cdc|wdc)_/.test(k)),
     cdp: devtoolsProtocol(win),
     native_tampered: nativeTampered(win, nav),
     user_agent: ua.slice(0, 512),
   };
+}
+
+function fromHex(hex) {
+  if (typeof hex !== 'string' || hex.length < 64 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function toBase64Url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+let sealKeyCache = null;
+
+function importSealKey(subtle, hex) {
+  if (sealKeyCache && sealKeyCache.hex === hex) return sealKeyCache.promise;
+  const raw = fromHex(hex);
+  if (!raw) return Promise.resolve(null);
+  const promise = subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']).catch(() => null);
+  sealKeyCache = { hex, promise };
+  return promise;
+}
+
+/**
+ * Seals signals into v1.<bucket>.<nonce_b64url>.<cipher_b64url>.<mac_b64url>
+ * bound to (bucket, appKey, action) when served from /sdk/v1/signals.js with
+ * an injected SEAL_CONFIG; returns null when SEAL_CONFIG is null or WebCrypto
+ * is unavailable so the widget falls back to plain JSON signals.
+ */
+export async function sealSignals(signals, appKey = '', action = '', config = SEAL_CONFIG) {
+  try {
+    if (!config || !config.bucket || !config.key || !signals || typeof signals !== 'object') return null;
+    const cryptoObj = globalThis.crypto;
+    const subtle = cryptoObj && cryptoObj.subtle;
+    if (!subtle || typeof cryptoObj.getRandomValues !== 'function') return null;
+    const bucket = String(config.bucket);
+    if (!/^\d+$/.test(bucket)) return null;
+    const hmacKey = await importSealKey(subtle, config.key);
+    if (!hmacKey) return null;
+
+    const enc = new TextEncoder();
+    const plain = enc.encode(JSON.stringify(signals));
+    const nonce = cryptoObj.getRandomValues(new Uint8Array(12));
+    const cipher = new Uint8Array(plain.length);
+    const encPrefix = enc.encode('bg-seal-enc\0');
+    const blockIn = new Uint8Array(12 + 12 + 4);
+    blockIn.set(encPrefix, 0);
+    blockIn.set(nonce, 12);
+    const view = new DataView(blockIn.buffer);
+
+    for (let off = 0, counter = 0; off < plain.length; off += 32, counter++) {
+      view.setUint32(24, counter, false);
+      const stream = new Uint8Array(await subtle.sign('HMAC', hmacKey, blockIn));
+      const end = Math.min(plain.length, off + 32);
+      for (let i = off; i < end; i++) cipher[i] = plain[i] ^ stream[i - off];
+    }
+
+    const header = `v1.${bucket}.${toBase64Url(nonce)}.${toBase64Url(cipher)}`;
+    const appBytes = enc.encode(String(appKey || ''));
+    const actBytes = enc.encode(String(action || ''));
+    const headPart = enc.encode(`bg-seal-mac\0${header}\0${appBytes.length}:`);
+    const midPart = enc.encode(`\0${actBytes.length}:`);
+    const macIn = new Uint8Array(headPart.length + appBytes.length + midPart.length + actBytes.length);
+    let p = 0;
+    macIn.set(headPart, p); p += headPart.length;
+    macIn.set(appBytes, p); p += appBytes.length;
+    macIn.set(midPart, p); p += midPart.length;
+    macIn.set(actBytes, p);
+    const mac = new Uint8Array(await subtle.sign('HMAC', hmacKey, macIn));
+    return `${header}.${toBase64Url(mac)}`;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -70,6 +70,9 @@ const (
 	//
 	// FieldSignalsFlagged counts those with any environment signal set.
 	FieldSignalsFlagged = "signals_flagged"
+	// FieldSignalsSealed counts issues whose signals arrived sealed under
+	// the rotating /sdk/v1/signals.js key.
+	FieldSignalsSealed = "signals_sealed"
 	// FieldCombo prefixes risk.Combos ("combo:<code>"); FieldComboAny
 	// counts issues with at least one, since one issue can match several.
 	FieldCombo    = "combo"

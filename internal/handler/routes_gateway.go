@@ -65,8 +65,12 @@ func (g *Gateway) Register(s *rest.Server) {
 		{Method: http.MethodPost, Path: "/v1/verify", Handler: g.verify},
 		{Method: http.MethodGet, Path: "/v1/ui", Handler: g.ui},
 	})
+	var seal func() (string, string)
+	if g.Logic != nil {
+		seal = g.Logic.SignalSeal
+	}
 	for _, name := range sdkassets.Files() {
-		s.AddRoute(rest.Route{Method: http.MethodGet, Path: "/sdk/v1/" + name, Handler: sdkassets.Handler(name)})
+		s.AddRoute(rest.Route{Method: http.MethodGet, Path: "/sdk/v1/" + name, Handler: sdkassets.HandlerWithSeal(name, seal)})
 	}
 }
 
@@ -150,6 +154,22 @@ func (g *Gateway) fail(w http.ResponseWriter, r *http.Request, route string, err
 // Origin header of its own.
 const HeaderAppOrigin = "X-BotGuard-Origin"
 
+// HeaderTLSFingerprint carries the caller's TLS fingerprint (such as JA4 or a
+// proxy classification token) injected by a reverse proxy; it is ignored
+// unless the immediate peer is in TrustedProxies.
+const HeaderTLSFingerprint = "X-BG-TLS-Fingerprint"
+
+func (g *Gateway) tlsFingerprint(r *http.Request) string {
+	if g.IPs == nil || !g.IPs.IsTrustedPeer(r) {
+		return ""
+	}
+	fp := strings.TrimSpace(r.Header.Get(HeaderTLSFingerprint))
+	if len(fp) > 256 {
+		fp = fp[:256]
+	}
+	return fp
+}
+
 // requestOrigin is the browser's Origin. Only when there is none, i.e. the
 // caller is not a browser (browsers send Origin with every POST, "null"
 // included), does the app origin header count, so a web page cannot claim
@@ -188,10 +208,11 @@ func (g *Gateway) challenges(w http.ResponseWriter, r *http.Request) {
 	g.Monitor.Request(routeChallenges)
 	rid := newRequestID()
 	var body struct {
-		AppKey   string        `json:"app_key"`
-		Action   string        `json:"action"`
-		Signals  *risk.Signals `json:"signals"`
-		Fallback bool          `json:"fallback"`
+		AppKey        string        `json:"app_key"`
+		Action        string        `json:"action"`
+		Signals       *risk.Signals `json:"signals"`
+		SignalsSealed string        `json:"signals_sealed"`
+		Fallback      bool          `json:"fallback"`
 		// Kinds or Levels: the page's requested kinds, see logic.Selection.
 		Kinds  []string   `json:"kinds"`
 		Levels [][]string `json:"levels"`
@@ -207,8 +228,11 @@ func (g *Gateway) challenges(w http.ResponseWriter, r *http.Request) {
 	}
 	out, origin, err := g.Logic.Issue(r.Context(), logic.IssueInput{
 		AppKey: body.AppKey, Action: body.Action, Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r),
-		HeaderUA: r.UserAgent(), Signals: body.Signals, Fallback: body.Fallback,
-		Select: logic.Selection{Kinds: body.Kinds, Levels: body.Levels}, Widget: body.Widget, Lang: body.Lang,
+		HeaderUA: r.UserAgent(), Signals: body.Signals, SignalsSealed: body.SignalsSealed, Fallback: body.Fallback,
+		TLSFingerprint: g.tlsFingerprint(r), SecCHUA: r.Header.Get("Sec-CH-UA"),
+		SecCHUAPlatform: r.Header.Get("Sec-CH-UA-Platform"), SecCHUAMobile: r.Header.Get("Sec-CH-UA-Mobile"),
+		SecFetchMode: r.Header.Get("Sec-Fetch-Mode"),
+		Select:       logic.Selection{Kinds: body.Kinds, Levels: body.Levels}, Widget: body.Widget, Lang: body.Lang,
 	})
 	cors(w, origin)
 	if err != nil {
@@ -235,11 +259,12 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 	g.Monitor.Request(routeSolutions)
 	rid := newRequestID()
 	var body struct {
-		AppKey    string              `json:"app_key"`
-		Challenge string              `json:"challenge"`
-		Nonces    []string            `json:"nonces"`
-		Answer    *logic.SliderAnswer `json:"answer"`
-		Signals   *risk.Signals       `json:"signals"`
+		AppKey        string              `json:"app_key"`
+		Challenge     string              `json:"challenge"`
+		Nonces        []string            `json:"nonces"`
+		Answer        *logic.SliderAnswer `json:"answer"`
+		Signals       *risk.Signals       `json:"signals"`
+		SignalsSealed string              `json:"signals_sealed"`
 	}
 	if err := decodeLimit(w, r, &body, maxSolveBody); err != nil {
 		g.fail(w, r, routeSolutions, err, rid)
@@ -247,7 +272,8 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 	}
 	out, origin, err := g.Logic.Solve(r.Context(), logic.SolveInput{
 		AppKey: body.AppKey, Challenge: body.Challenge, Nonces: body.Nonces,
-		Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r), Answer: body.Answer, Signals: body.Signals,
+		Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r), Answer: body.Answer,
+		Signals: body.Signals, SignalsSealed: body.SignalsSealed,
 		HeaderUA: r.UserAgent(),
 	})
 	cors(w, origin)
@@ -265,6 +291,7 @@ func (g *Gateway) verify(w http.ResponseWriter, r *http.Request) {
 		Token     string `json:"token"`
 		Action    string `json:"action"`
 		RequestID string `json:"request_id"`
+		ClientIP  string `json:"client_ip"`
 	}
 	raw, err := readBody(w, r)
 	if err == nil {
@@ -282,6 +309,7 @@ func (g *Gateway) verify(w http.ResponseWriter, r *http.Request) {
 		Signature: r.Header.Get(signature.HeaderSignature),
 		Body:      raw,
 		AppKey:    body.AppKey, Token: body.Token, Action: body.Action, RequestID: body.RequestID,
+		UserIPRaw: body.ClientIP,
 	})
 	if err != nil {
 		g.fail(w, r, routeVerify, err, body.RequestID)

@@ -4,6 +4,7 @@ package svc
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"os"
 	"runtime"
 	"strconv"
@@ -112,6 +113,8 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 				AttackFailures:           c.Risk.AttackFailures,
 				AttackRatioPercent:       c.Risk.AttackRatioPercent,
 				AttackHold:               config.Seconds(c.Risk.AttackHoldSeconds),
+				UnsealedSignalsScore:     c.Risk.UnsealedSignalsScore,
+				SignalSealKey:            signalSealKey(c),
 				SliderTolerance:          c.Slider.Tolerance,
 				RotateToleranceDegrees:   c.Rotate.ToleranceDegrees,
 				IPHashKey:                ipHashKey(c),
@@ -154,6 +157,21 @@ func ipHashKey(c config.GatewayConfig) []byte {
 		if k.Active {
 			sum := sha256.Sum256([]byte("botguard ip tag v1\x00" + k.Secret))
 			return sum[:]
+		}
+	}
+	return nil
+}
+
+// signalSealKey returns the raw active challenge signing secret used as the
+// HKDF input key material for rotating /sdk/v1/signals.js keys; browsers only
+// ever see one-way per-hour HKDF outputs, never this secret.
+func signalSealKey(c config.GatewayConfig) []byte {
+	for _, k := range c.Challenge.Keys {
+		if k.Active {
+			secret, err := base64.StdEncoding.DecodeString(k.Secret)
+			if err == nil {
+				return secret
+			}
 		}
 	}
 	return nil

@@ -39,7 +39,7 @@
 // Importing this module during server-side rendering is harmless: nothing
 // at the top level touches the DOM.
 
-import { collectEnvironment, trackInteraction } from './signals.js';
+import { collectEnvironment, sealSignals, trackInteraction } from './signals.js';
 import { solvePuzzle } from './solver.js';
 import { spawnWorker } from './spawn.js';
 
@@ -874,8 +874,11 @@ export class BotGuardWidget extends ElementBase {
       // An automatic start has no click to judge; the gateway skips its click
       // rules but never lets such a start pass invisibly.
       const signals = { ...(env || {}), ...(interaction ? interaction.snapshot(trigger) : {}), ...(auto ? { activation: 'auto' } : {}) };
+      const sealedIssue = await sealSignals(signals, appKey, action);
+      if (!round.live) return;
+      const issueSignals = sealedIssue ? { signals_sealed: sealedIssue } : { signals };
       const t0 = performance.now();
-      const ch = await postJSON(`${endpoint}/v1/challenges`, { app_key: appKey, action, signals, fallback, widget: VERSION, lang: this.#lang(), ...selection(this) }, this.transport);
+      const ch = await postJSON(`${endpoint}/v1/challenges`, { app_key: appKey, action, ...issueSignals, fallback, widget: VERSION, lang: this.#lang(), ...selection(this) }, this.transport);
       if (!round.live) return;
       const perPuzzle = expectedAttempts(ch.params.target);
       this.#emit('botguard:challenge', { kind: ch.kind });
@@ -932,9 +935,13 @@ export class BotGuardWidget extends ElementBase {
       if (!round.live) return;
       this.#trace('solve', { ms: solveMs, attempts, workers, nonces });
 
+      const solveRaw = { ...signals, ...drag };
+      const sealedSolve = await sealSignals(solveRaw, appKey, action);
+      if (!round.live) return;
+      const solveSignals = sealedSolve ? { signals_sealed: sealedSolve } : { signals: solveRaw };
       const t2 = performance.now();
       const sol = await postJSON(`${endpoint}/v1/solutions`, {
-        app_key: appKey, challenge: ch.challenge, nonces, answer, signals: { ...signals, ...drag },
+        app_key: appKey, challenge: ch.challenge, nonces, answer, ...solveSignals,
       }, this.transport);
       if (!round.live) return;
       this.#trace('solution', { ms: Math.round(performance.now() - t2), token: sol.token, expires_at: sol.expires_at, expires_in: sol.expires_in });

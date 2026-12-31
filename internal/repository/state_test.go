@@ -215,3 +215,67 @@ func TestHealthStore(t *testing.T) {
 		t.Fatalf("anomalies: %+v %v", an, err)
 	}
 }
+
+func TestConsumeVerifyIPChangedAndIPv6SafeFormat(t *testing.T) {
+	s, _ := newState(t)
+	ctx := context.Background()
+
+	// Empty reasons + changed IPv4 /24 appends VERIFY_IP_CHANGED without a leading comma.
+	if err := s.PutToken(ctx, 7, "ip-v4", TokenRecord{
+		Action: "login", Origin: "https://a.example", ExpiresAt: now + 60,
+		Kind: "invisible", RiskLevel: "low", Prefix: "192.0.2.0/24",
+	}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := s.Consume(ctx, ConsumeInput{
+		AppID: 7, RequestID: "rv4", RequestDigest: "dv4", TokenHash: "ip-v4",
+		Action: "login", UserPrefix: "203.0.113.0/24", AllowedOrigins: []string{"https://a.example"},
+		Now: now, ResultTTL: time.Minute,
+	})
+	wantV4 := fmt.Sprintf("PASS:%d:invisible:low:VERIFY_IP_CHANGED:https://a.example", now)
+	if err != nil || out != wantV4 {
+		t.Fatalf("ipv4 changed: got %q, want %q (%v)", out, wantV4, err)
+	}
+	// Replay preserves VERIFY_IP_CHANGED.
+	replayOut, replay, err := s.Consume(ctx, ConsumeInput{
+		AppID: 7, RequestID: "rv4", RequestDigest: "dv4", TokenHash: "ip-v4",
+		Action: "login", UserPrefix: "203.0.113.0/24", AllowedOrigins: []string{"https://a.example"},
+		Now: now + 5, ResultTTL: time.Minute,
+	})
+	if err != nil || !replay || replayOut != wantV4 {
+		t.Fatalf("replay: %q %v %v", replayOut, replay, err)
+	}
+
+	// Same prefix leaves reasons untouched.
+	if err := s.PutToken(ctx, 7, "ip-same", TokenRecord{
+		Action: "login", Origin: "https://a.example", ExpiresAt: now + 60,
+		Kind: "invisible", RiskLevel: "low", Prefix: "192.0.2.0/24",
+	}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	outSame, _, err := s.Consume(ctx, ConsumeInput{
+		AppID: 7, RequestID: "rsame", RequestDigest: "dsame", TokenHash: "ip-same",
+		Action: "login", UserPrefix: "192.0.2.0/24", AllowedOrigins: []string{"https://a.example"},
+		Now: now, ResultTTL: time.Minute,
+	})
+	if err != nil || outSame != fmt.Sprintf("PASS:%d:invisible:low::https://a.example", now) {
+		t.Fatalf("same prefix: %q %v", outSame, err)
+	}
+
+	// IPv6 prefixes and origins with ports keep the 5-part PASS: string intact.
+	if err := s.PutToken(ctx, 7, "ip-v6", TokenRecord{
+		Action: "login", Origin: "https://a.example:8443", ExpiresAt: now + 60,
+		Kind: "slider", RiskLevel: "medium", Reasons: []string{"FAST_CLICK"}, Prefix: "2001:db8:1::/48",
+	}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	outV6, _, err := s.Consume(ctx, ConsumeInput{
+		AppID: 7, RequestID: "rv6", RequestDigest: "dv6", TokenHash: "ip-v6",
+		Action: "login", UserPrefix: "2001:db8:2::/48", AllowedOrigins: []string{"https://a.example:8443"},
+		Now: now, ResultTTL: time.Minute,
+	})
+	wantV6 := fmt.Sprintf("PASS:%d:slider:medium:FAST_CLICK,VERIFY_IP_CHANGED:https://a.example:8443", now)
+	if err != nil || outV6 != wantV6 {
+		t.Fatalf("ipv6 changed: got %q, want %q (%v)", outV6, wantV6, err)
+	}
+}

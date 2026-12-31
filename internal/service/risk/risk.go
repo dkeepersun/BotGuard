@@ -7,7 +7,11 @@
 package risk
 
 import (
+	"net/netip"
+	"net/url"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -23,7 +27,10 @@ type Signals struct {
 	NoLanguages        bool `json:"no_languages"`
 	UAPlatformMismatch bool `json:"ua_platform_mismatch"`
 	PermissionMismatch bool `json:"permission_mismatch"`
-	AutomationGlobals  bool `json:"automation_globals"`
+	// WorkerMismatch: DedicatedWorker WorkerNavigator disagrees with main-thread
+	// navigator or still carries webdriver / HeadlessChrome flags.
+	WorkerMismatch    bool `json:"worker_mismatch"`
+	AutomationGlobals bool `json:"automation_globals"`
 	// CDP: the page's console is being read over the DevTools protocol, as
 	// Puppeteer, Playwright and an open DevTools window do.
 	CDP bool `json:"cdp"`
@@ -57,7 +64,17 @@ type Facts struct {
 	PrefixFailures int
 	NearRateLimit  bool
 	HeaderUA       string
+	Origin         string
 	Fallback       bool
+	// Trusted-proxy TLS fingerprint (e.g. JA4) and browser request headers.
+	TLSFingerprint  string
+	SecCHUA         string
+	SecCHUAPlatform string
+	SecCHUAMobile   string
+	SecFetchMode    string
+	// UnsealedSignalsScore is added when plain signals arrived without a
+	// valid rotating seal from /sdk/v1/signals.js; 0 disables it.
+	UnsealedSignalsScore int
 }
 
 // Reason codes. They go to the business server via verify, never to the browser.
@@ -112,6 +129,19 @@ const (
 	ReasonPointerMismatch = "POINTER_MISMATCH"
 	ReasonCDP             = "CDP"
 	ReasonNativeTampered  = "NATIVE_TAMPERED"
+	ReasonWorkerMismatch  = "WORKER_MISMATCH"
+	// ReasonUnsealedSignals: plain JSON signals were submitted without a valid
+	// rotating seal when Risk.UnsealedSignalsScore > 0.
+	ReasonUnsealedSignals = "UNSEALED_SIGNALS"
+	// ReasonClientHintsMismatch: Sec-CH-UA* or Sec-Fetch-Mode contradicts a
+	// real browser request or the User-Agent header.
+	ReasonClientHintsMismatch = "CLIENT_HINTS_MISMATCH"
+	// ReasonTLSUAMismatch: a trusted proxy's TLS/JA4 fingerprint shows a
+	// non-browser TLS stack while User-Agent claims a browser.
+	ReasonTLSUAMismatch = "TLS_UA_MISMATCH"
+	// ReasonVerifyIPChanged: verify's optional client_ip belongs to a
+	// different network prefix than the solver's IP (informational).
+	ReasonVerifyIPChanged = "VERIFY_IP_CHANGED"
 	// ReasonTrajectorySmooth: a long drag whose speed never wavers the way a
 	// hand's does, the mark of a generated easing curve.
 	ReasonTrajectorySmooth = "TRAJECTORY_SMOOTH"
@@ -141,32 +171,37 @@ func NormalizePointer(pt string) string {
 
 // Weights are the whole policy; tests pin them so changes are deliberate.
 var Weights = map[string]int{
-	ReasonWebdriver:          60,
-	ReasonHeadlessUA:         60,
-	ReasonAutomationGlobals:  50,
-	ReasonUntrustedEvent:     50,
-	ReasonNoSignals:          40,
-	ReasonUAHeaderMismatch:   30,
-	ReasonSoftwareGL:         25,
-	ReasonZeroOuter:          25,
-	ReasonClickWithoutMove:   20,
-	ReasonPermissionMismatch: 20,
-	ReasonUAPlatformMismatch: 20,
-	ReasonNoLanguages:        15,
-	ReasonFastClick:          15,
-	ReasonIPHighRate:         15,
-	ReasonDesktopNoPlugins:   10,
-	ReasonKeyboardInput:      15,
-	ReasonNoInteraction:      20,
-	ReasonDesktopTouch:       10,
-	ReasonPrefixFailures:     15,
-	ReasonIPChanged:          15,
-	ReasonSolveTooFast:       25,
-	ReasonPointerMismatch:    15,
+	ReasonWebdriver:           60,
+	ReasonHeadlessUA:          60,
+	ReasonAutomationGlobals:   50,
+	ReasonUntrustedEvent:      50,
+	ReasonWorkerMismatch:      45,
+	ReasonTLSUAMismatch:       45,
+	ReasonNoSignals:           40,
+	ReasonClientHintsMismatch: 35,
+	ReasonUAHeaderMismatch:    30,
+	ReasonSoftwareGL:          25,
+	ReasonZeroOuter:           25,
+	ReasonClickWithoutMove:    20,
+	ReasonPermissionMismatch:  20,
+	ReasonUAPlatformMismatch:  20,
+	ReasonNoLanguages:         15,
+	ReasonFastClick:           15,
+	ReasonIPHighRate:          15,
+	ReasonDesktopNoPlugins:    10,
+	ReasonKeyboardInput:       15,
+	ReasonNoInteraction:       20,
+	ReasonDesktopTouch:        10,
+	ReasonPrefixFailures:      15,
+	ReasonIPChanged:           15,
+	ReasonSolveTooFast:        25,
+	ReasonPointerMismatch:     15,
 	// Also an open DevTools window: a puzzle for the developer, not a block.
 	ReasonCDP:              25,
 	ReasonNativeTampered:   40,
 	ReasonTrajectorySmooth: 15,
+	ReasonUnsealedSignals:  0, // dynamic: configured via Risk.UnsealedSignalsScore
+	ReasonVerifyIPChanged:  0, // informational: step-up / Guard.RejectIPChange
 	ReasonAppUnderAttack:   0, // informational: the level is raised instead
 	ReasonFallbackChosen:   0, // informational: the business server decides
 	ReasonTouchInput:       0, // informational
@@ -217,6 +252,7 @@ func Assess(s *Signals, f Facts) Assessment {
 		hit(s.AutomationGlobals, ReasonAutomationGlobals)
 		hit(s.CDP, ReasonCDP)
 		hit(s.NativeTampered, ReasonNativeTampered)
+		hit(s.WorkerMismatch, ReasonWorkerMismatch)
 		hit(s.UntrustedEvent, ReasonUntrustedEvent)
 		hit(s.SoftwareGL, ReasonSoftwareGL)
 		hit(s.ZeroOuter, ReasonZeroOuter)
@@ -235,7 +271,13 @@ func Assess(s *Signals, f Facts) Assessment {
 		// Both sides go through CleanUA: the header copy already has.
 		ua := CleanUA(s.UserAgent)
 		hit(ua != "" && f.HeaderUA != "" && ua != CleanUA(f.HeaderUA), ReasonUAHeaderMismatch)
+		if f.UnsealedSignalsScore > 0 {
+			hits = append(hits, ReasonUnsealedSignals)
+			extra += f.UnsealedSignalsScore
+		}
 	}
+	hit(clientHintsMismatch(f), ReasonClientHintsMismatch)
+	hit(tlsUAMismatch(f), ReasonTLSUAMismatch)
 	if f.RecentFailures > 0 {
 		hits = append(hits, ReasonIPRecentFailures)
 		extra += min(failureCap, f.RecentFailures*failureWeight)
@@ -307,6 +349,9 @@ const (
 	// Native functions were redefined, yet navigator.webdriver reads false:
 	// the usual way to fake that flag.
 	ComboTamperedNoWebdriver = "TAMPERED_NO_WEBDRIVER"
+	// DedicatedWorker WorkerNavigator disagrees with main-thread navigator, yet
+	// navigator.webdriver reads false on the main thread.
+	ComboWorkerNoWebdriver = "WORKER_NO_WEBDRIVER"
 	// Every environment signal is clean, but the click came with no pointer
 	// move before it: a copied environment with a scripted click.
 	ComboCleanNoMove = "CLEAN_NO_MOVE"
@@ -322,14 +367,14 @@ const (
 )
 
 // Combos lists the contradictions in display order.
-var Combos = []string{ComboCDPNoWebdriver, ComboTamperedNoWebdriver, ComboCleanNoMove,
+var Combos = []string{ComboCDPNoWebdriver, ComboTamperedNoWebdriver, ComboWorkerNoWebdriver, ComboCleanNoMove,
 	ComboCleanUntrusted, ComboCleanUAMismatch, ComboCleanNoInteraction}
 
 // EnvFlagged reports whether any environment signal (collected when the
 // widget loads) is set.
 func (s *Signals) EnvFlagged() bool {
-	return s.Webdriver || s.HeadlessUA || s.AutomationGlobals || s.CDP || s.NativeTampered || s.SoftwareGL ||
-		s.ZeroOuter || s.PermissionMismatch || s.UAPlatformMismatch || s.NoLanguages || s.DesktopNoPlugins
+	return s.Webdriver || s.HeadlessUA || s.AutomationGlobals || s.CDP || s.NativeTampered || s.WorkerMismatch ||
+		s.SoftwareGL || s.ZeroOuter || s.PermissionMismatch || s.UAPlatformMismatch || s.NoLanguages || s.DesktopNoPlugins
 }
 
 // Contradictions returns the combos s matches. headerUA is the request's
@@ -346,6 +391,7 @@ func Contradictions(s *Signals, headerUA string) []string {
 	}
 	add(s.CDP && !s.Webdriver, ComboCDPNoWebdriver)
 	add(s.NativeTampered && !s.Webdriver, ComboTamperedNoWebdriver)
+	add(s.WorkerMismatch && !s.Webdriver, ComboWorkerNoWebdriver)
 	if !s.EnvFlagged() {
 		add(!s.AutoStart() && NormalizePointer(s.PointerType) == PointerMouse && s.MsToClick > 0 && s.PointerMovesBeforeClick == 0, ComboCleanNoMove)
 		add(s.UntrustedEvent, ComboCleanUntrusted)
@@ -354,4 +400,110 @@ func Contradictions(s *Signals, headerUA string) []string {
 		add(s.MsToClick <= 0, ComboCleanNoInteraction)
 	}
 	return out
+}
+
+func clientHintsMismatch(f Facts) bool {
+	if ch := strings.ToLower(f.SecCHUA); ch != "" {
+		if strings.Contains(ch, "headlesschrome") || strings.Contains(ch, "phantomjs") {
+			return true
+		}
+	}
+	if plat := normalizeHintPlatform(f.SecCHUAPlatform); plat != "" {
+		if os := uaOS(f.HeaderUA); os != "" && plat != os {
+			return true
+		}
+	}
+	if strings.TrimSpace(f.SecCHUAMobile) == "?1" && DesktopUA(f.HeaderUA) {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(f.SecFetchMode), "navigate") {
+		return true
+	}
+	return false
+}
+
+func normalizeHintPlatform(raw string) string {
+	switch strings.ToLower(strings.Trim(strings.TrimSpace(raw), `"`)) {
+	case "windows":
+		return "windows"
+	case "macos", "mac os x", "mac":
+		return "macos"
+	case "linux":
+		return "linux"
+	case "android":
+		return "android"
+	case "ios":
+		return "ios"
+	case "chrome os", "chromium os", "cros":
+		return "chrome os"
+	default:
+		return ""
+	}
+}
+
+func uaOS(ua string) string {
+	u := strings.ToLower(ua)
+	switch {
+	case strings.Contains(u, "android"):
+		return "android"
+	case strings.Contains(u, "iphone") || strings.Contains(u, "ipad") || strings.Contains(u, "ipod"):
+		return "ios"
+	case strings.Contains(u, "windows"):
+		return "windows"
+	case strings.Contains(u, "cros"):
+		return "chrome os"
+	case strings.Contains(u, "macintosh") || strings.Contains(u, "mac os x"):
+		return "macos"
+	case strings.Contains(u, "linux") || strings.Contains(u, "ubuntu"):
+		return "linux"
+	default:
+		return ""
+	}
+}
+
+var ja4Pattern = regexp.MustCompile(`^[tq](10|11|12|13)[di][0-9]{2}[0-9]{2}[A-Za-z0-9]{2}_[0-9a-f]{12}_[0-9a-f]{12}$`)
+
+func claimsBrowserUA(ua string) bool {
+	return strings.Contains(ua, "Chrome/") || strings.Contains(ua, "Firefox/") ||
+		strings.Contains(ua, "Safari/") || strings.Contains(ua, "Edg/")
+}
+
+func isDomainOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := u.Hostname()
+	if host == "" {
+		return false
+	}
+	_, err = netip.ParseAddr(host)
+	return err != nil
+}
+
+func tlsUAMismatch(f Facts) bool {
+	fp := strings.TrimSpace(f.TLSFingerprint)
+	if fp == "" || !claimsBrowserUA(f.HeaderUA) {
+		return false
+	}
+	for _, tok := range strings.FieldsFunc(strings.ToLower(fp), func(r rune) bool {
+		return r == ',' || r == ';' || r == ':' || r == '=' || r == ' ' || r == '\t'
+	}) {
+		switch tok {
+		case "bot", "script", "non-browser":
+			return true
+		}
+	}
+	if !ja4Pattern.MatchString(fp) {
+		return false
+	}
+	tlsVer := fp[1:3]
+	sni := fp[3]
+	ciphers, _ := strconv.Atoi(fp[4:6])
+	exts, _ := strconv.Atoi(fp[6:8])
+	alpn := fp[8:10]
+	return alpn == "00" || ciphers < 5 || exts < 5 || tlsVer == "10" || tlsVer == "11" || (sni == 'i' && isDomainOrigin(f.Origin))
 }

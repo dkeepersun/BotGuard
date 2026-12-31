@@ -3,11 +3,16 @@ package logic
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -22,6 +27,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
+	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
 	"github.com/dkeepersun/BotGuard/internal/service/signature"
 	"github.com/dkeepersun/BotGuard/internal/service/slider"
@@ -95,6 +101,12 @@ type Settings struct {
 	AttackFailures     int
 	AttackRatioPercent int
 	AttackHold         time.Duration
+	// UnsealedSignalsScore adds points and UNSEALED_SIGNALS when plain JSON
+	// signals arrive without a valid rotating seal; 0 disables it.
+	UnsealedSignalsScore int
+	// SignalSealKey is the active challenge signing secret from which hourly
+	// public /sdk/v1/signals.js seal keys are derived via HKDF-SHA256.
+	SignalSealKey []byte
 
 	SliderTolerance int
 	// IPHashKey salts the IP tags in console events; empty disables them.
@@ -225,6 +237,11 @@ type VerifyInput struct {
 	Token     string
 	Action    string
 	RequestID string
+	// UserIP is the optional visitor IP reported by the business server in
+	// client_ip. UserIPRaw is the raw string from JSON, parsed after field
+	// validation when UserIP is unset.
+	UserIP    netip.Addr
+	UserIPRaw string
 }
 
 type VerifyOutput struct {
@@ -311,6 +328,16 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	if !domain.ValidAppKey(in.AppKey) || !domain.ValidAction(in.Action) || !domain.ValidRequestID(in.RequestID) {
 		return nil, errx.InvalidRequest("app_key、action 或 request_id 格式错误")
 	}
+	if !in.UserIP.IsValid() && in.UserIPRaw != "" {
+		if len(in.UserIPRaw) > 64 {
+			return nil, errx.InvalidRequest("client_ip 格式错误")
+		}
+		addr, perr := netip.ParseAddr(in.UserIPRaw)
+		if perr != nil || addr.Zone() != "" {
+			return nil, errx.InvalidRequest("client_ip 格式错误")
+		}
+		in.UserIP = addr.Unmap()
+	}
 	// Unknown secret ids miss every cache, so an IP that keeps failing
 	// authentication is cut off before it can turn into MySQL queries.
 	// Zero disables the limit (tests and embedded use; config requires >= 1).
@@ -355,13 +382,20 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	} else if owner != app.AppKey {
 		forced = repository.ReasonApp
 	}
-	digest := sha256.Sum256([]byte(strconv.FormatInt(app.ID, 10) + "|" + in.Action + "|" + tokenHash))
+	userPrefix := ""
+	digestInput := strconv.FormatInt(app.ID, 10) + "|" + in.Action + "|" + tokenHash
+	if in.UserIP.IsValid() {
+		userPrefix = clientip.Prefix(in.UserIP)
+		digestInput += "|" + userPrefix
+	}
+	digest := sha256.Sum256([]byte(digestInput))
 	outcome, _, err := g.State.Consume(ctx, repository.ConsumeInput{
 		AppID:          app.ID,
 		RequestID:      in.RequestID,
 		RequestDigest:  hex.EncodeToString(digest[:]),
 		TokenHash:      tokenHash,
 		Action:         in.Action,
+		UserPrefix:     userPrefix,
 		AllowedOrigins: app.Origins,
 		Forced:         forced,
 		Now:            g.Now().Unix(),
@@ -395,4 +429,127 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 		return out, nil
 	}
 	return &VerifyOutput{Success: false, Reason: outcome}, nil
+}
+
+const maxSealedSignalsLen = 4096
+
+func (g *Gateway) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
+}
+
+func (g *Gateway) sealRootSecret() []byte {
+	if len(g.Settings.SignalSealKey) > 0 {
+		return g.Settings.SignalSealKey
+	}
+	if g.Keys == nil {
+		return nil
+	}
+	// Fallback for tests that construct Gateway with Keys alone: deterministic
+	// 32-byte PRF output of the active challenge key, never used to sign real
+	// challenges (real challenges always have non-empty fields).
+	signed, err := g.Keys.Sign(challenge.Payload{}, nil)
+	if err != nil {
+		return nil
+	}
+	parts := strings.Split(signed, ".")
+	if len(parts) != 4 {
+		return nil
+	}
+	mac, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || len(mac) != 32 {
+		return nil
+	}
+	return mac
+}
+
+func (g *Gateway) sealKeyForHour(unixHour int64) ([]byte, bool) {
+	secret := g.sealRootSecret()
+	if len(secret) == 0 {
+		return nil, false
+	}
+	info := "botguard sdk signal seal v1\x00" + strconv.FormatInt(unixHour, 10)
+	key, err := hkdf.Key(sha256.New, secret, nil, info, 32)
+	if err != nil {
+		return nil, false
+	}
+	return key, true
+}
+
+// SignalSeal returns the current Unix-hour bucket and its one-way HKDF-derived
+// public SDK signal sealing key (64 hex chars) for /sdk/v1/signals.js.
+func (g *Gateway) SignalSeal() (bucket string, keyHex string) {
+	if g == nil {
+		return "", ""
+	}
+	unixHour := g.now().Unix() / 3600
+	key, ok := g.sealKeyForHour(unixHour)
+	if !ok {
+		return "", ""
+	}
+	return strconv.FormatInt(unixHour, 10), hex.EncodeToString(key)
+}
+
+// OpenSealedSignals verifies and decrypts v1.<bucket>.<nonce>.<cipher>.<mac>,
+// accepting the current hour bucket, unixHour-1, and unixHour+1 (clock skew)
+// and verifying that the authentication tag binds (bucket, appKey, action).
+func (g *Gateway) OpenSealedSignals(sealed, appKey, action string) (*risk.Signals, bool) {
+	if len(sealed) == 0 || len(sealed) > maxSealedSignalsLen {
+		return nil, false
+	}
+	parts := strings.Split(sealed, ".")
+	if len(parts) != 5 || parts[0] != "v1" {
+		return nil, false
+	}
+	bucketHour, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || strconv.FormatInt(bucketHour, 10) != parts[1] {
+		return nil, false
+	}
+	curHour := g.now().Unix() / 3600
+	if bucketHour < curHour-1 || bucketHour > curHour+1 {
+		return nil, false
+	}
+	key, ok := g.sealKeyForHour(bucketHour)
+	if !ok {
+		return nil, false
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(nonce) != 12 {
+		return nil, false
+	}
+	cipherText, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || len(cipherText) == 0 {
+		return nil, false
+	}
+	gotMAC, err := base64.RawURLEncoding.DecodeString(parts[4])
+	if err != nil || len(gotMAC) != 32 {
+		return nil, false
+	}
+	header := parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3]
+	macH := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(macH, "bg-seal-mac\x00%s\x00%d:%s\x00%d:%s", header, len(appKey), appKey, len(action), action)
+	if !hmac.Equal(gotMAC, macH.Sum(nil)) {
+		return nil, false
+	}
+	plain := make([]byte, len(cipherText))
+	var blockIn [28]byte
+	copy(blockIn[:12], "bg-seal-enc\x00")
+	copy(blockIn[12:24], nonce)
+	for off, counter := 0, uint32(0); off < len(cipherText); off, counter = off+32, counter+1 {
+		binary.BigEndian.PutUint32(blockIn[24:28], counter)
+		streamH := hmac.New(sha256.New, key)
+		streamH.Write(blockIn[:])
+		stream := streamH.Sum(nil)
+		end := min(len(cipherText), off+32)
+		for i := off; i < end; i++ {
+			plain[i] = cipherText[i] ^ stream[i-off]
+		}
+	}
+	var sig risk.Signals
+	if err := json.Unmarshal(plain, &sig); err != nil {
+		return nil, false
+	}
+	return &sig, true
 }

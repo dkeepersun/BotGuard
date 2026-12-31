@@ -226,6 +226,10 @@ type GatewayConfig struct {
 		AttackFailures     int `json:",default=100"`
 		AttackRatioPercent int `json:",default=70"`
 		AttackHoldSeconds  int `json:",default=900"`
+		// UnsealedSignalsScore is added when a request sends plain JSON signals
+		// without a valid hourly rotating seal from /sdk/v1/signals.js. 0 keeps
+		// npm-bundled plain signals unscored; 30 forces them out of low risk.
+		UnsealedSignalsScore int `json:",default=0"`
 	}
 	// EventQueueLimit bounds each app's queue of events waiting for the
 	// console to store them in the database; past it the oldest are dropped
@@ -335,6 +339,7 @@ func (c GatewayConfig) Validate() error {
 		inRange("Risk.AttackFailures", c.Risk.AttackFailures, 0, 10_000_000),
 		inRange("Risk.AttackRatioPercent", c.Risk.AttackRatioPercent, 1, 100),
 		inRange("Risk.AttackHoldSeconds", c.Risk.AttackHoldSeconds, 60, 86_400),
+		inRange("Risk.UnsealedSignalsScore", c.Risk.UnsealedSignalsScore, 0, 100),
 		inRange("Risk.LadderWindowSeconds", c.Risk.LadderWindowSeconds, 60, 86400),
 		inRange("Slider.Tolerance", c.Slider.Tolerance, 1, 20),
 		inRange("Rotate.ToleranceDegrees", c.Rotate.ToleranceDegrees, 2, 20),

@@ -1,7 +1,8 @@
 // node --test packages/browser/test/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectEnvironment, trackInteraction } from '../src/signals.js';
+import { createHmac } from 'node:crypto';
+import { collectEnvironment, sealSignals, trackInteraction } from '../src/signals.js';
 
 const desktopChrome = {
   userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36',
@@ -101,4 +102,114 @@ test('replaced native functions and navigator spoofs are reported', async () => 
   Navigator.prototype.permissions = { query: () => Promise.resolve({ state: 'prompt' }) };
   assert.equal((await collectEnvironment(win, patched, null)).native_tampered, true);
   delete Navigator.prototype.permissions;
+});
+
+test('worker cross-check detects stealth navigator spoofing and caches once per page', async () => {
+  const savedWorker = globalThis.Worker;
+  try {
+    let spawns = 0;
+    let terminated = 0;
+    const baseNav = { ...desktopChrome, hardwareConcurrency: 8 };
+    const installWorker = (reply) => {
+      globalThis.Worker = class {
+        constructor() { spawns++; }
+        postMessage(msg) {
+          if (msg && msg.type === 'env') reply(this);
+        }
+        terminate() { terminated++; }
+      };
+    };
+
+    installWorker((w) => queueMicrotask(() => w.onmessage?.({
+      data: { type: 'env', ua: baseNav.userAgent, platform: baseNav.platform, hc: 8, langs: ['zh-CN', 'en'], webdriver: false },
+    })));
+    const clean1 = await collectEnvironment({ outerWidth: 1440, outerHeight: 900 }, baseNav, null);
+    const clean2 = await collectEnvironment({ outerWidth: 1440, outerHeight: 900 }, baseNav, null);
+    assert.equal(clean1.worker_mismatch, false);
+    assert.equal(clean2.worker_mismatch, false);
+    assert.equal(spawns, 1, 'cached once per page');
+    assert.equal(terminated, 1, 'worker terminated cleanly');
+
+    // Stealth patches main-thread webdriver=false, forgets WorkerNavigator.webdriver.
+    installWorker((w) => queueMicrotask(() => w.onmessage?.({
+      data: { type: 'env', ua: baseNav.userAgent, platform: baseNav.platform, hc: 8, langs: ['zh-CN', 'en'], webdriver: true },
+    })));
+    assert.equal((await collectEnvironment({ outerWidth: 1440, outerHeight: 900 }, baseNav, null)).worker_mismatch, true);
+
+    // Worker UA has HeadlessChrome or differs from main thread.
+    installWorker((w) => queueMicrotask(() => w.onmessage?.({
+      data: { type: 'env', ua: baseNav.userAgent.replace('Chrome/', 'HeadlessChrome/'), platform: baseNav.platform, hc: 8, langs: ['zh-CN', 'en'], webdriver: false },
+    })));
+    assert.equal((await collectEnvironment({ outerWidth: 1440, outerHeight: 900 }, baseNav, null)).worker_mismatch, true);
+
+    // Platform, hardwareConcurrency, and languages disagreements.
+    installWorker((w) => queueMicrotask(() => w.onmessage?.({
+      data: { type: 'env', ua: baseNav.userAgent, platform: 'Linux x86_64', hc: 8, langs: ['zh-CN', 'en'], webdriver: false },
+    })));
+    assert.equal((await collectEnvironment({ outerWidth: 1440, outerHeight: 900 }, baseNav, null)).worker_mismatch, true);
+
+    installWorker((w) => queueMicrotask(() => w.onmessage?.({
+      data: { type: 'env', ua: baseNav.userAgent, platform: baseNav.platform, hc: 4, langs: ['zh-CN', 'en'], webdriver: false },
+    })));
+    assert.equal((await collectEnvironment({ outerWidth: 1440, outerHeight: 900 }, baseNav, null)).worker_mismatch, true);
+
+    installWorker((w) => queueMicrotask(() => w.onmessage?.({
+      data: { type: 'env', ua: baseNav.userAgent, platform: baseNav.platform, hc: 8, langs: ['en-US'], webdriver: false },
+    })));
+    assert.equal((await collectEnvironment({ outerWidth: 1440, outerHeight: 900 }, baseNav, null)).worker_mismatch, true);
+
+    // Silent / CSP-blocked worker times out cleanly without throwing or flagging.
+    let silentTerminated = 0;
+    globalThis.Worker = class {
+      postMessage() {}
+      terminate() { silentTerminated++; }
+    };
+    assert.equal((await collectEnvironment({ outerWidth: 1440, outerHeight: 900 }, baseNav, null)).worker_mismatch, false);
+    assert.equal(silentTerminated, 1);
+  } finally {
+    globalThis.Worker = savedWorker;
+  }
+});
+
+test('sealSignals returns null when unconfigured and encrypts+authenticates when configured', async () => {
+  const payload = { webdriver: false, ms_to_click: 1420, pointer_moves_before_click: 18, pointer_type: 'mouse' };
+  assert.equal(await sealSignals(payload, 'app_pub', 'login'), null);
+
+  const keyHex = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const sealed = await sealSignals(payload, 'app_pub', 'login', { bucket: '497222', key: keyHex });
+  assert.equal(typeof sealed, 'string');
+  assert.ok(!sealed.includes('webdriver'), 'plaintext field names are hidden');
+
+  const parts = sealed.split('.');
+  assert.equal(parts.length, 5);
+  const [ver, bucket, nonceB64, cipherB64, macB64] = parts;
+  assert.equal(ver, 'v1');
+  assert.equal(bucket, '497222');
+
+  const key = Buffer.from(keyHex, 'hex');
+  const nonce = Buffer.from(nonceB64, 'base64url');
+  const cipher = Buffer.from(cipherB64, 'base64url');
+  const mac = Buffer.from(macB64, 'base64url');
+  assert.equal(nonce.length, 12);
+  assert.equal(mac.length, 32);
+
+  const header = `v1.${bucket}.${nonceB64}.${cipherB64}`;
+  const wantMac = createHmac('sha256', key)
+    .update(`bg-seal-mac\0${header}\0${Buffer.byteLength('app_pub')}:app_pub\0${Buffer.byteLength('login')}:login`)
+    .digest();
+  assert.deepEqual(mac, wantMac);
+
+  // Decrypt HMAC-SHA256 CTR stream and verify JSON matches payload.
+  const plain = Buffer.alloc(cipher.length);
+  for (let off = 0, counter = 0; off < cipher.length; off += 32, counter++) {
+    const block = Buffer.alloc(28);
+    block.write('bg-seal-enc\0', 0, 'utf8');
+    nonce.copy(block, 12);
+    block.writeUInt32BE(counter, 24);
+    const stream = createHmac('sha256', key).update(block).digest();
+    for (let i = off; i < Math.min(cipher.length, off + 32); i++) {
+      plain[i] = cipher[i] ^ stream[i - off];
+    }
+  }
+  assert.deepEqual(JSON.parse(plain.toString('utf8')), payload);
 });

@@ -101,3 +101,28 @@ func TestWarnsAboutUntrustedProxy(t *testing.T) {
 		t.Fatalf("%v", warned)
 	}
 }
+
+func TestIsTrustedPeer(t *testing.T) {
+	r, err := New([]string{"10.0.0.0/8, 127.0.0.1, ::1/128"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for remote, want := range map[string]bool{
+		"10.1.2.3:443":           true,
+		"127.0.0.1:8080":         true,
+		"[::ffff:127.0.0.1]:900": true,
+		"[::1]:8080":             true,
+		"203.0.113.9:1234":       false,
+		"not-an-addr":            false,
+	} {
+		req := httptest.NewRequest("POST", "/", nil)
+		req.RemoteAddr = remote
+		if got := r.IsTrustedPeer(req); got != want {
+			t.Errorf("IsTrustedPeer(%q) = %v, want %v", remote, got, want)
+		}
+	}
+	var nilResolver *Resolver
+	if nilResolver.IsTrustedPeer(httptest.NewRequest("POST", "/", nil)) || r.IsTrustedPeer(nil) {
+		t.Fatal("nil receiver or request must not be trusted")
+	}
+}
