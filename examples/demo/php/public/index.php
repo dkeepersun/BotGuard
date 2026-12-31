@@ -5,6 +5,7 @@ declare(strict_types=1);
 require __DIR__ . '/../src/bootstrap.php';
 $cfg = demo_config();
 $ready = demo_ready();
+$redeemIntent = demo_redeem_intent();
 ?>
 <!doctype html>
 <html lang="zh-CN">
@@ -46,7 +47,7 @@ $ready = demo_ready();
       <button type="button" class="tab" data-action="coupon" data-endpoint="/coupon.php" data-submit="领取">领券 · 图标点选</button>
       <button type="button" class="tab" data-action="vote" data-endpoint="/vote.php" data-submit="投票">投票 · 空间推理</button>
       <button type="button" class="tab" data-action="booking" data-endpoint="/booking.php" data-submit="预约">预约 · 时钟读数</button>
-      <button type="button" class="tab" data-action="redeem" data-endpoint="/redeem.php" data-submit="兑换">兑换 · 九宫格计数</button>
+      <button type="button" class="tab" data-action="redeem" data-endpoint="/redeem.php" data-submit="兑换" data-intent="<?= h($redeemIntent) ?>">兑换 · 九宫格计数</button>
       <button type="button" class="tab" data-action="invite" data-endpoint="/invite.php" data-submit="邀请">邀请 · 镜像辨别</button>
     </div>
     <p class="hint" id="mode-hint">登录用 adaptive 模式（已启用全部 11 种交互题型）：正常浏览器通常无感通过；风险中等时从 11 种题型里随机抽题，风险高时出最难的空间推理并切换为内存困难的 Argon2id PoW。演示站不校验密码。</p>
@@ -62,6 +63,9 @@ $ready = demo_ready();
     <form id="login" autocomplete="off" data-endpoint="/login.php">
       <label>用户名 <input name="username" value="demo"></label>
       <label>密码 <input name="password" type="password" value="demo123"></label>
+      <label id="voucher-field" hidden>兑换券码（服务端已预签发 <code>bgi1</code> 意图绑定，篡改后提交将返回 <code>INTENT_MISMATCH</code>）
+        <input id="voucher-input" name="voucher" value="<?= h(DEMO_REDEEM_VOUCHER) ?>" disabled>
+      </label>
       <botguard-widget id="widget"
         endpoint="<?= h($cfg['public_endpoint']) ?>"
         app-key="<?= h($cfg['BG_APP_KEY'] ?? '') ?>"
@@ -76,6 +80,7 @@ $ready = demo_ready();
       <button data-scenario="no_token">不带 token 提交</button>
       <button data-scenario="forged_token">伪造 token</button>
       <button data-scenario="replay">重放已用过的 token</button>
+      <button data-scenario="intent_mismatch">跨账号复用意图绑定凭证</button>
       <button data-scenario="wrong_action" data-needs-token>★ 登录 token 用于注册</button>
       <button data-scenario="cross_app" data-needs-token>★ 商城 token 拿到论坛用</button>
       <button data-scenario="wrong_pair">用论坛密钥对冒充商城</button>

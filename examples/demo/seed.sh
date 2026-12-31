@@ -4,14 +4,16 @@
 # /shared/demo.env for the PHP site; secret keys are never printed.
 set -eu
 
-out=/shared/demo.env
+out=${BG_DEMO_ENV:-/shared/demo.env}
 botguard-ctl migrate up
 
 field() { sed -n "s/^$1: //p"; }
 
 # One action per challenge style: login adapts to risk across all 11 kinds;
 # the other 11 actions each pin one interactive puzzle kind so every kind can
-# be tested directly in its own tab.
+# be tested directly in its own tab. High-value "redeem" also turns on bgi1
+# intent binding (-require-intent) and the SQL anti-double-spend ledger
+# (-durable-consume).
 # Re-applied on every start so an existing demo database picks up changes.
 set_modes() {
   botguard-ctl action set -app "$1" -action login -mode adaptive -kinds slider,rotate,jigsaw,click_text,click_order,click_icon,mirror,click_shape,clock,grid_count,spatial -puzzles 8 -difficulty 3000 >/dev/null
@@ -24,7 +26,7 @@ set_modes() {
   botguard-ctl action set -app "$1" -action coupon -mode interactive -kinds click_icon -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action vote -mode interactive -kinds spatial -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action booking -mode interactive -kinds clock -puzzles 8 -difficulty 3000 >/dev/null
-  botguard-ctl action set -app "$1" -action redeem -mode interactive -kinds grid_count -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action redeem -mode interactive -kinds grid_count -require-intent -durable-consume -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action invite -mode interactive -kinds mirror -puzzles 8 -difficulty 3000 >/dev/null
 }
 

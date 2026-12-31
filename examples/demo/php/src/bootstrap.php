@@ -15,6 +15,9 @@ use BotGuard\Exception\UnknownResultException;
 use BotGuard\VerifyRequest;
 use BotGuard\VerifyResult;
 
+/** Server-rendered voucher code bound to a bgi1 intent ticket on the redeem tab. */
+const DEMO_REDEEM_VOUCHER = 'DEMO-2027-GIFT';
+
 /** @return array<string, string> credentials written by seed.sh */
 function demo_config(): array
 {
@@ -54,6 +57,21 @@ function client_for(string $secretId, string $secretKey, RecordingTransport $rec
         $options['app_key'] = $appKey;
     }
     return new Client(demo_config()['internal_endpoint'], $secretId, $secretKey, $options);
+}
+
+/**
+ * Pre-signs an offline bgi1 intent ticket binding "redeem" to
+ * DEMO_REDEEM_VOUCHER so index.php can render intent="..." with zero extra
+ * AJAX round-trip.
+ */
+function demo_redeem_intent(): string
+{
+    if (!demo_ready()) {
+        return '';
+    }
+    $cfg = demo_config();
+    $client = client_for($cfg['BG_SECRET_ID'], $cfg['BG_SECRET_KEY'], new RecordingTransport(), $cfg['BG_APP_KEY']);
+    return $client->signIntent('redeem', DEMO_REDEEM_VOUCHER, 3600);
 }
 
 /**
@@ -127,11 +145,13 @@ function mask(string $s, int $keep = 6): string
  * @param list<array<string, mixed>> $calls
  * @param callable(): string $onPass
  */
-function respond_form(string $token, array $outcome, array $calls, callable $onPass): never
+function respond_form(string $token, array $outcome, array $calls, callable $onPass, string $action = 'login', ?string $intent = null): never
 {
-    // Keep the token so the replay scenario can try it again.
+    // Keep the token (with its action and optional intent) so the replay scenario can try it again.
     if ($token !== '') {
         $_SESSION['last_token'] = $token;
+        $_SESSION['last_action'] = $action;
+        $_SESSION['last_intent'] = $intent;
     }
     // A step-up token was cheap for a bot to get: ask for a second check first.
     $category = ($outcome['step_up'] ?? null) !== null ? 'StepUp' : $outcome['category'];
@@ -176,7 +196,7 @@ function handle_form(string $action, callable $onSuccess): never
     $outcome = run_verify_call(fn() => $client->verifyToken($token, $action, null, $clientIp));
 
     // 3. Only a pass may continue.
-    respond_form($token, $outcome, $recorder->calls, fn() => $onSuccess($username));
+    respond_form($token, $outcome, $recorder->calls, fn() => $onSuccess($username), $action);
 }
 
 /** @param array<string, mixed> $detail */

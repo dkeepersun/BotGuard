@@ -20,7 +20,7 @@ $validActions = ['login', 'register', 'post', 'pay', 'comment', 'share', 'checki
 $widgetAction = in_array($_POST['action'] ?? '', $validActions, true) ? (string) $_POST['action'] : 'login';
 $rec = new RecordingTransport();
 $app1 = fn() => client_for($cfg['BG_SECRET_ID'], $cfg['BG_SECRET_KEY'], $rec, $cfg['BG_APP_KEY']);
-$verify = fn($client, string $appKey, string $token, string $action, ?string $clientIp = null) => run_verify($client, new VerifyRequest($appKey, $token, $action, VerifyRequest::newRequestId(), $clientIp));
+$verify = fn($client, string $appKey, string $token, string $action, ?string $clientIp = null, ?string $intent = null) => run_verify($client, new VerifyRequest($appKey, $token, $action, VerifyRequest::newRequestId(), $clientIp, $intent));
 $needToken = fn() => json_out(['scenario' => $scenario, 'error' => '这个场景需要一个新的 token：请先点击左侧验证组件完成验证（不要点登录）']);
 
 $kinds = ['invisible' => '无感', 'slider' => '滑块', 'rotate' => '旋转对齐', 'jigsaw' => '推理拼图', 'click_order' => '语序点选', 'click_icon' => '图标点选', 'spatial' => '空间推理', 'click_text' => '文字点选', 'click_shape' => '图形点选', 'clock' => '时钟读数', 'grid_count' => '九宫格计数', 'mirror' => '镜像辨别', 'fallback' => '备用'];
@@ -67,11 +67,62 @@ switch ($scenario) {
     case 'replay':
         $last = (string) ($_SESSION['last_token'] ?? '');
         if ($last === '') {
-            json_out(['scenario' => $scenario, 'error' => '请先用左侧表单完成一次登录，再重放那次的 token']);
+            json_out(['scenario' => $scenario, 'error' => '请先用左侧表单完成一次提交，再重放那次的 token']);
         }
-        $r = ['title' => '重放上一次登录用过的 token', 'expect' => 'Rejected · TOKEN_CONSUMED',
-            'explain' => 'token 是一次性的：核验通过时原子地标记为已消费，换一个 request_id 再用就会被拒。',
-            'outcome' => $verify($app1(), $cfg['BG_APP_KEY'], $last, 'login')];
+        $lastAction = in_array($_SESSION['last_action'] ?? '', $validActions, true) ? (string) $_SESSION['last_action'] : 'login';
+        $lastIntent = is_string($_SESSION['last_intent'] ?? null) && $_SESSION['last_intent'] !== '' ? $_SESSION['last_intent'] : null;
+        $r = ['title' => "重放上一次 {$lastAction} 用过的 token", 'expect' => 'Rejected · TOKEN_CONSUMED',
+            'explain' => 'token 是一次性的：核验通过时原子地标记为已消费（开启 -durable-consume 的 action 如 redeem 还会同步写入 MySQL botguard_consumed_token 防双花账本），换一个 request_id 再用就会被拒。',
+            'outcome' => $verify($app1(), $cfg['BG_APP_KEY'], $last, $lastAction, null, $lastIntent)];
+        break;
+
+    case 'intent_mismatch':
+        // Attacker solves a real challenge using Alice's bgi1 intent ticket
+        // ("user:alice"), then submits that genuine token for Bob ("user:bob").
+        $base = $cfg['internal_endpoint'];
+        $origin = 'http://localhost:8080';
+        $ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0';
+        $clean = ['user_agent' => $ua, 'ms_to_click' => 2500,
+            'pointer_moves_before_click' => 38, 'pointer_type' => 'mouse'];
+        $client = $app1();
+        $aliceTicket = $client->signIntent('login', 'user:alice');
+        [$s1, $ch] = $rec->browserCall("$base/v1/challenges", $origin, [
+            'app_key' => $cfg['BG_APP_KEY'],
+            'action' => 'login',
+            'intent' => $aliceTicket,
+            'signals' => $clean,
+        ], ['User-Agent' => $ua]);
+        if ($s1 === 200 && ($ch['data']['kind'] ?? '') !== 'invisible') {
+            // Keep one-click simulation deterministic even if an earlier scenario raised this container IP's risk.
+            [$s1, $ch] = $rec->browserCall("$base/v1/challenges", $origin, [
+                'app_key' => $cfg['BG_APP_KEY'],
+                'action' => 'login',
+                'intent' => $aliceTicket,
+                'fallback' => true,
+                'signals' => $clean,
+            ], ['User-Agent' => $ua]);
+        }
+        if ($s1 !== 200) {
+            json_out(['scenario' => $scenario, 'error' => "签发失败 HTTP $s1（可能刚运行过「刷签发接口」，等一分钟再试）", 'calls' => $rec->calls]);
+        }
+        $sol = BotSolver::solve($ch['data']['algorithm'], $ch['data']['challenge_id'], $ch['data']['params']);
+        [$s2, $solved] = $rec->browserCall("$base/v1/solutions", $origin, [
+            'app_key' => $cfg['BG_APP_KEY'],
+            'challenge' => $ch['data']['challenge'],
+            'nonces' => $sol['nonces'],
+            'signals' => $clean,
+        ], ['User-Agent' => $ua]);
+        if ($s2 !== 200) {
+            json_out(['scenario' => $scenario, 'error' => "提交答案失败 HTTP $s2", 'calls' => $rec->calls]);
+        }
+        $aliceToken = (string) ($solved['data']['token'] ?? '');
+        $outcome = run_verify_call(fn() => $client->verifyToken($aliceToken, 'login', ['intent' => 'user:bob']));
+        $r = [
+            'title' => '跨账号复用意图绑定凭证（user:alice 解题 token 提交给 user:bob）',
+            'expect' => 'Rejected · INTENT_MISMATCH',
+            'explain' => '服务端用 $client->signIntent(\'login\', \'user:alice\') 离线签发 bgi1 意图票据，攻击者拿到该票据完成挑战换出真 token（内部已绑定 sha256("user:alice")），却在业务核验时用于 user:bob。服务端调用 verifyToken(..., [\'intent\' => \'user:bob\']) 后，gateway 比对意图摘要不符，返回 200 Rejected: INTENT_MISMATCH（且不消耗 Alice 的原 token）。',
+            'outcome' => $outcome,
+        ];
         break;
 
     case 'wrong_action':
@@ -255,7 +306,8 @@ switch ($scenario) {
             $token = (string) ($solved['data']['token'] ?? '');
         }
         $client = $app1();
-        $outcome = run_verify_call(fn() => $client->verifyToken($token, $action, null, $relayIp));
+        $boundIntent = $usedWidgetToken && $action === 'redeem' ? DEMO_REDEEM_VOUCHER : null;
+        $outcome = run_verify_call(fn() => $client->verifyToken($token, $action, null, $relayIp, $boundIntent));
         $r = [
             'title' => "异地打码代答（解题网段 ≠ 业务核验访客 IP {$relayIp}）",
             'expect' => 'Passed · risk_reasons 含 VERIFY_IP_CHANGED（$result->ipChanged() === true）',
@@ -346,9 +398,10 @@ switch ($scenario) {
     case 'verify_token':
         // Used by the in-page script scenarios: verify whatever token they obtained.
         $action = in_array($_POST['action'] ?? '', $validActions, true) ? (string) $_POST['action'] : 'register';
+        $boundIntent = $action === 'redeem' ? DEMO_REDEEM_VOUCHER : null;
         $r = ['title' => '业务服务器核验脚本拿到的 token', 'expect' => '看 risk_level 和 risk_reasons',
             'explain' => '即使脚本通过了滑块，业务服务器仍能从 verify 结果中看到题型和风险原因，可据此追加验证。',
-            'outcome' => $verify($app1(), $cfg['BG_APP_KEY'], $widgetToken, $action, visitor_ip())];
+            'outcome' => $verify($app1(), $cfg['BG_APP_KEY'], $widgetToken, $action, visitor_ip(), $boundIntent)];
         break;
 
     default:
