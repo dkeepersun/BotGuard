@@ -94,9 +94,17 @@ type IssueInput struct {
 	Origin   string
 	ClientIP netip.Addr
 	HeaderUA string
-	// Signals is nil when the client sent none.
-	Signals  *risk.Signals
-	Fallback bool
+	// Signals is nil when the client sent none; SignalsSealed, when valid,
+	// overrides Signals with the unsealed payload.
+	Signals       *risk.Signals
+	SignalsSealed string
+	Fallback      bool
+	// Trusted-proxy TLS fingerprint and browser Client Hints / Fetch headers.
+	TLSFingerprint  string
+	SecCHUA         string
+	SecCHUAPlatform string
+	SecCHUAMobile   string
+	SecFetchMode    string
 	// Select is the page's requested kinds or ladder; zero leaves the
 	// choice to the action policy.
 	Select Selection
@@ -377,6 +385,7 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		appID       int64
 		kind, level string
 		reasons     []string
+		sealed      bool
 	}
 	defer func() {
 		if st.appID == 0 {
@@ -394,6 +403,9 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 				fields = append(fields, FieldWidgetCurrent)
 			} else {
 				fields = append(fields, FieldWidgetOutdated)
+			}
+			if st.sealed {
+				fields = append(fields, FieldSignalsSealed)
 			}
 			fields = append(fields, signalFields(in.Signals, risk.CleanUA(in.HeaderUA))...)
 		}
@@ -458,6 +470,16 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		in.Select = Selection{}
 	}
 
+	if in.SignalsSealed != "" {
+		if sig, ok := g.OpenSealedSignals(in.SignalsSealed, in.AppKey, in.Action); ok {
+			in.Signals = sig
+			st.sealed = true
+		}
+	}
+	unsealedScore := 0
+	if !st.sealed && in.Signals != nil && g.Settings.UnsealedSignalsScore > 0 {
+		unsealedScore = g.Settings.UnsealedSignalsScore
+	}
 	if in.Signals != nil {
 		s := *in.Signals
 		s.PointerType = risk.NormalizePointer(s.PointerType)
@@ -479,11 +501,18 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		return nil, origin, errx.RateLimited(int(rateWindow / time.Second))
 	}
 	assessment := risk.Assess(in.Signals, risk.Facts{
-		RecentFailures: failures,
-		PrefixFailures: prefixFailures,
-		NearRateLimit:  near,
-		HeaderUA:       risk.CleanUA(in.HeaderUA),
-		Fallback:       in.Fallback && policy.Mode != domain.ModeInvisible,
+		RecentFailures:       failures,
+		PrefixFailures:       prefixFailures,
+		NearRateLimit:        near,
+		HeaderUA:             risk.CleanUA(in.HeaderUA),
+		Origin:               origin,
+		Fallback:             in.Fallback && policy.Mode != domain.ModeInvisible,
+		TLSFingerprint:       in.TLSFingerprint,
+		SecCHUA:              in.SecCHUA,
+		SecCHUAPlatform:      in.SecCHUAPlatform,
+		SecCHUAMobile:        in.SecCHUAMobile,
+		SecFetchMode:         in.SecFetchMode,
+		UnsealedSignalsScore: unsealedScore,
 	})
 	level := risk.Level(assessment.Score, g.Settings.RiskMedium, g.Settings.RiskHigh)
 	// Under attack every client is treated one level worse: low risk sees a
@@ -628,14 +657,15 @@ type SliderAnswer struct {
 
 type SolveInput struct {
 	// HeaderUA is the request's User-Agent header, for the event list only.
-	HeaderUA  string
-	AppKey    string
-	Challenge string
-	Nonces    []string
-	Origin    string
-	ClientIP  netip.Addr
-	Answer    *SliderAnswer
-	Signals   *risk.Signals
+	HeaderUA      string
+	AppKey        string
+	Challenge     string
+	Nonces        []string
+	Origin        string
+	ClientIP      netip.Addr
+	Answer        *SliderAnswer
+	Signals       *risk.Signals
+	SignalsSealed string
 }
 
 type SolveOutput struct {
@@ -855,6 +885,13 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		}
 		return nil, origin, errx.ErrChallengeInvalid
 	}
+	sealedOK := false
+	if in.SignalsSealed != "" {
+		if sig, ok := g.OpenSealedSignals(in.SignalsSealed, p.AppKey, p.Action); ok {
+			in.Signals = sig
+			sealedOK = true
+		}
+	}
 	input := risk.PointerMouse
 	if in.Signals != nil {
 		input = risk.NormalizePointer(in.Signals.PointerType)
@@ -931,6 +968,9 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 
 	// Behaviour during the interaction can only add risk, never remove it.
 	final := risk.Assessment{Score: state.Score, Reasons: state.Reasons}
+	if !sealedOK && in.Signals != nil && g.Settings.UnsealedSignalsScore > 0 && !slices.Contains(state.Reasons, risk.ReasonUnsealedSignals) {
+		final = final.Add(risk.Assessment{Score: g.Settings.UnsealedSignalsScore, Reasons: []string{risk.ReasonUnsealedSignals}})
+	}
 	if in.Signals != nil && in.Signals.UntrustedEvent {
 		final = final.Add(risk.Assessment{Score: risk.Weights[risk.ReasonUntrustedEvent], Reasons: []string{risk.ReasonUntrustedEvent}})
 	}
@@ -971,7 +1011,8 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	// Keep the record past expiry so verify can say EXPIRED/CONSUMED, not INVALID.
 	keyTTL := g.Settings.TokenTTL + g.Settings.ResultTTL
 	rec := repository.TokenRecord{Action: p.Action, Origin: p.Origin, ExpiresAt: exp, Kind: p.Kind,
-		RiskLevel: risk.Level(final.Score, g.Settings.RiskMedium, g.Settings.RiskHigh), Reasons: final.Reasons}
+		RiskLevel: risk.Level(final.Score, g.Settings.RiskMedium, g.Settings.RiskHigh), Reasons: final.Reasons,
+		Prefix: clientip.Prefix(in.ClientIP)}
 	if err := g.State.PutToken(ctx, app.ID, hashToken(token), rec, keyTTL); err != nil {
 		// The challenge is already marked; failing here issues fewer tokens, never more.
 		logx.WithContext(ctx).Errorf("store token: %v", err)

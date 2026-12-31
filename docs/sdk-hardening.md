@@ -1,6 +1,6 @@
-# 浏览器组件的混淆与加固：评估
+# 浏览器组件的混淆与加固：评估与实施
 
-状态：**评估结论，未实施**。日期：2026-10-29。对象：`packages/browser/src/`（npm 包 `@botguard/browser` 0.4.0）及 gateway 托管的副本 `internal/sdkassets/v1/`。
+状态：**按小时轮换信号封装与双环境/服务端特征校验已实施（静态重混淆不做）**。更新日期：2026-12-31。对象：`packages/browser/src/`（npm 包 `@botguard/browser`）及 gateway 托管的副本 `internal/sdkassets/v1/`。
 
 ## 1. 问题
 
@@ -105,3 +105,26 @@
 1. 用 esbuild 把 `packages/browser/src/*.js` 各打成 ES 模块，再用 javascript-obfuscator 按 §2.1 的两档参数处理（`target: 'browser'`、`sourceType: 'module'`、`seed: 1`）。
 2. 测试时在 Node 中用 `--import` 设置 `globalThis.BOTGUARD_TEST_ENTRY` 指向产物，复用 `test/harness.mjs`。
 3. 性能在 Chrome 无头模式里测：通过 CDP 打开一个导入各变体并计时的页面。
+
+## 8. 已实施的轻量加固方案
+
+基于上述评估，BotGuard 在不拖慢 PoW 哈希速度、不破坏 npm 包可读性与严格 CSP 的前提下，实施了四层协同加固：
+
+1. **Web Worker 双环境交叉校验（`WORKER_MISMATCH` / `WORKER_NO_WEBDRIVER`）**
+   - 常见隐身插件只篡改主线程 `window.navigator`（如抹掉 `webdriver`、改写 `userAgent` / `platform` / `languages` / `hardwareConcurrency`），往往遗漏独立线程中的 `WorkerNavigator`。
+   - `signals.js` 每页缓存一次短超时（150 ms）的 Worker 探测，与 `worker.js` 返回的 `self.navigator` 对比；SSR、JSDOM 或严格 CSP 禁用 Worker 时自动静默降级为 `false`，绝不影响正常验证。
+   - 发现不一致或 Worker 仍暴露 `webdriver` / `HeadlessChrome` 时上报 `worker_mismatch`（`WORKER_MISMATCH`，权重 45），并在主线程 `webdriver == false` 时计入矛盾组合 `WORKER_NO_WEBDRIVER`。
+
+2. **Gateway 托管 `/sdk/v1/signals.js` 按小时轮换信号封装（`signals_sealed` / `UNSEALED_SIGNALS`）**
+   - 源码与 npm 包中的 `signals.js` 保持 `const SEAL_CONFIG = null;`，保证 `internal/sdkassets` 与 `packages/browser/src` 字节级一致且 npm 打包可读。
+   - Gateway 通过 `/sdk/v1/signals.js` 提供托管脚本时，由当前生效的 challenge 签名密钥经单向 `HKDF-SHA256`（`info = "botguard sdk signal seal v1\x00" + unixHour`）派生当小时的公开封装密钥并在内存中注入 `SEAL_CONFIG`（绝不泄露网关签名主密钥）。
+   - 浏览器端使用 WebCrypto `HMAC-SHA256` 派生流密钥与认证标签，将信号封装为 `v1.<bucket>.<nonce_b64url>.<cipher_b64url>.<mac_b64url>`，且认证标签绑定 `(bucket, app_key, action)`，防止跨应用或跨动作重放；网关同时接受当前小时与相邻小时桶以兼容缓存和时钟偏差。
+   - 业务全部通过 `/sdk/v1/` 加载组件时，可将 `Risk.UnsealedSignalsScore` 设为 `30`：未携带有效 `signals_sealed` 的明文 `signals` 请求会附加 `UNSEALED_SIGNALS`（+30 分），使抓包改 JSON 的脚本无法再走无感低风险通道；篡改或过期的 `signals_sealed` 按无信号（`NO_SIGNALS`，+40 分）处理。
+
+3. **可信反向代理 TLS / JA4 指纹与浏览器请求头一致性校验（`CLIENT_HINTS_MISMATCH` / `TLS_UA_MISMATCH`）**
+   - `CLIENT_HINTS_MISMATCH`（权重 35）：仅在客户端实际发送了对应请求头且存在明确矛盾时触发（Safari / Firefox / 原生 App 不发 `Sec-CH-UA*` 不会误报），包括 `Sec-CH-UA` 暴露 `HeadlessChrome`/`PhantomJS`、`Sec-CH-UA-Platform` 与 `User-Agent` 系统矛盾、桌面 UA 声明 `Sec-CH-UA-Mobile: ?1`，以及 `/v1/challenges` 出现 `Sec-Fetch-Mode: navigate`。
+   - `TLS_UA_MISMATCH`（权重 45）：仅当连接来自 `TrustedProxies` 中的可信反向代理时读取 `X-BG-TLS-Fingerprint`（直连或不可信来源发送该头一律忽略）。当 `User-Agent` 声称为主流浏览器，但 JA4 指纹（无 ALPN `00`、密码套件或扩展数 `< 5`、TLS 1.0/1.1、域名 Origin 却无域名 SNI `i`）或代理分类标记（`bot` / `script` / `non-browser`）表明其为脚本 TLS 栈时触发。
+
+4. **`POST /v1/verify` 可选 `client_ip` 跨网段代答检测（`VERIFY_IP_CHANGED`）**
+   - 服务端核验接口支持可选字段 `client_ip`（缺省或空字符串完全向后兼容且保持原签名报文不变）。
+   - 网关在签发一次性 token 时记录解题者网段前缀（IPv4 `/24`、IPv6 `/48`），核验时若业务服务器传入的访客 `client_ip` 网段与解题网段不同，在 `risk_reasons` 中附加提示性原因码 `VERIFY_IP_CHANGED`（权重 0，供业务方按需二次校验或配合服务端 SDK 的 `RejectIPChange` 拦截代答农场）。

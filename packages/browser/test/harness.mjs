@@ -39,6 +39,22 @@ globalThis.Worker = class FakeWorker {
     workers.push(this);
   }
   postMessage(msg) {
+    if (msg && msg.type === 'env') {
+      if (!this.silent) {
+        const nav = globalThis.navigator || {};
+        queueMicrotask(() => !this.terminated && this.onmessage?.({
+          data: {
+            type: 'env',
+            ua: nav.userAgent || '',
+            platform: nav.platform || '',
+            hc: nav.hardwareConcurrency,
+            langs: nav.languages ? Array.from(nav.languages) : [],
+            webdriver: nav.webdriver === true,
+          },
+        }));
+      }
+      return;
+    }
     if (msg.type !== 'solve') return;
     this.job = msg;
     // A loaded worker reports progress soon after it starts.

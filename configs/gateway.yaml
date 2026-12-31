@@ -138,6 +138,12 @@ Risk:
   AttackFailures: 100
   AttackRatioPercent: 70
   AttackHoldSeconds: 900
+  # Extra risk score added when plain JSON signals arrive without a valid
+  # rotating seal from gateway-hosted /sdk/v1/signals.js (UNSEALED_SIGNALS).
+  # 0 (default) adds no penalty so static npm bundles behave identically; set
+  # 30 when pages load /sdk/v1/ so unsealed plain-JSON scripts never pass as
+  # low-risk invisible challenges.
+  UnsealedSignalsScore: 0
 
 # Each solve and verify event also goes onto a per-app Redis queue that the
 # admin console moves into the database (事件 → 检索); the gateway itself never

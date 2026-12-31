@@ -2,10 +2,19 @@ package logic
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"math"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -559,6 +568,165 @@ func TestAutoStartDesktopTouch(t *testing.T) {
 		v, _ := h.verify(out.Token, "slide", "r-"+strconv.FormatBool(want))
 		if got := slices.Contains(v.RiskReasons, risk.ReasonDesktopTouch); got != want {
 			t.Errorf("%s: %v", ua, v.RiskReasons)
+		}
+	}
+}
+
+func sealForTest(t *testing.T, bucket, keyHex, appKey, action string, sig *risk.Signals) string {
+	t.Helper()
+	key, err := hex.DecodeString(keyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := []byte("0123456789ab")
+	cipherText := make([]byte, len(plain))
+	var blockIn [28]byte
+	copy(blockIn[:12], "bg-seal-enc\x00")
+	copy(blockIn[12:24], nonce)
+	for off, counter := 0, uint32(0); off < len(plain); off, counter = off+32, counter+1 {
+		binary.BigEndian.PutUint32(blockIn[24:28], counter)
+		m := hmac.New(sha256.New, key)
+		m.Write(blockIn[:])
+		stream := m.Sum(nil)
+		end := min(len(plain), off+32)
+		for i := off; i < end; i++ {
+			cipherText[i] = plain[i] ^ stream[i-off]
+		}
+	}
+	header := "v1." + bucket + "." + base64.RawURLEncoding.EncodeToString(nonce) + "." + base64.RawURLEncoding.EncodeToString(cipherText)
+	m := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(m, "bg-seal-mac\x00%s\x00%d:%s\x00%d:%s", header, len(appKey), appKey, len(action), action)
+	return header + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+func TestRotatingSignalSealingAndUnsealedPenalty(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	h.g.Settings.UnsealedSignalsScore = 30
+	ctx := context.Background()
+
+	bucket, keyHex := h.g.SignalSeal()
+	unixHour := h.clock.Unix() / 3600
+	if bucket != strconv.FormatInt(unixHour, 10) {
+		t.Fatalf("bucket = %s, want %d", bucket, unixHour)
+	}
+	wantKey, err := hkdf.Key(sha256.New, h.g.Settings.SignalSealKey, nil, "botguard sdk signal seal v1\x00"+bucket, 32)
+	if err != nil || keyHex != hex.EncodeToString(wantKey) {
+		t.Fatalf("HKDF key mismatch: got %s, want %x (%v)", keyHex, wantKey, err)
+	}
+
+	// Sealed clean signals stay low-risk (invisible) even when UnsealedSignalsScore=30.
+	sealed := sealForTest(t, bucket, keyHex, appA, "adaptive", clean())
+	c, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: h.ip, SignalsSealed: sealed, Widget: "0.5.1"})
+	if err != nil || c.Kind != domain.KindInvisible {
+		t.Fatalf("sealed adaptive: %+v %v", c, err)
+	}
+	nonces, _ := pow.Solve(c.Algorithm, c.ChallengeID, c.Params)
+	sol, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: c.Challenge, Nonces: nonces, Origin: originA, ClientIP: h.ip, SignalsSealed: sealed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := h.verify(sol.Token, "adaptive", "r-sealed-ok")
+	if err != nil || !v.Success || v.RiskLevel != risk.LevelLow || len(v.RiskReasons) != 0 {
+		t.Fatalf("sealed verify: %+v %v", v, err)
+	}
+
+	// Plain signals without seal add UnsealedSignalsScore once (30 -> medium -> slider) + UNSEALED_SIGNALS.
+	cPlain, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: h.ip, Signals: clean()})
+	if err != nil || cPlain.Kind != domain.KindSlider {
+		t.Fatalf("plain signals must escalate to medium puzzle: %+v %v", cPlain, err)
+	}
+	h.clock = h.clock.Add(2 * time.Second)
+	noncesPlain, _ := pow.Solve(cPlain.Algorithm, cPlain.ChallengeID, cPlain.Params)
+	// Keyboard drag (+15): 30 + 15 = 45 (still medium, proving UnsealedSignalsScore is not double-charged on solve).
+	kbSignals := clean()
+	kbSignals.PointerType = risk.PointerKeyboard
+	solPlain, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: cPlain.Challenge, Nonces: noncesPlain, Origin: originA, ClientIP: h.ip,
+		Answer: &SliderAnswer{X: answerX, Trajectory: [][3]float64{{0, 0, 0}, {400, answerX, 0}}}, Signals: kbSignals,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vPlain, _ := h.verify(solPlain.Token, "adaptive", "r-plain-unsealed")
+	if !slices.Contains(vPlain.RiskReasons, risk.ReasonUnsealedSignals) || vPlain.RiskLevel != risk.LevelMedium {
+		t.Fatalf("plain unsealed verify: %+v", vPlain)
+	}
+
+	// Previous hour (unixHour-1) still accepted; two hours later (unixHour+2) rejected as NO_SIGNALS.
+	h.clock = h.clock.Add(50 * time.Minute)
+	cPrev, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: h.ip, SignalsSealed: sealed})
+	if err != nil || cPrev.Kind != domain.KindInvisible {
+		t.Fatalf("previous hour bucket must still open: %+v %v", cPrev, err)
+	}
+
+	// Wrong action binding or expired bucket without plain signals is treated as nil signals (NO_SIGNALS).
+	wrongAction := sealForTest(t, bucket, keyHex, appA, "login", clean())
+	cBadBind, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: h.ip, SignalsSealed: wrongAction})
+	if err != nil || cBadBind.Kind != domain.KindSlider {
+		t.Fatalf("wrong action seal must fall back to nil signals: %+v %v", cBadBind, err)
+	}
+	h.clock = h.clock.Add(2 * time.Hour)
+	cExpired, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: h.ip, SignalsSealed: sealed})
+	if err != nil || cExpired.Kind != domain.KindSlider {
+		t.Fatalf("2h old seal must expire to nil signals: %+v %v", cExpired, err)
+	}
+}
+
+func TestWorkerMismatchCounterAndVerifyClientIP(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+
+	wm := clean()
+	wm.WorkerMismatch = true
+	c := h.issueFor(t, "adaptive", wm, false)
+	if c.Kind != domain.KindSlider {
+		t.Fatalf("worker mismatch (45) must require puzzle: %s", c.Kind)
+	}
+	hours, err := h.g.Stats.Hours(ctx, 1, h.clock, h.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := hours[0].Counts
+	if counts["reason:"+risk.ReasonWorkerMismatch] != 1 || counts[FieldCombo+":"+risk.ComboWorkerNoWebdriver] != 1 || counts[FieldSignalsFlagged] != 1 {
+		t.Fatalf("worker mismatch counters: %v", counts)
+	}
+
+	// Solve from 192.0.2.10, verify with same /24, different /24, and bad client_ip.
+	tok1 := h.token(t)
+	inSame := signed(keyA, secretA, h.clock, appA, tok1, "login", "r-ip-same")
+	inSame.UserIPRaw = "192.0.2.250"
+	vSame, err := h.g.Verify(ctx, inSame)
+	if err != nil || !vSame.Success || slices.Contains(vSame.RiskReasons, risk.ReasonVerifyIPChanged) {
+		t.Fatalf("same /24: %+v %v", vSame, err)
+	}
+
+	tok2 := h.token(t)
+	inDiff := signed(keyA, secretA, h.clock, appA, tok2, "login", "r-ip-diff")
+	inDiff.UserIPRaw = "198.51.100.42"
+	vDiff, err := h.g.Verify(ctx, inDiff)
+	if err != nil || !vDiff.Success || !slices.Contains(vDiff.RiskReasons, risk.ReasonVerifyIPChanged) || vDiff.RiskLevel != risk.LevelMedium {
+		// issue(t) had no signals -> NO_SIGNALS (40, medium); VERIFY_IP_CHANGED weight 0 keeps medium.
+		t.Fatalf("different /24: %+v %v", vDiff, err)
+	}
+
+	// Reusing request_id with a different visitor network must conflict.
+	inConflict := signed(keyA, secretA, h.clock, appA, tok2, "login", "r-ip-diff")
+	inConflict.UserIPRaw = "192.0.2.10"
+	if _, err := h.g.Verify(ctx, inConflict); code(err) != "IDEMPOTENCY_CONFLICT" {
+		t.Fatalf("different client_ip with same request_id: %v", err)
+	}
+
+	for _, badIP := range []string{"not-an-ip", "192.0.2.1:8080", "fe80::1%eth0", strings.Repeat("1", 65)} {
+		inBad := signed(keyA, secretA, h.clock, appA, tok1, "login", "r-bad-ip")
+		inBad.UserIPRaw = badIP
+		if _, err := h.g.Verify(ctx, inBad); code(err) != "INVALID_REQUEST" {
+			t.Errorf("bad client_ip %q accepted: %v", badIP, err)
 		}
 	}
 }

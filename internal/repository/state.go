@@ -31,8 +31,9 @@ var ErrIdempotencyConflict = errors.New("request_id reused with a different requ
 //
 // KEYS[1] result key, KEYS[2] token key
 // ARGV[1] request digest, ARGV[2] now, ARGV[3] result ttl, ARGV[4] action,
-// ARGV[5] forced rejection reason or ”, ARGV[6..] allowed origin patterns,
-// matched as domain.OriginMatches does
+// ARGV[5] forced rejection reason or ”, ARGV[6] visitor network prefix from
+// verify client_ip or ”, ARGV[7..] allowed origin patterns, matched as
+// domain.OriginMatches does
 //
 // A pass is PASS:verified_at:kind:level:reasons:origin; origin is last since
 // it contains colons.
@@ -50,7 +51,7 @@ local function finish(outcome)
   return {'NEW', outcome}
 end
 if ARGV[5] ~= '' then return finish(ARGV[5]) end
-local t = redis.call('HMGET', KEYS[2], 'action', 'origin', 'exp', 'consumed', 'kind', 'level', 'reasons')
+local t = redis.call('HMGET', KEYS[2], 'action', 'origin', 'exp', 'consumed', 'kind', 'level', 'reasons', 'prefix')
 if not t[1] then return finish('TOKEN_INVALID') end
 if t[4] == '1' then return finish('TOKEN_CONSUMED') end
 if tonumber(t[3]) <= tonumber(ARGV[2]) then return finish('TOKEN_EXPIRED') end
@@ -63,17 +64,26 @@ local function matches(p, o)
   return #o > #prefix + #suffix and string.sub(o, 1, #prefix) == prefix and string.sub(o, -#suffix) == suffix
 end
 local allowed = false
-for i = 6, #ARGV do
+for i = 7, #ARGV do
   if matches(ARGV[i], t[2]) then allowed = true break end
 end
 if not allowed then return finish('ORIGIN_NOT_ALLOWED') end
 redis.call('HSET', KEYS[2], 'consumed', '1')
-return finish('PASS:' .. ARGV[2] .. ':' .. (t[5] or '') .. ':' .. (t[6] or '') .. ':' .. (t[7] or '') .. ':' .. t[2])
+local reasons = t[7] or ''
+local tprefix = t[8] or ''
+if ARGV[6] ~= '' and tprefix ~= '' and tprefix ~= 'unknown' and ARGV[6] ~= tprefix then
+  if reasons == '' then
+    reasons = 'VERIFY_IP_CHANGED'
+  else
+    reasons = reasons .. ',VERIFY_IP_CHANGED'
+  end
+end
+return finish('PASS:' .. ARGV[2] .. ':' .. (t[5] or '') .. ':' .. (t[6] or '') .. ':' .. reasons .. ':' .. t[2])
 `
 
 const putTokenScript = `
 redis.call('HSET', KEYS[1], 'action', ARGV[1], 'origin', ARGV[2], 'exp', ARGV[3], 'consumed', '0',
-  'kind', ARGV[5], 'level', ARGV[6], 'reasons', ARGV[7])
+  'kind', ARGV[5], 'level', ARGV[6], 'reasons', ARGV[7], 'prefix', ARGV[8])
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 return 1
 `
@@ -194,6 +204,9 @@ type TokenRecord struct {
 	Kind      string
 	RiskLevel string
 	Reasons   []string
+	// Prefix is the solver's network prefix (IPv4 /24, IPv6 /48), compared
+	// against verify's optional client_ip.
+	Prefix string
 }
 
 // PutToken keeps the record for keyTTL (longer than the logical expiry) so
@@ -201,7 +214,7 @@ type TokenRecord struct {
 func (s *State) PutToken(ctx context.Context, appID int64, tokenHash string, rec TokenRecord, keyTTL time.Duration) error {
 	_, err := s.rds.EvalCtx(ctx, putTokenScript, []string{tokenKey(appID, tokenHash)},
 		rec.Action, rec.Origin, strconv.FormatInt(rec.ExpiresAt, 10), strconv.Itoa(ceilSeconds(keyTTL)),
-		rec.Kind, rec.RiskLevel, strings.Join(rec.Reasons, ","))
+		rec.Kind, rec.RiskLevel, strings.Join(rec.Reasons, ","), rec.Prefix)
 	return err
 }
 
@@ -211,6 +224,7 @@ type ConsumeInput struct {
 	RequestDigest  string
 	TokenHash      string
 	Action         string
+	UserPrefix     string
 	AllowedOrigins []string
 	// Forced records this rejection without touching the token, for tokens
 	// rejected before lookup (malformed, other app). It still goes through
@@ -223,7 +237,7 @@ type ConsumeInput struct {
 // Consume returns the stored outcome (PassPrefix+verified_at or a reason) and
 // whether it was replayed from an earlier identical request.
 func (s *State) Consume(ctx context.Context, in ConsumeInput) (outcome string, replayed bool, err error) {
-	args := []any{in.RequestDigest, strconv.FormatInt(in.Now, 10), strconv.Itoa(ceilSeconds(in.ResultTTL)), in.Action, in.Forced}
+	args := []any{in.RequestDigest, strconv.FormatInt(in.Now, 10), strconv.Itoa(ceilSeconds(in.ResultTTL)), in.Action, in.Forced, in.UserPrefix}
 	for _, o := range in.AllowedOrigins {
 		args = append(args, o)
 	}
