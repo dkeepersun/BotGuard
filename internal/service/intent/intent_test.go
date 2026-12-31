@@ -1,8 +1,12 @@
 package intent
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -180,5 +184,104 @@ func TestExpiryWindowAndClockSkew(t *testing.T) {
 		if _, err := Sign("app_demo_123", "sid_demo_12345", []byte("secret"), "login", "alice", badTTL, now); err == nil {
 			t.Errorf("Sign accepted ttl %v", badTTL)
 		}
+	}
+}
+
+func TestIntentTicketV1Fixture(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "api", "fixtures", "intent-ticket-v1.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", fixturePath, err)
+	}
+	goSDKCopy := filepath.Join("..", "..", "..", "packages", "go", "testdata", "intent-ticket-v1.json")
+	if sdkRaw, err := os.ReadFile(goSDKCopy); err != nil {
+		t.Fatalf("read %s: %v", goSDKCopy, err)
+	} else if !bytes.Equal(raw, sdkRaw) {
+		t.Fatalf("%s differs from %s", goSDKCopy, fixturePath)
+	}
+
+	var doc struct {
+		Version string `json:"version"`
+		Scheme  string `json:"scheme"`
+		Prefix  string `json:"prefix"`
+		Cases   []struct {
+			Name             string `json:"name"`
+			Valid            bool   `json:"valid"`
+			AppKey           string `json:"app_key"`
+			SecretID         string `json:"secret_id"`
+			SecretKey        string `json:"secret_key"`
+			Action           string `json:"action"`
+			Subject          string `json:"subject"`
+			SubjectUTF8Bytes int    `json:"subject_utf8_bytes"`
+			Now              int64  `json:"now"`
+			TTLSeconds       int64  `json:"ttl_seconds"`
+			Exp              int64  `json:"exp"`
+			IntentHash       string `json:"intent_hash"`
+			Canonical        string `json:"canonical"`
+			MAC              string `json:"mac"`
+			Ticket           string `json:"ticket"`
+			ErrorCode        string `json:"error_code"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	if doc.Version != "v1" || doc.Scheme != Scheme || doc.Prefix != Prefix {
+		t.Fatalf("fixture header mismatch: version=%q scheme=%q prefix=%q", doc.Version, doc.Scheme, doc.Prefix)
+	}
+	if len(doc.Cases) == 0 {
+		t.Fatal("fixture contains no cases")
+	}
+
+	for _, tc := range doc.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			now := time.Unix(tc.Now, 0)
+			ttl := time.Duration(tc.TTLSeconds) * time.Second
+			gotTicket, err := Sign(tc.AppKey, tc.SecretID, []byte(tc.SecretKey), tc.Action, tc.Subject, ttl, now)
+			if !tc.Valid {
+				if err == nil {
+					t.Fatalf("expected invalid case %q (%s) to fail, got ticket %q", tc.Name, tc.ErrorCode, gotTicket)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Sign failed: %v", err)
+			}
+			if len(tc.Subject) != tc.SubjectUTF8Bytes {
+				t.Fatalf("subject byte length = %d, fixture says %d", len(tc.Subject), tc.SubjectUTF8Bytes)
+			}
+			gotHash, err := HashSubject(tc.Subject)
+			if err != nil {
+				t.Fatalf("HashSubject: %v", err)
+			}
+			if gotHash != tc.IntentHash {
+				t.Fatalf("intent_hash = %q, want %q", gotHash, tc.IntentHash)
+			}
+			expStr := strconv.FormatInt(tc.Exp, 10)
+			gotCanon := Canonical(tc.AppKey, tc.Action, expStr, gotHash)
+			if gotCanon != tc.Canonical {
+				t.Fatalf("canonical = %q, want %q", gotCanon, tc.Canonical)
+			}
+			gotMAC := SignMAC([]byte(tc.SecretKey), gotCanon)
+			if gotMAC != tc.MAC || !EqualMAC([]byte(tc.SecretKey), gotCanon, tc.MAC) {
+				t.Fatalf("mac = %q, want %q", gotMAC, tc.MAC)
+			}
+			if gotTicket != tc.Ticket {
+				t.Fatalf("ticket = %q, want %q", gotTicket, tc.Ticket)
+			}
+			parsed, err := Parse(tc.Ticket)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", tc.Ticket, err)
+			}
+			if parsed.SecretID != tc.SecretID || parsed.Exp != tc.Exp || parsed.IntentHash != tc.IntentHash || parsed.MAC != tc.MAC {
+				t.Fatalf("parsed = %+v", parsed)
+			}
+			if !parsed.ValidWindow(now, 0) {
+				t.Fatalf("ValidWindow rejected valid fixture ticket exp=%d at now=%d", parsed.Exp, tc.Now)
+			}
+			if !parsed.Verify([]byte(tc.SecretKey), tc.AppKey, tc.Action) {
+				t.Fatal("Verify rejected valid fixture ticket")
+			}
+		})
 	}
 }
