@@ -136,6 +136,135 @@ if (!function_exists('env')) {
 $cfg = require __DIR__ . '/../config/botguard.php';
 $check('config defaults send_client_ip and reject_ip_change to false', ($cfg['send_client_ip'] ?? null) === false && ($cfg['reject_ip_change'] ?? null) === false);
 
+// Shared cross-language /v1/verify outcome contract fixtures (verify() + passes()).
+final class RawFixtureTransport implements TransportInterface {
+    public int $calls = 0;
+    public function __construct(private int $status, private array $headers, private string $body) {}
+    public function post(string $url, array $headers, string $body): Response {
+        $this->calls++;
+        return new Response($this->status, $this->headers, $this->body);
+    }
+}
+$outcomeSuite = json_decode((string) file_get_contents(__DIR__ . '/../../../api/fixtures/verify-outcomes-v1.json'), true);
+$check('verify-outcomes-v1.json loads', is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 20);
+$fReq = $outcomeSuite['request'];
+foreach ($outcomeSuite['cases'] as $tc) {
+    $caseName = $tc['name'];
+    $respSpec = $tc['response'];
+    $exp = $tc['expect'];
+    $normHeaders = array_change_key_case($respSpec['headers'] ?? [], CASE_LOWER);
+    $nonRetryable = $exp['outcome'] === 'caller_error'
+        || ($exp['outcome'] === 'unknown' && (($exp['protocol'] ?? false) === true || ($exp['status'] ?? 0) === 429));
+
+    $mkGuard = function (array $accept = [], bool $rejectIpChange = false) use ($fReq, $respSpec, $normHeaders, $nonRetryable): array {
+        $tr = new RawFixtureTransport((int) $respSpec['status'], $normHeaders, (string) $respSpec['body']);
+        $cl = new Client('https://gw.example', 'key_test_1', 'secret', [
+            'app_key' => $fReq['app_key'],
+            'transport' => $tr,
+            'retries' => $nonRetryable ? 2 : 0,
+        ]);
+        $lg = new Log();
+        return [new BotGuard($cl, $lg, $accept, [], null, $rejectIpChange), $tr, $lg];
+    };
+
+    [$guardVerify, $trVerify] = $mkGuard();
+    $caught = null;
+    $res = null;
+    try {
+        $res = $guardVerify->verify($fReq['token'], $fReq['action'], $fReq['request_id']);
+    } catch (\Throwable $e) {
+        $caught = $e;
+    }
+
+    [$guardPasses, , $logPasses] = $mkGuard();
+    $boolPass = $guardPasses->passes($fReq['token'], $fReq['action']);
+
+    switch ($exp['outcome']) {
+        case 'passed':
+            $wantDefaultPass = $exp['step_up'] === null;
+            $check(
+                "fixture [$caseName]: verify() + passes()",
+                $caught === null
+                && $trVerify->calls === 1
+                && $res !== null
+                && $res->passed()
+                && $res->appKey === $fReq['app_key']
+                && $res->action === $fReq['action']
+                && $res->requestId === $fReq['request_id']
+                && $res->verifiedAt === $exp['verified_at']
+                && $res->challengeKind === $exp['challenge_kind']
+                && $res->riskLevel === $exp['risk_level']
+                && $res->riskReasons === $exp['risk_reasons']
+                && $res->origin === $exp['origin']
+                && $res->stepUp() === $exp['step_up']
+                && BotGuard::stepUp($res) === $exp['step_up']
+                && $res->ipChanged() === $exp['ip_changed']
+                && $boolPass === $wantDefaultPass
+                && $guardPasses->lastStepUp() === $exp['step_up'],
+            );
+            if ($exp['ip_changed']) {
+                [$guardStrict] = $mkGuard(['fallback' => true, 'degraded' => true, 'high_risk' => true], true);
+                $check("fixture [$caseName]: reject_ip_change refuses pass", $guardStrict->passes($fReq['token'], $fReq['action']) === false);
+            }
+            break;
+
+        case 'rejected':
+            $check(
+                "fixture [$caseName]: verify() + passes()",
+                $caught === null
+                && $trVerify->calls === 1
+                && $res !== null
+                && !$res->passed()
+                && $res->rejected()
+                && $res->reason === $exp['reason']
+                && $res->requestId === $fReq['request_id']
+                && $res->stepUp() === null
+                && $res->ipChanged() === false
+                && $boolPass === false
+                && $guardPasses->lastStepUp() === null
+                && $logPasses->lines === [],
+            );
+            break;
+
+        case 'caller_error':
+            $check(
+                "fixture [$caseName]: verify() + passes()",
+                $res === null
+                && $trVerify->calls === 1
+                && $caught instanceof \BotGuard\Exception\CallerErrorException
+                && !($caught instanceof \BotGuard\Exception\UnknownResultException)
+                && $caught->httpStatus === $exp['status']
+                && $caught->errorCode === $exp['code']
+                && $caught->requestId === $fReq['request_id']
+                && $boolPass === false
+                && $guardPasses->lastStepUp() === null
+                && str_contains(implode("\n", $logPasses->lines), 'error: '),
+            );
+            break;
+
+        case 'unknown':
+            $isProto = $caught instanceof \BotGuard\Exception\ProtocolException;
+            $check(
+                "fixture [$caseName]: verify() + passes()",
+                $res === null
+                && $trVerify->calls === 1
+                && $caught instanceof \BotGuard\Exception\UnknownResultException
+                && $isProto === $exp['protocol']
+                && $caught->httpStatus === $exp['status']
+                && $caught->errorCode === $exp['code']
+                && $caught->retryAfter === $exp['retry_after_seconds']
+                && $caught->requestId === $fReq['request_id']
+                && $boolPass === false
+                && $guardPasses->lastStepUp() === null
+                && str_contains(implode("\n", $logPasses->lines), 'error: '),
+            );
+            break;
+
+        default:
+            $check("fixture [$caseName]: known outcome", false);
+    }
+}
+
 echo $fails ? "$fails FAILED\n" : "all passed\n";
 exit($fails ? 1 : 0);
 }

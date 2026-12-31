@@ -33,6 +33,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: make check
       - run: shellcheck -S warning scripts/install.sh scripts/botguard.sh scripts/release.sh scripts/build-repo.sh scripts/test/*.sh deploy/nfpm/*.sh
       # macOS 的 bash 3.2 在非 UTF-8 环境下把 "$VAR（" 里全角字符的字节读成变量名的一部分，
@@ -51,6 +54,7 @@ jobs:
       - run: composer validate --strict --no-check-publish packages/php/composer.json
       - run: composer validate --strict --no-check-publish packages/laravel/composer.json
       - run: cd packages/browser && npm publish --dry-run
+      - run: cd packages/node && npm publish --dry-run
 
   # The Go SDK promises Go >= 1.22; the main job runs the server's Go only.
   # The adapters resolve the core through packages/go/go.work.
@@ -86,6 +90,33 @@ jobs:
       - run: php packages/php/tests/run.php
       - run: php packages/laravel/tests/stepup.php
       - run: find packages/php packages/laravel -name '*.php' -print0 | xargs -0 -n1 php -l
+
+  # The Node.js SDK promises Node.js >= 18; the main job runs 22 only.
+  node-sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["18", "22"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test packages/node/test/*.test.mjs
+
+  # The Python SDK promises Python >= 3.10; the main job runs 3.12 only.
+  python-sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=packages/python/src python3 -B -W error -m unittest discover -s packages/python/tests
+      - run: python3 -m compileall -q packages/python/src
 
   # The installation methods end to end on a fresh runner (systemd, sudo, no
   # Redis; macOS is in install-macos.yml): packages and the image are built from

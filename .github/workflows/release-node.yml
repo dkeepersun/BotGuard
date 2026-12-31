@@ -1,0 +1,98 @@
+# Stages @botguard/node on npm when a tag node-vX.Y.Z is pushed; a
+# maintainer then approves it with 2FA (npm stage approve, or npmjs.com)
+# before it becomes public. Uses npm Trusted Publishing (OIDC): no token is
+# stored in this repository, and the trust relationship only needs the
+# "stage publish" permission, npm's default and recommendation, so a
+# compromised workflow cannot publish on its own.
+# One-time setup on npmjs.com, after the first manual publish: package
+# settings -> Trusted Publisher -> GitHub Actions, repository
+# dkeepersun/BotGuard, workflow release-node.yml (docs/release.md).
+# The same tarball also goes on a draft GitHub Release, so the package can be
+# installed by URL when the npm registry is down. It is a draft until the npm
+# version is approved, and never "Latest": scripts/install.sh and
+# scripts/botguard.sh find the server version through releases/latest.
+name: release-node
+
+on:
+  push:
+    tags: ["node-v*"]
+
+permissions:
+  contents: write # draft GitHub Release with the tarball
+  id-token: write # Trusted Publishing and provenance
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/node
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Tag must match package.json version
+        run: test "node-v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
+      # npm stage publish needs npm >= 11.15.0; Node 22 ships npm 10.
+      - run: npm install -g npm@11.21.1
+      - run: npm test
+      # Pack once: npm and the GitHub Release get the very same file.
+      - name: Pack
+        id: pack
+        run: |
+          file=$(npm pack --silent | tail -1)
+          sha256sum "$file" > "$file.sha256"
+          {
+            echo "file=$file"
+            echo "shasum=$(sha1sum "$file" | cut -d' ' -f1)"
+            echo "sha256=$(cut -d' ' -f1 "$file.sha256")"
+          } >> "$GITHUB_OUTPUT"
+      - run: npm stage publish "./${{ steps.pack.outputs.file }}" --provenance --access public
+      - name: Draft GitHub Release with the same tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: ${{ steps.pack.outputs.file }}
+          SHA256: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          version="${GITHUB_REF_NAME#node-v}"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${FILE}"
+          cat > notes.md <<EOF
+          @botguard/node ${version}，与 npm 上的同版本是同一个文件（SHA-256 \`${SHA256}\`）。
+
+          npm 不可用时可以直接按地址安装（npm、pnpm、yarn 都支持）：
+
+          \`\`\`bash
+          npm install ${url} --allow-remote=root
+          \`\`\`
+
+          npm 12 起默认不允许从网址安装（\`EALLOWREMOTE\`），需要加 \`--allow-remote=root\`；之后的 \`npm install\` / \`npm ci\` 也要带上，建议在项目的 \`.npmrc\` 里写一行 \`allow-remote=root\`。npm 11 及以下、pnpm、yarn 不需要。
+          EOF
+          gh release create "$GITHUB_REF_NAME" "$FILE" "$FILE.sha256" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --latest=false --title "@botguard/node ${version}" --notes-file notes.md
+      - name: How to approve
+        env:
+          SHASUM: ${{ steps.pack.outputs.shasum }}
+        run: |
+          {
+            echo "### @botguard/node ${GITHUB_REF_NAME#node-v} 已暂存，还没有公开"
+            echo
+            echo "打包的 shasum：\`${SHASUM}\`，批准前用 npm stage view 核对。"
+            echo
+            echo '1. 用有写权限的账号批准 npm 版本（需要 2FA，npm ≥ 11.15.0），也可以在 npmjs.com 上批准：'
+            echo
+            echo '```bash'
+            echo 'npm stage list @botguard/node'
+            echo 'npm stage view <stage-id>     # 核对版本和 shasum'
+            echo 'npm stage approve <stage-id>'
+            echo '```'
+            echo
+            echo '2. 批准后发布 GitHub Release 草稿（不能设为 Latest，安装脚本靠 releases/latest 找服务端版本）：'
+            echo
+            echo '```bash'
+            echo "gh release edit ${GITHUB_REF_NAME} --repo ${GITHUB_REPOSITORY} --draft=false --latest=false"
+            echo '```'
+            echo
+            echo '拒绝 npm 版本时，删掉草稿：`gh release delete '"${GITHUB_REF_NAME}"' --repo '"${GITHUB_REPOSITORY}"' --yes`'
+          } >> "$GITHUB_STEP_SUMMARY"

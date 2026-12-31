@@ -349,5 +349,88 @@ $dump = ob_get_clean() . print_r($secretClient, true) . print_r(['nested' => $se
 check(!str_contains($dump, 'TOP-SECRET-KEY-42') && str_contains($dump, '[REDACTED]') && str_contains($dump, 'sid_demo1234'), '__debugInfo hides secret_key');
 check(!str_contains((string) file_get_contents(__DIR__ . '/../src/Transport/CurlTransport.php'), 'curl_close('), 'no curl_close');
 
+// Shared cross-language /v1/verify outcome contract fixtures.
+$outcomeSuite = json_decode((string) file_get_contents(__DIR__ . '/../../../api/fixtures/verify-outcomes-v1.json'), true);
+check(is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 20, 'verify-outcomes-v1.json loads');
+$fixtureReq = new VerifyRequest(
+    $outcomeSuite['request']['app_key'],
+    $outcomeSuite['request']['token'],
+    $outcomeSuite['request']['action'],
+    $outcomeSuite['request']['request_id'],
+);
+foreach ($outcomeSuite['cases'] as $tc) {
+    $caseName = $tc['name'];
+    $respSpec = $tc['response'];
+    $exp = $tc['expect'];
+    $normHeaders = array_change_key_case($respSpec['headers'] ?? [], CASE_LOWER);
+    $nonRetryable = $exp['outcome'] === 'caller_error'
+        || ($exp['outcome'] === 'unknown' && (($exp['protocol'] ?? false) === true || ($exp['status'] ?? 0) === 429));
+    [$ft, $fc] = $mk([new Response((int) $respSpec['status'], $normHeaders, (string) $respSpec['body'])], $nonRetryable ? 2 : 0);
+    $got = outcome(fn() => $fc->verify($fixtureReq));
+    check(count($ft->calls) === 1, "fixture [$caseName]: single request");
+
+    switch ($exp['outcome']) {
+        case 'passed':
+            check(
+                $got instanceof VerifyResult
+                && $got->passed()
+                && !$got->rejected()
+                && $got->reason === null
+                && $got->appKey === $fixtureReq->appKey
+                && $got->action === $fixtureReq->action
+                && $got->requestId === $fixtureReq->requestId
+                && $got->verifiedAt === $exp['verified_at']
+                && $got->challengeKind === $exp['challenge_kind']
+                && $got->riskLevel === $exp['risk_level']
+                && $got->riskReasons === $exp['risk_reasons']
+                && $got->origin === $exp['origin']
+                && $got->stepUp() === $exp['step_up']
+                && $got->ipChanged() === $exp['ip_changed'],
+                "fixture [$caseName]: passed outcome matches contract",
+            );
+            break;
+
+        case 'rejected':
+            check(
+                $got instanceof VerifyResult
+                && !$got->passed()
+                && $got->rejected()
+                && $got->reason === $exp['reason']
+                && $got->requestId === $fixtureReq->requestId
+                && $got->stepUp() === null
+                && $got->ipChanged() === false,
+                "fixture [$caseName]: rejected outcome matches contract",
+            );
+            break;
+
+        case 'caller_error':
+            check(
+                $got instanceof CallerErrorException
+                && !($got instanceof UnknownResultException)
+                && $got->httpStatus === $exp['status']
+                && $got->errorCode === $exp['code']
+                && $got->requestId === $fixtureReq->requestId,
+                "fixture [$caseName]: caller_error outcome matches contract",
+            );
+            break;
+
+        case 'unknown':
+            $isProto = $got instanceof ProtocolException;
+            check(
+                $got instanceof UnknownResultException
+                && $isProto === $exp['protocol']
+                && $got->httpStatus === $exp['status']
+                && $got->errorCode === $exp['code']
+                && $got->retryAfter === $exp['retry_after_seconds']
+                && $got->requestId === $fixtureReq->requestId,
+                "fixture [$caseName]: unknown outcome matches contract",
+            );
+            break;
+
+        default:
+            check(false, "fixture [$caseName]: unknown expected outcome {$exp['outcome']}");
+    }
+}
+
 echo $failures === 0 ? "OK ($count checks)\n" : "FAILED $failures of $count\n";
 exit($failures === 0 ? 0 : 1);
