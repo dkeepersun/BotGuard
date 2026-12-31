@@ -32,12 +32,14 @@ func TestInSyncWithBrowserPackage(t *testing.T) {
 }
 
 func TestHandlerHeaders(t *testing.T) {
-	w := httptest.NewRecorder()
-	Handler("load.js")(w, httptest.NewRequest("GET", "/sdk/v1/load.js", nil))
-	if w.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "*" || w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
-		t.Fatalf("%d %v", w.Code, w.Header())
+	for _, name := range []string{"load.js", "argon2id.js", "solver.js", "worker.js", "botguard.js"} {
+		w := httptest.NewRecorder()
+		Handler(name)(w, httptest.NewRequest("GET", "/sdk/v1/"+name, nil))
+		if w.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "*" || w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
+			t.Fatalf("%s: %d %v", name, w.Code, w.Header())
+		}
 	}
-	w = httptest.NewRecorder()
+	w := httptest.NewRecorder()
 	Handler("nope.js")(w, httptest.NewRequest("GET", "/sdk/v1/nope.js", nil))
 	if w.Code != 404 {
 		t.Fatalf("missing file: %d", w.Code)

@@ -1,7 +1,7 @@
 // node --test packages/browser/test/*.test.mjs
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { $, flush, gateway, setup, solveAll, solutions, state, teardown, tick, widget } from './harness.mjs';
+import { $, flush, gateway, layout, setup, solveAll, solutions, state, teardown, tick, widget } from './harness.mjs';
 
 beforeEach(setup);
 afterEach(teardown);
@@ -133,4 +133,59 @@ test('grid kinds: clicks toggle cells, Confirm submits every toggle with its mov
   await flush();
   assert.equal($(el, '.cells').hidden, true);
   assert.equal($(el, '.confirm').hidden, true);
+});
+
+test('click and grid kinds record downsampled image-scaled pointer path, cap at 120, and clear on reset', async () => {
+  gateway.kind = 'click_shape';
+  layout.stageWidth = 160; // half of 320x200 image -> client (x, y) scales by 2x
+  const el = widget();
+  el.verify().catch(() => {});
+  await flush();
+  const stage = $(el, '.cstage');
+  const clear = $(el, '.clear');
+
+  // Initial moves + click, then clear: pre-clear path must be wiped.
+  pointer(stage, 'pointermove', 10, 15, 100);
+  pointer(stage, 'pointermove', 30, 40, 130);
+  pointer(stage, 'pointerdown', 30, 40, 200);
+  clear.click();
+
+  // Sub-16ms moves (505, 515) must be skipped; >=16ms moves recorded and scaled 2x.
+  pointer(stage, 'pointermove', 20, 25, 500);
+  pointer(stage, 'pointermove', 22, 26, 505); // +5 ms (< 16 ms): skipped
+  pointer(stage, 'pointermove', 24, 27, 515); // +15 ms (< 16 ms): skipped
+  pointer(stage, 'pointermove', 25, 30, 516); // +16 ms: kept -> (50, 60)
+  pointer(stage, 'pointerdown', 30, 35, 600);
+  pointer(stage, 'pointermove', 80, 60, 900); // kept -> (160, 120)
+  pointer(stage, 'pointerdown', 100, 75, 1200);
+  tick(300);
+  await solveAll();
+
+  const clickAns = solutions()[0].body.answer;
+  assert.equal(clickAns.path.length, 3);
+  assert.deepEqual(clickAns.path.map((p) => p.slice(1)), [[40, 50], [50, 60], [160, 120]]);
+  for (let i = 1; i < clickAns.path.length; i++) {
+    assert.ok(clickAns.path[i][0] - clickAns.path[i - 1][0] >= 16);
+  }
+  assert.deepEqual(clickAns.moves_between, [4, 1]);
+
+  // New grid puzzle after widget.reset(): old path is gone and 300 moves cap at <= 120 samples.
+  gateway.kind = 'grid_count';
+  layout.stageWidth = 320;
+  el.reset();
+  el.verify().catch(() => {});
+  await flush();
+  for (let i = 0; i < 300; i++) {
+    pointer(stage, 'pointermove', 10 + (i % 250), 20 + (i % 150), 1000 + i * 20);
+  }
+  pointer(stage, 'pointerdown', 50, 30, 7200);
+  $(el, '.confirm').click();
+  await solveAll();
+
+  const gridAns = solutions()[1].body.answer;
+  assert.ok(gridAns.path.length > 0 && gridAns.path.length <= 120, `path length ${gridAns.path.length}`);
+  assert.ok(gridAns.path[0][0] < gridAns.path.at(-1)[0]);
+  for (let i = 1; i < gridAns.path.length; i++) {
+    assert.ok(gridAns.path[i][0] - gridAns.path[i - 1][0] >= 16);
+  }
 });

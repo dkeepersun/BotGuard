@@ -55,11 +55,13 @@ export const VERSION = '0.5.1';
 const COOLDOWN_MS = 10_000;
 const MAX_POINTS = 400; // the gateway's slider.MaxPoints
 const MAX_GRID_CLICKS = 24; // the gateway's grid.MaxClicks
+const MAX_CLICK_PATH = 120; // downsampled pointer path cap for click and grid puzzles
 // Kinds answered with ordered clicks on the picture.
 const CLICK_KINDS = ['click_text', 'click_order', 'click_icon', 'click_shape', 'clock', 'spatial'];
 // Kinds answered by selecting cells of a grid, then confirming.
 const GRID_KINDS = ['grid_count', 'mirror'];
 const SAMPLE_MS = 8; // minimum spacing of trajectory samples
+const CLICK_PATH_MS = 16; // minimum spacing of click/grid pointer path samples
 const PROGRESS_MS = 100; // minimum spacing of progress repaints
 
 // Built-in texts by language; {name} takes an argument. Pages override any
@@ -406,6 +408,43 @@ function tokenTTL(sol) {
 }
 
 const round1 = (v) => Math.round(v * 10) / 10;
+
+// Downsampled pointer movements over a click or grid stage in image pixels
+// ([ms since panel shown, x, y], >= 16 ms spacing, capped at 120 samples).
+function clickPathTracker(stage, width, height, shownAt) {
+  let pts = [];
+  let gap = CLICK_PATH_MS;
+  const push = (sample) => {
+    const rect = stage.getBoundingClientRect();
+    const scale = rect.width / width;
+    if (!(scale > 0)) return;
+    const x = (sample.clientX - rect.left) / scale;
+    const y = (sample.clientY - rect.top) / scale;
+    if (!(x >= 0 && y >= 0 && x <= width && y <= height)) return;
+    const pt = [round1(sample.timeStamp - shownAt), round1(x), round1(y)];
+    const last = pts.at(-1);
+    if (last && pt[0] - last[0] < gap) return;
+    if (pts.length >= MAX_CLICK_PATH) {
+      pts = pts.filter((_, i) => i % 2 === 0);
+      gap *= 2;
+    }
+    pts.push(pt);
+  };
+  return {
+    record(e) {
+      if (e.isPrimary === false) return;
+      const samples = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      for (const s of samples.length ? samples : [e]) push(s);
+    },
+    clear() {
+      pts = [];
+      gap = CLICK_PATH_MS;
+    },
+    points() {
+      return pts;
+    },
+  };
+}
 
 // Accepts "320", "320px", "100%", "20rem": bare numbers mean pixels.
 function cssLength(v) {
@@ -1233,14 +1272,19 @@ export class BotGuardWidget extends ElementBase {
       let pointerType = '';
       let untrusted = false;
       let done = false;
+      const path = clickPathTracker(stage, c.width, c.height, shownAt);
       const reset = () => {
         clicks = [];
         movesBetween = [];
+        moves = 0;
+        path.clear();
         marks.replaceChildren();
       };
       const move = (e) => {
+        if (done) return;
         untrusted ||= !e.isTrusted;
         moves++;
+        path.record(e);
       };
       const down = (e) => {
         if (done || clicks.length >= c.targets) return;
@@ -1266,7 +1310,7 @@ export class BotGuardWidget extends ElementBase {
           // Let the last mark show before the panel turns into "checking".
           round.after(250, () => {
             cleanup();
-            resolve({ answer: { clicks, moves_between: movesBetween }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
+            resolve({ answer: { clicks, moves_between: movesBetween, path: path.points() }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
           });
         }
       };
@@ -1330,16 +1374,20 @@ export class BotGuardWidget extends ElementBase {
       let moves = 0;
       let pointerType = '';
       let untrusted = false;
+      const path = clickPathTracker(stage, g.width, g.height, shownAt);
       const selected = () => cells.filter((el) => el.classList.contains('on')).length;
       const reset = () => {
         clicks = [];
         movesBetween = [];
+        moves = 0;
+        path.clear();
         cells.forEach((el) => el.classList.remove('on'));
         confirm.disabled = true;
       };
       const move = (e) => {
         untrusted ||= !e.isTrusted;
         moves++;
+        path.record(e);
       };
       const down = (e) => {
         if (e.button > 0 || e.isPrimary === false || clicks.length >= MAX_GRID_CLICKS) return;
@@ -1361,7 +1409,7 @@ export class BotGuardWidget extends ElementBase {
       const submit = () => {
         if (!selected()) return;
         cleanup();
-        resolve({ answer: { clicks, moves_between: movesBetween }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
+        resolve({ answer: { clicks, moves_between: movesBetween, path: path.points() }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
       };
       const cleanup = () => {
         stage.removeEventListener('pointermove', move);
@@ -1531,7 +1579,10 @@ export class BotGuardWidget extends ElementBase {
   // timeout stops them too.
   #solve(round, ch, perPuzzle, quiet) {
     const k = ch.params.puzzles;
-    const count = Math.max(1, Math.min(k, navigator.hardwareConcurrency || 2, 8));
+    const maxPool = ch.algorithm === 'argon2id-target-v1' && ch.params.memory_kib > 0
+      ? Math.max(1, Math.min(8, Math.floor(65536 / ch.params.memory_kib)))
+      : 8;
+    const count = Math.max(1, Math.min(k, navigator.hardwareConcurrency || 2, maxPool));
     const nonces = new Array(k);
     const expected = k * perPuzzle;
     let solved = 0;
@@ -1586,6 +1637,7 @@ export class BotGuardWidget extends ElementBase {
         (async () => {
           for (let i = 0; i < k; i++) {
             const r = await solvePuzzle(ch.algorithm, ch.challenge_id, i, ch.params.target, {
+              params: ch.params,
               shouldStop: () => over,
               onAttempts: (n) => {
                 attempts += n;
@@ -1629,7 +1681,7 @@ export class BotGuardWidget extends ElementBase {
         };
         const indices = [];
         for (let i = w; i < k; i += count) indices.push(i);
-        worker.postMessage({ type: 'solve', algorithm: ch.algorithm, challengeId: ch.challenge_id, target: ch.params.target, indices });
+        worker.postMessage({ type: 'solve', algorithm: ch.algorithm, challengeId: ch.challenge_id, target: ch.params.target, params: ch.params, indices });
       }
       // A worker that never loads (blocked module import, a CSP that
       // silently drops it) may raise no error at all.
