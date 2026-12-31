@@ -12,7 +12,7 @@ HTTPS；JSON；snake_case；严格 body 大小和字段长度；浏览器端没�
 
 API 成功用 `{"code":"OK","data":{...},"request_id":"..."}`；后台继续采用 PearAdmin 的数值 code 格式，两者不混用。错误不回显 token、签名、secret、内部 SQL 或原始 IP。
 
-- 浏览器接口（challenges/solutions）：400 `INVALID_REQUEST`（字段错误、畸形 JSON）或 `CHALLENGE_INVALID`（签名、kid、格式不对）；403 `APP_FORBIDDEN`（应用不存在或关闭）、`ORIGIN_NOT_ALLOWED`、`ACTION_FORBIDDEN`、`IP_FORBIDDEN`（命中应用 IP/网段封禁名单，文案 `"当前网络已被限制访问"`）；409 `CHALLENGE_USED`；410 `CHALLENGE_EXPIRED`；有效格式但证明错误为 422 `PROOF_INVALID`；滑块位置或轨迹未通过为 422 `ANSWER_INVALID`；429 限流（Retry-After）；503 依赖不可用（含 Argon2id 全局校验并发/内存预算满载）。只要请求的 Origin 已知对该应用允许（包括限流、`IP_FORBIDDEN`、challenge 已过期，以及应用已在缓存中时的 `CHALLENGE_INVALID`），错误响应也带 CORS 头，组件才能读到错误码；未知应用或不允许的 Origin 不带。
+- 浏览器接口（challenges/solutions）：400 `INVALID_REQUEST`（字段错误、畸形 JSON）、`CHALLENGE_INVALID`（签名、kid、格式不对）或 `INTENT_INVALID`（`bgi1` 业务意图凭证格式、签名、应用/action 绑定错误或已过期）；403 `APP_FORBIDDEN`（应用不存在或关闭）、`ORIGIN_NOT_ALLOWED`、`ACTION_FORBIDDEN`、`IP_FORBIDDEN`（命中应用 IP/网段封禁名单，文案 `"当前网络已被限制访问"`）或 `INTENT_REQUIRED`（该 action 开启了强制业务意图绑定但签发未携带 `intent`）；409 `CHALLENGE_USED`；410 `CHALLENGE_EXPIRED`；有效格式但证明错误为 422 `PROOF_INVALID`；滑块位置或轨迹未通过为 422 `ANSWER_INVALID`；429 限流（Retry-After）；503 依赖不可用（含 Argon2id 全局校验并发/内存预算满载）。只要请求的 Origin 已知对该应用允许（包括限流、`IP_FORBIDDEN`、`INTENT_REQUIRED`、`INTENT_INVALID`、challenge 已过期，以及应用已在缓存中时的 `CHALLENGE_INVALID`），错误响应也带 CORS 头，组件才能读到错误码；未知应用或不允许的 Origin 不带。
 - verify 接口的业务拒绝不用非 2xx 表达，语义见下文“verify 结果语义”。非 2xx 只表示调用方错误或服务不可用。
 - request_id 在 verify 中必填，由调用方生成，字符集 `[A-Za-z0-9_-]`，1–64 字符（UUID v4 符合）；验证服务在日志中仅记录此 ID 及非敏感决策元数据。
 - 请求体为单个 JSON 对象，最大 8 KiB（solutions 为 32 KiB，用于容纳滑块轨迹），超限返回 400 `INVALID_REQUEST`（JSON 格式，不是空的 413）；Content-Type 接受 `application/json` 或 `text/plain`。浏览器组件应使用 `text/plain`，使请求成为 CORS 简单请求、免去预检；未知字段忽略，以便新版 SDK 兼容旧服务端。
@@ -100,9 +100,38 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 
 和签发一样按应用的允许来源校验 Origin，只对允许来源返回 CORS 头；不允许的来源 403 `ORIGIN_NOT_ALLOWED`，未知或停用的应用 403 `APP_FORBIDDEN`。内容不是秘密，响应带 `Cache-Control: public, max-age=60`，修改后约 1 分钟内生效。
 
+## 预签发业务意图绑定（Intent Binding，`bgi1`）
+
+当业务需要把一次人机验证严格绑定到特定业务主体或表单上下文（例如指定登录账号、收款账户、订单号或手机号，防止攻击者拿低敏页面或自己账号通过验证得到的 token 去提交高敏目标请求）时，业务后端可在渲染页面或下发前置凭据时用应用密钥对**离线预签发** `bgi1` 意图票据，全程无需提前调用 gateway，且原始业务标识（PII）只取单向哈希、绝不明文出网：
+
+1. **业务主体哈希（`intent_hash`）**：
+   - 输入 `subject` 为非空 UTF-8 字符串，原始 UTF-8 字节长度须满足 `1 <= len(utf8(subject)) <= 512`（**不**做首尾空白裁剪，直接对原字节求哈希；空串或超过 512 字节在各服务端 SDK 本地直接报 `CallerError` `INVALID_REQUEST`）。
+   - `intent_hash = hex(sha256(utf8(subject)))`（64 位小写十六进制，`^[0-9a-f]{64}$`）。
+2. **`bgi1` 离线票据格式**（总长不超过 256 字节，5 段点分结构）：
+   ```text
+   bgi1.<secret_id>.<exp>.<intent_hash>.<mac>
+   ```
+   - `<secret_id>`：签发所用的应用密钥 ID（`[A-Za-z0-9_-]{8,64}`，须属于当前 `app_key` 且处于启用、未过期状态）。
+   - `<exp>`：票据过期时间（十进制正整数 Unix 秒字符串，无前导零；SDK 签发时 `1 <= ttl_seconds <= 86400`，默认 `300` 秒；gateway 校验窗口为 `now - skew <= exp <= now + 86400 + skew`）。
+   - `<intent_hash>`：上述 64 位小写十六进制摘要。
+   - 规范化签名消息（UTF-8，严格 5 行，以 `\n` 分隔，末尾无换行）：
+     ```text
+     BG1-INTENT-HMAC-SHA256
+     <app_key>
+     <action>
+     <exp>
+     <intent_hash>
+     ```
+   - `<mac>`：`hex(HMAC-SHA256(key = utf8(secret_key), canonical))`（64 位小写十六进制，服务端按常量时间比较）。
+   - 跨语言确定性测试向量见 `api/fixtures/intent-ticket-v1.json`（覆盖 ASCII、中文 UTF-8 多字节、512 字节边界及越界/非法参数错误用例），所有服务端 SDK（Go、PHP、Laravel、Node.js、Python、Java）与 gateway 共用该 fixture 校验位级一致。
+3. **三阶段双向绑定闭环**：
+   - **签发（`POST /v1/challenges`）**：浏览器组件通过 `<botguard-widget intent="bgi1....">` 或 `initBotGuard({ intent: "bgi1...." })` 把票据放入请求体的可选 `"intent"` 字段（为空时不发）。若当前 action 开启了 `require_intent`（管理后台「强制业务意图绑定」或 `botguard-ctl action set -require-intent`）而请求未传 `"intent"`，返回 HTTP 403 `INTENT_REQUIRED`（`"该操作需要服务端预签发业务意图"`）；若传了 `"intent"` 但格式、过期时间、`secret_id` 归属/状态或 `(app_key, action, exp, intent_hash)` 的 HMAC 校验不通过，返回 HTTP 400 `INTENT_INVALID`（`"业务意图凭证无效或已过期"`）。校验通过后，gateway 将 `intent_hash` 封入 challenge 的 `sealed` 密文中。
+   - **提交（`POST /v1/solutions`）**：答题与 PoW 校验通过后，gateway 将 `sealed` 中的 `intent_hash` 随一次性 token 一起写入状态存储。
+   - **核验（`POST /v1/verify`）**：业务后端核验时传入当前业务请求对应的原始 `intent`（SDK 本地计算 `intent_hash`）或预计算好的 `intent_hash`。gateway 执行**严格双向比对**（`token.intent_hash == verify.intent_hash`，未绑定时视为空串 `""`）：无论是“带意图签发的 token 在核验时漏传或换了意图”，还是“未带意图签发的普通 token 被拿到要求核验意图的接口上使用”，均在标记消费前拒绝并返回 HTTP 200 `{"success": false, "reason": "INTENT_MISMATCH"}`。
+
 ## POST /v1/challenges（浏览器）
 
-请求：`app_key`、`action`，可选 `signals`（风险信号对象，字段见 `docs/challenge-types.md` §5，缺失计为 `NO_SIGNALS`）或托管组件生成的 `signals_sealed`（配置 `Risk.UnsealedSignalsScore > 0` 时，未携带有效 `signals_sealed` 的明文 `signals` 会计入 `UNSEALED_SIGNALS`；`signals_sealed` 损坏且无明文 `signals` 时按 `NO_SIGNALS` 处理）、`fallback`（布尔，选择无障碍备用路径），以及 `kinds`（字符串数组）或 `levels`（字符串数组的数组），见上文“前端指定题型”，`widget`（字符串，浏览器组件的版本号，0.3.0 起由组件自动带上）、`lang`（页面语言，BCP 47 标签，0.4.0 起由组件带上）。组件同时在 Web Worker 中交叉核验 `navigator` 环境（不一致或暴露无头标记时置 `worker_mismatch: true`，计入 `WORKER_MISMATCH`）；服务端还会比对浏览器 `Sec-CH-UA*` / `Sec-Fetch-Mode` 请求头与 `User-Agent`（明显矛盾计入 `CLIENT_HINTS_MISMATCH`），以及受信任反向代理传入的 `X-BG-TLS-Fingerprint`（JA4 或代理分类标记与浏览器 `User-Agent` 矛盾时计入 `TLS_UA_MISMATCH`；非受信任来源的该请求头会被忽略）。`signals.activation` 为 `auto` 时（组件 0.5.0 起，嵌入式 `mode="inline"`），表示没有点击就开始了验证：不计点击相关的两条风险规则，但不会出无感，低风险也出交互题。`lang` 决定 `click` / `grid` 的 `prompt` 用哪种语言：简体中文（缺省、`zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、繁体中文（`zh-TW`、`zh-HK`、`zh-MO`、`zh-Hant`）、英文（其他一切）。非中文页面不出文字点选 `click_text` 和语序点选 `click_order`（要认读汉字），从 action 的其余题型中出；只剩这两种时出滑块。`widget` 只用于管理后台统计仍在使用的旧版组件（早于 0.3.0 的组件不能显示 `clock`、`mirror`、`grid_count`），不影响出题：脚本省略它和旧组件一样容易，所以 gateway 不会因为缺少它就换题型。服务端从请求读取 Origin，按应用的允许来源校验；缺失/`null` Origin 默认拒绝。允许来源有三种写法：精确来源 `https://shop.example.com`（协议、域名、端口都要一致）；子域名通配 `https://*.example.com`，匹配任意层子域名，协议和端口要一致，不含 `example.com` 本身，`*.com` 这类只有一级的写法会被拒绝；全部允许 `*`，任何来源都通过（包括 `app://`），等于放弃来源校验，任何网站都能用这个 app_key 拿到 token（例如把验证组件嵌到别的网站、诱导访客代做验证），只在域名多且经常变化时使用，并由业务端核对 verify 返回的 `origin`。原生 App（包括 uni-app App 端从逻辑层发出的请求）没有 Origin，可改用请求头 `X-BotGuard-Origin: app://包名`，白名单里登记同样的 `app://包名`；只有请求不带 Origin 时才读这个头，所以浏览器里的网页（POST 一定带 Origin，`null` 也算）无法冒充 App。App 来源的响应不带 CORS 头。和 Origin 一样，这个头能被脚本伪造，只用于区分应用的使用场景，不构成身份。仅为允许来源返回 CORS，`Vary: Origin`，不用跨站 cookie。预检请求不带 body、无法得知应用，因此对任何 Origin 都返回允许（`Access-Control-Max-Age: 600`）；真正的请求仍按应用白名单校验，且只对允许来源返回 CORS 头。
+请求：`app_key`、`action`，可选 `intent`（`bgi1.<secret_id>.<exp>.<intent_hash>.<mac>` 预签发业务意图票据，见上文“预签发业务意图绑定”）、`signals`（风险信号对象，字段见 `docs/challenge-types.md` §5，缺失计为 `NO_SIGNALS`）或托管组件生成的 `signals_sealed`（配置 `Risk.UnsealedSignalsScore > 0` 时，未携带有效 `signals_sealed` 的明文 `signals` 会计入 `UNSEALED_SIGNALS`；`signals_sealed` 损坏且无明文 `signals` 时按 `NO_SIGNALS` 处理）、`fallback`（布尔，选择无障碍备用路径），以及 `kinds`（字符串数组）或 `levels`（字符串数组的数组），见上文“前端指定题型”，`widget`（字符串，浏览器组件的版本号，0.3.0 起由组件自动带上）、`lang`（页面语言，BCP 47 标签，0.4.0 起由组件带上）。组件同时在 Web Worker 中交叉核验 `navigator` 环境（不一致或暴露无头标记时置 `worker_mismatch: true`，计入 `WORKER_MISMATCH`）；服务端还会比对浏览器 `Sec-CH-UA*` / `Sec-Fetch-Mode` 请求头与 `User-Agent`（明显矛盾计入 `CLIENT_HINTS_MISMATCH`），以及受信任反向代理传入的 `X-BG-TLS-Fingerprint`（JA4 或代理分类标记与浏览器 `User-Agent` 矛盾时计入 `TLS_UA_MISMATCH`；非受信任来源的该请求头会被忽略）。`signals.activation` 为 `auto` 时（组件 0.5.0 起，嵌入式 `mode="inline"`），表示没有点击就开始了验证：不计点击相关的两条风险规则，但不会出无感，低风险也出交互题。`lang` 决定 `click` / `grid` 的 `prompt` 用哪种语言：简体中文（缺省、`zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、繁体中文（`zh-TW`、`zh-HK`、`zh-MO`、`zh-Hant`）、英文（其他一切）。非中文页面不出文字点选 `click_text` 和语序点选 `click_order`（要认读汉字），从 action 的其余题型中出；只剩这两种时出滑块。`widget` 只用于管理后台统计仍在使用的旧版组件（早于 0.3.0 的组件不能显示 `clock`、`mirror`、`grid_count`），不影响出题：脚本省略它和旧组件一样容易，所以 gateway 不会因为缺少它就换题型。服务端从请求读取 Origin，按应用的允许来源校验；缺失/`null` Origin 默认拒绝。允许来源有三种写法：精确来源 `https://shop.example.com`（协议、域名、端口都要一致）；子域名通配 `https://*.example.com`，匹配任意层子域名，协议和端口要一致，不含 `example.com` 本身，`*.com` 这类只有一级的写法会被拒绝；全部允许 `*`，任何来源都通过（包括 `app://`），等于放弃来源校验，任何网站都能用这个 app_key 拿到 token（例如把验证组件嵌到别的网站、诱导访客代做验证），只在域名多且经常变化时使用，并由业务端核对 verify 返回的 `origin`。原生 App（包括 uni-app App 端从逻辑层发出的请求）没有 Origin，可改用请求头 `X-BotGuard-Origin: app://包名`，白名单里登记同样的 `app://包名`；只有请求不带 Origin 时才读这个头，所以浏览器里的网页（POST 一定带 Origin，`null` 也算）无法冒充 App。App 来源的响应不带 CORS 头。和 Origin 一样，这个头能被脚本伪造，只用于区分应用的使用场景，不构成身份。仅为允许来源返回 CORS，`Vary: Origin`，不用跨站 cookie。预检请求不带 body、无法得知应用，因此对任何 Origin 都返回允许（`Access-Control-Max-Age: 600`）；真正的请求仍按应用白名单校验，且只对允许来源返回 CORS 头。
 
 签发前校验应用/action 启用并完成签发限流。签发是无状态的：不写入任何 per-challenge 的 Redis 记录，只更新有界的限流计数。
 
@@ -208,7 +237,28 @@ signature = hex(HMAC-SHA256(key = secret_key 的 UTF-8 字节, canonical))
 - **签名兼容要求**：当调用方未提供 `client_ip`（为空字符串或 `null`）时，SDK **必须完全省略** `"client_ip"` 字段（输出原有的 4 字段 JSON），确保与 `api/fixtures/hmac-signature-v1.json` 及旧版网关完全兼容。
 - **格式校验**：`client_ip` 非空但不是合法 IPv4/IPv6 地址（含带端口号、方括号、CIDR、区域后缀或超过 64 字符）时，服务端返回 400 `INVALID_REQUEST`，各语言服务端 SDK 也在发请求前于本地按 `CallerError`（`INVALID_REQUEST`）拦截。`client_ip` 应取自业务服务器已配置可信代理后的真实访客地址，切勿原样转发不可信的 `X-Forwarded-For`。
 
-应用必须同时匹配密钥对、token、请求的 app_key。action 必须由业务处理器写死或由可信路由配置选择，不能直接信任浏览器请求值。核验 token 内的签发 origin 是否仍在应用许可范围内。若需要绑定某一业务表单/操作 ID，需 P1 扩展服务端预签发 intent，不能让客户端自报可信业务身份。
+可选带业务意图摘要（`intent_hash`，64 位小写十六进制 `^[0-9a-f]{64}$`），与签发阶段的 `bgi1` 票据完成双向意图核验：
+```json
+{"app_key":"app_xxx","token":"opaque_token","action":"transfer","request_id":"caller-generated-uuid","intent_hash":"6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"}
+```
+
+- **SDK 入参与隐私保护**：各语言服务端 SDK 同时支持传入原始业务主体 `intent`（1–512 UTF-8 字节，SDK 在本地按 `hex(sha256(utf8(subject)))` 转为 `intent_hash` 后再序列化签名，原始账号/手机号/订单号不出业务服务器）或预哈希的 `intent_hash`。同一调用中同时传入非空 `intent` 与非空 `intent_hash`、空或超 512 UTF-8 字节的 `intent`、或不符合 `^[0-9a-f]{64}$` 的 `intent_hash`，均由 SDK 在发请求前于本地按 `CallerError`（`INVALID_REQUEST`）拦截；服务端收到格式非法的非空 `intent_hash` 返回 400 `INVALID_REQUEST`（`"intent_hash 格式错误"`）。
+- **向后兼容序列化规则**：当未设置业务意图（`intent` 与 `intent_hash` 均未传或为空）时，SDK **必须完全省略** JSON 请求体中的 `"intent_hash"` 字段，保持与 `api/fixtures/hmac-signature-v1.json` 字节级兼容。
+- **幂等摘要与双向匹配**：非空 `intent_hash` 纳入 `request_id` 的请求摘要计算（`|intent:<intent_hash>`），同一 `request_id` 更换 `intent_hash` 重试将返回 409 `IDEMPOTENCY_CONFLICT`。核验时服务端对 token 记录的意图摘要与请求的 `intent_hash` 做双向相等校验（在标记 token 已消费前执行），不一致时返回 HTTP 200 `{"success": false, "reason": "INTENT_MISMATCH"}`。
+
+应用必须同时匹配密钥对、token、请求的 app_key。action 必须由业务处理器写死或由可信路由配置选择，不能直接信任浏览器请求值。核验 token 内的签发 origin 是否仍在应用许可范围内。需要绑定特定业务表单或操作主体时，应使用上文 `bgi1` 服务端预签发业务意图绑定，不能信任客户端未经签名自报的业务身份。
+
+### 持久化防双花核验账本（`durable_consume`）
+
+默认情况下，一次性 token 的消费标记与 `request_id` 幂等结果保存在 Redis 中，延迟最低且 `gateway` 零数据库写入。但在采用**异步主从复制**的 Redis 高可用架构（Sentinel / Cluster）下，若主节点在刚返回 `PASS`、尚未把 `consumed = 1` 复制到从节点时宕机并发生主从切换，攻击者利用极短切换窗口换一个新 `request_id` 重放同一 token 可能在提升后的新主节点上造成二次通过。
+
+对资金交易、改密、发券等零容忍双花的高价值操作，可在管理后台或 `botguard-ctl action set -durable-consume` 按 action 独立开启**持久化防双花账本**（`botguard_app_action.durable_consume`）：
+
+- 开启后，`/v1/verify` 在执行 Redis 原子消费前后联动 SQL 表 `botguard_consumed_token`（带 `UNIQUE(app_id, token_hash)` 与 `UNIQUE(app_id, request_id)` 唯一约束）：
+  1. 先按 `(app_id, request_id)` 查账本：若已存在，校验请求摘要（不一致返回 409 `IDEMPOTENCY_CONFLICT`）后直接幂等重放原核验结果，即使 Redis 数据完全丢失也能恢复同一 `request_id` 的 `PASS` 结果；
+  2. 再按 `(app_id, token_hash)` 查账本：若已被其他 `request_id` 消费，强制按 `TOKEN_CONSUMED` 拒绝，彻底封堵 Redis 主从异步切换窗口的跨实例双花；
+  3. 核验通过（`PASS`）时将 `(app_id, token_hash, request_id, request_digest, outcome, consumed_at, expires_at)` 写入 SQL 账本；若多网关副本在 Redis 故障切换瞬间并发写入撞上 SQL 唯一键，服务端立即回读账本裁决：同一 `request_id` 且摘要一致返回原结果、摘要冲突返回 409，其他 `request_id` 已占则返回 200 `TOKEN_CONSUMED`。
+- 账本记录保留至 `max(TokenTTL, ResultTTL) + ClockSkew + 60s`，由 `admin-web` 每小时定时任务及 `botguard-ctl data purge` 自动清理过期行。未开启 `durable_consume` 的普通 action 仍完全走纯 Redis 路径。
 
 ### verify 结果语义
 
@@ -233,7 +283,7 @@ HTTP 状态码只描述“这次调用是否被正确处理”，`data.success` 
 | `risk_reasons` 含 `CAPACITY_DEGRADED` | `STEP_UP_DEGRADED` |
 | `risk_level` 为 `high` | `STEP_UP_HIGH_RISK` |
 
-Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go 的 `client.Verify` 或 PHP SDK 时要自己判断（Go `res.StepUp()`，PHP `$result->stepUp()`）。
+Go 中间件、Java `BotGuardGuard`、Node.js `createGuard`、Python `Guard` 和 Laravel 适配包默认拦下这三类；直接调用接口或各语言底层 `verify` / `verifyToken` 客户端方法时要自己判断（如 Go `res.StepUp()`、Java `res.stepUp()`、PHP `$result->stepUp()`）。
 
 拒绝：
 ```json
@@ -249,12 +299,13 @@ Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go
 | token 属于其它应用 | 200 | `APP_MISMATCH` | Rejected | 同上 |
 | token 的 action 与请求不符 | 200 | `ACTION_MISMATCH` | Rejected | 同上 |
 | 签发 Origin 已不在允许列表 | 200 | `ORIGIN_NOT_ALLOWED` | Rejected | 同上 |
-| app_key/action/request_id 缺失或格式错误、非空 client_ip 格式错误、畸形 JSON、body 超限 | 400 | `INVALID_REQUEST` | CallerError | 不重试，告警修代码 |
+| token 绑定的业务意图与核验请求 `intent_hash` 不一致（双向检查） | 200 | `INTENT_MISMATCH` | Rejected | 同上 |
+| app_key/action/request_id 缺失或格式错误、非空 client_ip 或 intent_hash 格式错误、畸形 JSON、body 超限 | 400 | `INVALID_REQUEST` | CallerError | 不重试，告警修代码 |
 | secret_id 未知、已吊销或过期，签名错误，签名头缺失或格式错误 | 401 | `UNAUTHORIZED` | CallerError | 不重试，告警修配置 |
 | 时间戳超出 ±300 秒 | 401 | `TIMESTAMP_EXPIRED` | CallerError | 检查业务服务器时钟（NTP） |
 | nonce 已用过（同一签名请求被重放） | 401 | `NONCE_REUSED` | CallerError | 检查重试逻辑：重试必须重新签名 |
 | 密钥对与 app_key 不属于同一应用、应用已停用 | 403 | `APP_FORBIDDEN` | CallerError | 不重试，告警 |
-| 同 request_id 但请求体（含 client_ip 所属网段）不同 | 409 | `IDEMPOTENCY_CONFLICT` | CallerError | 不重试，修复 request_id 生成 |
+| 同 request_id 但请求体（含 client_ip 所属网段、intent_hash）不同 | 409 | `IDEMPOTENCY_CONFLICT` | CallerError | 不重试，修复 request_id 生成 |
 | 限流（每个密钥对的配额，或该 IP 验签失败过多） | 429 | `RATE_LIMITED` | Unknown | 按 Retry-After 用原 request_id 重试 |
 | 依赖不可用、内部错误 | 503/5xx | `UNAVAILABLE` | Unknown | 用原 request_id 重试或提示稍后再试 |
 | 网络错误、超时、响应体畸形、缺 `success`，或 `success: true` 但 app_key/action 与请求不符 | — | — | Unknown | 同上 |
@@ -277,7 +328,8 @@ Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go
 - 同一 challenge 第二次提交（无论第一次对错）返回 409；客户端回传的 `params` 副本被忽略。
 - 签名密钥轮换：verify-only kid 签发的 challenge 仍可校验，删除后被拒。
 - PoW fixtures：各算法的 digest 恰好等于 target、k=1、nonce=0、20 位 nonce；浏览器与服务端结果一致。
-- 并发 solve：单一 challenge 仅一次签发；并发 verify：不同 request_id 仅一个成功，其余为 200 `TOKEN_CONSUMED`。
+- 并发 solve：单一 challenge 仅一次签发；并发 verify：不同 request_id 仅一个成功，其余为 200 `TOKEN_CONSUMED`；开启 `durable_consume` 的 action 在 Redis 清空/主从切换后以同 `request_id` 重试仍恢复 `PASS`、换新 `request_id` 重放同一 token 仍返回 200 `TOKEN_CONSUMED`。
+- 业务意图绑定（`bgi1`）：开启 `require_intent` 后漏传 `intent` 返回 403 `INTENT_REQUIRED`；篡改签名、过期、跨 app/action 或已吊销密钥签发的票据返回 400 `INTENT_INVALID`；核验漏传、错传或无意图 token 被传入 `intent_hash` 均返回 200 `INTENT_MISMATCH`。
 - verify 结果语义：每种 token 类失败都返回 200 + `success:false`；调用方错误返回对应 4xx；SDK 把未知 reason 归为 Rejected，把畸形响应归为 Unknown。
 - 签名：篡改请求体、错误 secret_key、时间戳超窗、nonce 重放、签名格式错误均为 401；未知 secret_id 与签名错误的响应一致；用错误 KEK 解不开的密钥对返回 503 而不是 401。
 - verify 已提交但响应丢失，重新签名后以同一 request_id/body 重试恢复原结果（含原拒绝结果）；同 ID 换 token/action 返回 409 `IDEMPOTENCY_CONFLICT`。

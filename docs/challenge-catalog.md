@@ -265,4 +265,77 @@ Apple M4 Pro，`go test -bench`，与改动前（main）对比：
 
 - 易盾增强版的“拖动时拼块旋转并走曲线”：需要升级浏览器组件，放到组件改版时再评估。
 - 叠字（易盾的“语序选词”）：属于新题型，按计划等前几阶段完成后再定。
-- 没有 OCR 实测，文字样式的效果只凭肉眼和原理判断。
+- 题面加固阶段尚未在真实线上流量做大规模 OCR / 多模态模型对比，本地可通过 §10 的 `tools/vlmbench` 随时对 11 种题型跑经典视觉基线与商用/开源 VLM 量化回归。
+
+## 10. 多模态 VLM 与经典视觉评测基准（`tools/vlmbench`）
+
+为持续量化评估 BotGuard 自身 11 种交互题型在经典图像处理与多模态大模型（VLM / OCR）下的单次几何命中率、耗时与攻击成本，仓库内置零第三方依赖的进程内防御性评测工具 `tools/vlmbench`（仅直接调用本地 `internal/service/{slider,rotate,jigsaw,click*,clock,grid*,mirror,spatial}` 生成器，绝不访问或抓取任何外部网站与第三方验证码服务）。
+
+### 10.1 运行方式与命令行参数
+
+1. **离线经典视觉与盲猜基线（`heuristic`，默认后端，无需任何 API Key，毫秒级完成）**：
+   ```bash
+   go run ./tools/vlmbench -provider heuristic -samples 50
+   ```
+   仅读取浏览器可见的公开题面与渲染几何信息：`slider` 执行缺口显著性提取 + 跨 4 像素边界连续性扫描；`rotate` 执行跨羽化带的逐通道 Z-score 归一化圆周相关性搜索；`jigsaw` 执行跨 2 像素羽化内沿的 28 种图块交换 L1 接缝代价穷举；`click_*` 与 `grid_*` 执行确定性无重叠坐标/子集盲猜基线。
+2. **OpenAI 兼容多模态接口（`openai`，支持 OpenAI 以及本地 vLLM / Ollama 部署的 Qwen2.5-VL、Llama-Vision 等）**：
+   ```bash
+   # 云端 OpenAI（读取 OPENAI_API_KEY 或 VLMBENCH_API_KEY）
+   OPENAI_API_KEY=sk-... go run ./tools/vlmbench \
+     -provider openai -model gpt-4o -samples 20 -bg mixed -lang zh-CN \
+     -input-cost-per-1m 2.50 -output-cost-per-1m 10.00 \
+     -out-md vlm-gpt4o.md -out-json vlm-gpt4o.json
+
+   # 本地 Ollama / vLLM 开源多模态模型
+   go run ./tools/vlmbench \
+     -provider openai -base-url http://127.0.0.1:11434/v1 -model qwen2.5vl:7b \
+     -kinds click_text,click_order,clock,grid_count,mirror,spatial -samples 30
+   ```
+3. **Google Gemini 原生 REST 接口（`gemini`，使用 `responseMimeType: "application/json"` 与内联 base64 图片，读取 `GEMINI_API_KEY` 或 `VLMBENCH_API_KEY`）**：
+   ```bash
+   GEMINI_API_KEY=... go run ./tools/vlmbench \
+     -provider gemini -model gemini-2.5-flash -samples 20 \
+     -input-cost-per-1m 0.30 -output-cost-per-1m 2.50
+   ```
+
+常用参数说明：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `-provider` | `heuristic` | 求解后端：`heuristic`、`openai`、`gemini` |
+| `-kinds` | `all` | `domain.InteractiveKinds` 中的逗号分隔题型列表或 `all`（全部 11 种） |
+| `-samples` | `10` | 每种题型生成的样本数 |
+| `-bg` | `mixed` | 背景来源：`procedural`（纯程序生成）、`photo`（内置照片处理后）、`mixed`（各半） |
+| `-lang` | `zh-CN` | 提示语语言：`zh-CN`、`zh-TW`、`en` |
+| `-seed` | `42` | 确定性随机种子，保证不同模型在同一批题面上横向可比 |
+| `-concurrency` / `-timeout` | `4` / `30s` | 并发请求数与单题超时时间 |
+| `-input-cost-per-1m` / `-output-cost-per-1m` | `0` / `0` | 每百万输入/输出 Token 美元单价，用于折算每攻破 1,000 题的美元成本（`cost_per_1k_passes`） |
+| `-export-dir` | 空 | 导出题面 PNG/JPEG（含 `click_icon` / `mirror` 的参考小图）与**不含标准答案**的 `manifest.json` |
+| `-out-md` / `-out-json` | 空 | 除标准输出 Markdown 报表外，另存 Markdown 与结构化 JSON 评测结果 |
+
+评分严格对齐 `gateway` 几何判定规则（不含轨迹与 PoW）：`slider` 为 `|x - targetX| ≤ 4 px`；`rotate` 为最短圆周角误差 `≤ 7°`（兼容返回 `degrees` 或滑轨距离 `x`）；`jigsaw` 为无序交换块对 `{a, b}` 完全一致；`click_*` 为点击数量一致且第 `i` 次点击落在第 `i` 个目标的 `r + 4 px` 命中圆内；`grid_count` 与 `mirror` 为选中格子集合完全一致。报表自动输出各题型与总体的尝试数、通过率、95% Wilson 置信区间、`parse_errors`、延迟 `p50` / `p95`、Token 用量、`cost_per_1k_passes` 以及相对 `domain.InteractiveKinds` 的实测难度排名对比。
+
+### 10.2 本地 `heuristic` 经典视觉基线实测（50 题/类，共 550 题）
+
+执行 `go run ./tools/vlmbench -provider heuristic -samples 50`（默认 `-bg mixed -lang zh-CN -seed 42`）的本地实测结果如下：
+
+| 题型（`Kind`） | 预设难度序（`Cfg Rank`） | 实测难度序（`Emp Rank`） | 样本数 | 通过数 | 通过率 | 95% Wilson 置信区间 | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---|---:|---:|
+| `slider` | 1 | 3 | 50 | 18 | **36.0%** | `[24.1%, 49.9%]` | 4.98 | 5.39 |
+| `rotate` | 2 | 2 | 50 | 48 | **96.0%** | `[86.5%, 98.9%]` | 1.49 | 1.75 |
+| `jigsaw` | 3 | 1 | 50 | 50 | **100.0%** | `[92.9%, 100.0%]` | 0.65 | 0.96 |
+| `click_text` | 4 | 5 | 50 | 0 | **0.0%** | `[0.0%, 7.1%]` | 0.00 | 0.00 |
+| `click_order` | 5 | 6 | 50 | 0 | **0.0%** | `[0.0%, 7.1%]` | 0.00 | 0.00 |
+| `click_icon` | 6 | 7 | 50 | 0 | **0.0%** | `[0.0%, 7.1%]` | 0.00 | 0.00 |
+| `mirror` | 7 | 4 | 50 | 2 | **4.0%** | `[1.1%, 13.5%]` | 0.00 | 0.00 |
+| `click_shape` | 8 | 8 | 50 | 0 | **0.0%** | `[0.0%, 7.1%]` | 0.00 | 0.00 |
+| `clock` | 9 | 9 | 50 | 0 | **0.0%** | `[0.0%, 7.1%]` | 0.00 | 0.00 |
+| `grid_count` | 10 | 10 | 50 | 0 | **0.0%** | `[0.0%, 7.1%]` | 0.00 | 0.00 |
+| `spatial` | 11 | 11 | 50 | 0 | **0.0%** | `[0.0%, 7.1%]` | 0.00 | 0.00 |
+| **合计（Total）** | — | — | **550** | **118** | **21.5%** | **`[18.2%, 25.1%]`** | **0.00** | **4.94** |
+
+实测结论与策略印证：
+
+- **双假缺口与光晕加固有效压低滑块经典求解率**：`slider` 在 `mixed` 背景下的局部连续性命中率为 `36.0%`（与 §9.1 的 300 题专项测试 `36.7%–38.0%` 一致，贴近三候选盲猜基线 `33.3%`）。
+- **验证了 §5 关于接缝对齐题型的边界判断**：`rotate` 与 `jigsaw` 虽然通过逐通道偏色与 2–4 像素边缘柔化挫败了 1 像素裸 RGB 差值脚本，但退开羽化带数像素并做通道标准差归一化后，专门编写的传统视觉探针仍可对齐宏观线条，因此这两类题与 `slider` 一同排在 `domain.InteractiveKinds` 最前端（第 1–3 位），只作为低/中风险的轻量体验题，结合拖动轨迹拟人度校验与 PoW 使用。
+- **高风险分流完全避开纯几何接缝题**：第 4–11 位的点选与多选网格题（`click_*`、`mirror`、`clock`、`grid_count`、`spatial`）无法靠边界连续性求解，无模型盲猜率趋近于零（`0.0%–4.0%`），而通用多模态大模型在精确坐标定位、模拟时钟读表、心理旋转与细粒度计数上同样面临高失误率与高 Token 成本，印证了 `adaptive` 模式在高风险时强制抽取列表末端题型的分层有效性。

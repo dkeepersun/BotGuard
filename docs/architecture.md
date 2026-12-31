@@ -1,12 +1,12 @@
 # BotGuard 架构与当前落地状态
 
-日期：2026-10-20（随迭代同步更新至迁移 `0012`）。本文记录系统的架构约束、分层模块、数据模型与风控边界。
+日期：2026-10-20（随迭代同步更新至迁移 `0013`）。本文记录系统的架构约束、分层模块、数据模型与风控边界。
 
 ## 1. 核心架构约束
 
 - 核心运行栈仅依赖 **go-zero、Redis 与 SQLite（默认内嵌）/ MySQL**；管理后台基于 Go SSR（`html/template` + PearAdmin 静态资源嵌入），单一静态二进制即可运行，唯一外部常驻依赖是 Redis。
 - 采用单体分层 + 两个 HTTP 服务入口（`gateway` 与 `admin-web`）+ 运维命令行 `botguard-ctl`；单一源码仓库（monorepo），不引入微服务 RPC、etcd、Kafka 或独立分析数据库。
-- 官方交付 **6 款 SDK**：浏览器组件（`@botguard/browser`）、Node.js / TypeScript（`@botguard/node`）、Python（`botguard`）、PHP（`botguard/php-sdk`）、Laravel（`botguard/laravel`）和 Go（`packages/go`，含 `net/http`、`gin`、`go-zero` 中间件）。TypeScript、Python 和 PHP 均为零冗余依赖的接入 SDK，不构成服务端运行基础设施。
+- 官方交付 **7 款 SDK**：浏览器组件（`@botguard/browser`）、Node.js / TypeScript（`@botguard/node`）、Python（`botguard`）、Java 17+（`io.botguard:botguard-sdk`）、PHP（`botguard/php-sdk`）、Laravel（`botguard/laravel`）和 Go（`packages/go`，含 `net/http`、`gin`、`go-zero` 中间件）。所有服务端 SDK 均为零第三方运行时依赖的轻量接入包，不构成服务端运行基础设施。
 
 ## 2. 沿用的 PearAdmin 后台模式
 
@@ -36,9 +36,9 @@
 管理员 ──> admin-web (go-zero + html/template + PearAdmin) ──> 钉钉 / 飞书 / 企业微信 / Webhook 告警
 ```
 
-- `gateway`：公开 `/v1/challenges`、`/v1/solutions`、`/v1/ui` 及托管前端脚本 `/sdk/v1/`；带服务端 HMAC 签名的 `/v1/verify`。公开接口与服务端核验接口分开限流和认证策略；`gateway` 只读数据库，从不写数据库。
-- `admin-web`：独立端口（默认仅绑定 `127.0.0.1:8091`，建议内网 / SSH 隧道 / VPN 访问）；提供管理员认证（含 TOTP 动态码）、应用与来源管理、验证策略与题型预览、IP/CIDR 黑白名单与风险阈值、背景图与外观文案、多语言接入代码、运行状况与多渠道告警、异步事件落库与清理、一键升级与审计日志。
-- `botguard-ctl`：数据库前向迁移（带 checksum 与 MySQL `GET_LOCK` 互斥）、在线数据备份与恢复（`data backup` / `restore`）、应用 / 来源 / action / IP 名单 / 风险阈值配置、密钥对（`secret_id` + `secret_key`）生成 / 轮换 / 吊销、管理员账号与密码重置，以及发布包离线 Ed25519 验签（`verify-release`）。命令行变更以 `cli:<系统用户名>` 写入审计。
+- `gateway`：公开 `/v1/challenges`、`/v1/solutions`、`/v1/ui` 及托管前端脚本 `/sdk/v1/`；带服务端 HMAC 签名的 `/v1/verify`。公开接口与服务端核验接口分开限流和认证策略；默认所有 action 仅读数据库，只有显式开启持久化防双花账本（`durable_consume`）的 action 才会在 `/v1/verify` 核验通过时向 `botguard_consumed_token` 写入消费记录。
+- `admin-web`：独立端口（默认仅绑定 `127.0.0.1:8091`，建议内网 / SSH 隧道 / VPN 访问）；提供管理员认证（含 TOTP 动态码）、应用与来源管理、验证策略（含强制业务意图绑定与防双花账本开关）与题型预览、IP/CIDR 黑白名单与风险阈值、策略版本快照与一键回滚、背景图与外观文案、多语言接入代码、运行状况与多渠道告警、异步事件落库与过期数据清理、一键升级与审计日志。
+- `botguard-ctl`：数据库前向迁移（带 checksum 与 MySQL `GET_LOCK` 互斥）、在线数据备份与恢复（`data backup` / `restore`）、应用 / 来源 / action / IP 名单 / 风险阈值配置、策略快照保存与回滚（`policy save` / `list` / `rollback`）、密钥对（`secret_id` + `secret_key`）生成 / 轮换 / 吊销、管理员账号与密码重置，以及发布包离线 Ed25519 验签（`verify-release`）。命令行变更以 `cli:<系统用户名>` 写入审计。
 - `logic` 负责用例、状态协调与后台巡检（事件入库、过期清理、健康告警）；`service` 包含风险打分、PoW（SHA-256 与 Argon2id）、11 种交互题型生成与校验、签名与 KEK 加解密、发布包签名校验（`releasesign`）等纯逻辑能力；`repository` 与 `store` 屏蔽 Redis 及 SQLite / MySQL 差异。
 - Redis 是验证与限流状态的权威源；多副本 `gateway` 不在进程内保存 token 消费状态，Redis 故障默认拒绝放行（fail-closed）。数据库应用配置缓存设固定最大陈旧时间（`AppCache.TTLSeconds`），吊销密钥或封禁网段在缓存 TTL 内生效。
 
@@ -56,20 +56,23 @@ BotGuard/
 │   ├── config/ handler/ response/  # 配置校验、HTTP 路由与统一响应
 │   ├── adminweb/ webui/            # PearAdmin SSR 后台处理器、模板与内嵌静态资源
 │   ├── sdkassets/                  # 内嵌至 gateway /sdk/v1/ 的浏览器组件资源（与 packages/browser/src 同步）
-│   ├── svc/ logic/                 # 服务装配、challenge/solve/verify、后台巡检与告警逻辑
-│   ├── service/                    # risk、pow（sha256 + argon2id + limiter）、11 种题型、alert、sealer、releasesign 等
-│   ├── repository/ store/          # Redis 状态/限流/统计仓储，SQLite + MySQL 双驱动应用与后台仓储
-│   ├── migration/                  # 嵌入式前向迁移执行器 + sql/{mysql,sqlite}/0001..0012
-│   ├── ctl/                        # botguard-ctl 命令实现
+│   ├── svc/ logic/                 # 服务装配、challenge/solve/verify、策略快照回滚、后台巡检与告警逻辑
+│   ├── service/                    # risk、pow（sha256 + argon2id + limiter）、intent（bgi1）、11 种题型、alert、sealer、releasesign 等
+│   ├── repository/ store/          # Redis 状态/限流/统计仓储，SQLite + MySQL 双驱动应用、持久化账本与后台仓储
+│   ├── migration/                  # 嵌入式前向迁移执行器 + sql/{mysql,sqlite}/0001..0013
+│   ├── ctl/                        # botguard-ctl 命令实现（含 policy save/list/rollback）
 │   └── domain/ errx/               # 领域类型与契约错误码
-├── tools/releasesign/              # 发布包 Ed25519 密钥生成与离线签名工具
+├── tools/
+│   ├── releasesign/                # 发布包 Ed25519 密钥生成与离线签名工具
+│   └── vlmbench/                   # 本地 11 种交互题型多模态 VLM / 经典视觉抗识别评测工具
 ├── api/
 │   ├── contract-v1.md              # v1 接口与签名协议规范
-│   └── fixtures/                   # 跨语言共享测试向量（HMAC、SHA-256 PoW、Argon2id PoW、verify 结果分类）
+│   └── fixtures/                   # 跨语言共享测试向量（HMAC、SHA-256 PoW、Argon2id PoW、bgi1 意图票据、verify 结果分类）
 ├── packages/
 │   ├── browser/                    # @botguard/browser：<botguard-widget> + Worker SHA-256/Argon2id 求解 + 零 PII 环境探针
 │   ├── node/                       # @botguard/node：零依赖 Node.js / TypeScript 服务端客户端 + Express / Fetch createGuard
 │   ├── python/                     # botguard：零依赖 Python >= 3.10 标准库服务端客户端 + Guard
+│   ├── java/                       # io.botguard:botguard-sdk：零依赖 Java 17+ 服务端客户端 + BotGuardGuard
 │   ├── go/                         # 独立 Go module 服务端客户端 + net/http Guard，以及 gin/、gozero/ 子模块中间件
 │   ├── php/                        # botguard/php-sdk：仅依赖 ext-curl 的 PHP 核验核心
 │   └── laravel/                    # botguard/laravel：Laravel ServiceProvider / Facade / Validation Rule 适配包
@@ -78,9 +81,9 @@ BotGuard/
 └── docs/                           # 安装、部署、后台、题型目录、发布与架构文档
 ```
 
-根 `go test ./...` 覆盖服务端主模块；`packages/go`（含 `gin`、`gozero`）、`packages/browser`、`packages/node`、`packages/python`、`packages/php`、`packages/laravel` 在 `Makefile`（`make test-sdk`）与 CI 中各自独立测试，并共享 `api/fixtures/` 契约测试向量。
+根 `go test ./...` 覆盖服务端主模块及 `tools/vlmbench`；`packages/go`（含 `gin`、`gozero`）、`packages/browser`、`packages/node`、`packages/python`、`packages/java`、`packages/php`、`packages/laravel` 在 `Makefile`（`make test-sdk`）与 CI 中各自独立测试，并共享 `api/fixtures/` 契约测试向量。
 
-## 5. 数据库模型（SQLite / MySQL，迁移 `0001`–`0012`）
+## 5. 数据库模型（SQLite / MySQL，迁移 `0001`–`0013`）
 
 默认支持内嵌 SQLite（WAL 模式，服务启动时自动备份并执行前向迁移）与 MySQL（`utf8mb4`，时间统一 UTC，由 `botguard-ctl migrate up` 执掌迁移）。各业务表均已通过 `internal/migration/sql/{mysql,sqlite}` 落地：
 
@@ -91,15 +94,18 @@ BotGuard/
 - `0010`：验证与核验事件表 `botguard_event`（由 `admin-web` 从 Redis 队列批量写入并按 `Cleanup.EventDays` 定期清理）。
 - `0011`：多渠道告警表 `botguard_alert_channel`（支持钉钉、飞书、企业微信、通用 Webhook）。
 - `0012`：按应用 IP/CIDR 黑白名单表 `botguard_list_entry`，以及 `botguard_app` 新增按应用风险分数阈值 `risk_medium`、`risk_high`。
+- `0013`：`botguard_app_action` 新增强制业务意图绑定列 `require_intent` 与持久化防双花账本列 `durable_consume`；新增应用策略快照表 `botguard_policy_snapshot` 与已消费凭证持久化账本表 `botguard_consumed_token`。
 
 | 表 | 主要字段与约束 |
 |---|---|
 | `botguard_app` | `id`、`app_key` UNIQUE（公开，对应易盾 `captchaId`）、`name`、`status`、`active_policy_version`、`bg_mode`、`ui_config`、`risk_medium` / `risk_high`（`0` 表示继承 `gateway.yaml` 全局 `Risk.MediumThreshold` / `HighThreshold`）、时间戳 |
 | `botguard_app_origin` | `id`、`app_id`、`origin`；`UNIQUE(app_id, origin)`；支持精确 `scheme://host[:port]`、子域名通配 `scheme://*.domain[:port]`、原生应用 `app://<package>` 或全部允许 `*` |
-| `botguard_app_action` | `app_id`、`action`、`enabled`、`challenge_mode`（`invisible` / `interactive` / `adaptive`）、`challenge_kinds`（11 种交互题型的逗号列表）、`client_select`、`pow_puzzles`、`pow_difficulty`；`UNIQUE(app_id, action)` |
+| `botguard_app_action` | `app_id`、`action`、`enabled`、`challenge_mode`（`invisible` / `interactive` / `adaptive`）、`challenge_kinds`（11 种交互题型的逗号列表）、`client_select`、`require_intent`（签发是否强制要求 `bgi1` 业务意图票据）、`durable_consume`（核验是否启用 SQL 持久化防双花账本）、`pow_puzzles`、`pow_difficulty`；`UNIQUE(app_id, action)` |
 | `botguard_app_secret` | `id`、`app_id`、`secret_id` UNIQUE、`secret_ciphertext`（AES-256-GCM，附加数据为 `secret_id`）、`kek_id`、`status`、`expires_at`、`rotated_from`；`secret_key` 仅创建时展示一次 |
 | `botguard_app_background` | `id`、`app_id`、`content_type`、`width`、`height`、`image_blob`；应用专属题目背景图 |
 | `botguard_list_entry` | `id`、`app_id`、规范化 IPv4/IPv6 `cidr`、`effect`（`block` 封禁直接返回 403 `IP_FORBIDDEN`，或 `allow` 白名单免除交互升级但仍签发无感 PoW 并标记 `IP_ALLOWLISTED`；重叠网段 `block` 始终优先于 `allow`）、`remark`、可选 `expires_at`；`UNIQUE(app_id, cidr)` |
+| `botguard_policy_snapshot` | `id`、`app_id`、`policy_version`、`note`、`actor`、`snapshot_json`（完整记录该版本的风险阈值、背景模式、外观配置、允许来源、全部 action 策略及 IP/CIDR 名单）、`created_at`；每个应用保留最近 50 份快照，支持单事务自动备份当前状态并一键回滚 |
+| `botguard_consumed_token` | `app_id`、`token_hash`、`request_id`、`request_digest`、`outcome`、`consumed_at`、`expires_at`；`UNIQUE(app_id, token_hash)` + `UNIQUE(app_id, request_id)` + `INDEX(expires_at)`，为开启 `durable_consume` 的高价值操作提供跨 Redis 主从切换的防双花与幂等重放保证 |
 | `botguard_event` | `id`、`app_id`、`event_type`（`solve` / `verify`）、`action`、`result`、`kind`、`risk_level`、`reasons`、`ip_tag`（带盐摘要，不落明文 IP）、`request_id`、`created_at` |
 | `botguard_alert_channel` | `id`、`channel_key` UNIQUE、`name`、`kind`（`dingtalk` / `feishu` / `wecom` / `webhook`）、`host`、`signed`、`config_ciphertext`（`SecretKEK` 加密地址与签名密钥）、`config_kek_id`、`muted_rules`、`enabled`、`version` |
 | `botguard_admin` | `id`、`username` UNIQUE、`name`、`role`（`owner` / `admin` / `viewer`）、`password_hash`、`must_change_password`、`status`、`session_version`、`totp_secret_ciphertext`、`totp_kek_id` |
@@ -111,8 +117,12 @@ BotGuard/
 
 - **无状态 challenge 签发**：算法、难度、应用、action、Origin、期限以及用 HKDF 派生密钥 AES-256-GCM 封装的题目答案与签发上下文（`sealedState`）全部写入 HMAC 签名的 challenge 字符串（默认有效期 120 秒）。`/v1/challenges` 签发时不写 per-challenge Redis 记录，避免未认证洪水打满 Redis 内存。
 - `bg:pow:used:<challenge_id>`：solve 时 `SET NX EX` 标记单次提交机会（无论答案对错，每道 challenge 只能提交一次）。
-- `bg:{appID}:token:<sha256(token)>`：求解通过后的随机 token 摘要，绑定 `app` / `action` / `origin` / 解题网段与风险结果。原始 token 不落日志。
+- `bg:{appID}:token:<sha256(token)>`：求解通过后的随机 token 摘要，绑定 `app` / `action` / `origin` / 可选 `intent_hash` / 解题网段与风险结果。原始 token 不落日志。
 - `bg:{appID}:verify:<requestID>`：核验请求摘要与幂等消费结果缓存（默认 TTL 10 分钟），仅在服务端签名认证通过后读取。
+- **持久化防双花核验账本（关闭 Redis 异步主从切换双花窗口）**：Redis Sentinel / Cluster 采用异步主从复制，若主节点在执行完消费 Lua 脚本并向业务后端返回 `PASS` 后、尚未同步到从节点即宕机切换，新提升的主节点上该 token 仍处于未消费状态，存在极短切换窗口内的重放风险。当高价值 action 开启 `durable_consume` 时，`gateway` 在 `/v1/verify` 先后与关系型数据库的 `botguard_consumed_token` 对账并落盘：先按 `(app_id, request_id)` 恢复幂等结果（即使 Redis 全量丢数据仍能按原 `request_id` 幂等返回 `PASS` 并检测 409 摘要冲突），再按 `(app_id, token_hash)` 拦截已被其他 `request_id` 消费的凭证（强制返回 `TOKEN_CONSUMED`），并在 `PASS` 时利用数据库事务/唯一索引裁决跨网关副本并发竞争，由 `admin-web` 每小时巡检与 `botguard-ctl data purge` 清理已过期账本行。
+- **预签发业务意图绑定（`bgi1`）与策略快照一键回滚**：
+  - 业务后端可用应用密钥离线签发 `bgi1.<secret_id>.<exp>.<intent_hash>.<mac>`（`intent_hash = hex(sha256(utf8(subject)))`，原始业务标识不出业务服务器）。gateway 在签发 challenge 时校验票据并将 `intent_hash` 封入 `sealedState`，在 solve 时写入 token，在 `/v1/verify` 时与业务后端传入的 `intent_hash` 做双向一致性校验（不匹配返回 `200 INTENT_MISMATCH`），阻止跨账号/跨订单挪用已通过的真人验证 token。
+  - 管理后台「名单与风控」页与 `botguard-ctl policy save|list|rollback` 支持将应用的完整策略（风险阈值、背景模式、UI 配置、允许来源、全部 action 含 `require_intent`/`durable_consume` 及 IP 名单）保存为带备注的版本快照（每应用保留最近 50 份）。执行回滚时，系统在单个 SQL 事务内先自动保存一份 `回滚前自动快照`，再原子恢复目标快照、递增 `active_policy_version` 并记录审计日志，误改风控规则时可秒级无损止血。
 - `bg:{appID}:rate:<dimension>:<bucket>`：按 IP、网段（IPv4 `/24`、IPv6 `/48`）、应用与 `secret_id` 的 Lua 原子配额计数，配合本进程已超限窗口记忆减少重复访问 Redis。
 - `bg:{appID}:stat:h:<小时>`、`bg:{appID}:events`、`bg:{appID}:eventq`：按小时统计计数、实时事件流与待落库事件有界队列。
 - `bg:admin:session:<hash>`：管理后台会话、会话版本号、CSRF 令牌与空闲/绝对过期时间。
