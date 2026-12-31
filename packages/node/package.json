@@ -1,0 +1,50 @@
+{
+  "name": "@botguard/node",
+  "version": "0.1.0",
+  "description": "Official zero-dependency Node.js and TypeScript server SDK for BotGuard (/v1/verify with BG1-HMAC-SHA256 signing, step-up checks, and Web/Express middleware)",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "botguard",
+    "captcha",
+    "anti-bot",
+    "proof-of-work",
+    "verification",
+    "middleware",
+    "express",
+    "nextjs"
+  ],
+  "homepage": "https://github.com/dkeepersun/BotGuard/tree/main/packages/node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dkeepersun/BotGuard.git",
+    "directory": "packages/node"
+  },
+  "bugs": {
+    "url": "https://github.com/dkeepersun/BotGuard/issues"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

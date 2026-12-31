@@ -6,6 +6,8 @@
 |---|---|---|---|
 | 服务端（gateway、admin-web、botguard-ctl） | GitHub Releases（tar.gz、deb、rpm）、APT/YUM 软件源、GHCR 镜像 | `vX.Y.Z` | 一键安装脚本，见 [install.md](install.md) |
 | `@botguard/browser` | npm | `browser-vX.Y.Z` | `npm install @botguard/browser` |
+| `@botguard/node` | npm | `node-vX.Y.Z` | `npm install @botguard/node` |
+| `botguard`（Python SDK） | PyPI | `python-vX.Y.Z` | `pip install botguard` |
 | `botguard/php-sdk` | Packagist | `php-vX.Y.Z` | `composer require botguard/php-sdk` |
 | `botguard/laravel` | Packagist | `laravel-vX.Y.Z` | `composer require botguard/laravel` |
 | Go SDK 及 gin / go-zero 适配 | Go Modules（直接取本仓库） | `packages/go/vX.Y.Z`、`packages/go/gin/vX.Y.Z`、`packages/go/gozero/vX.Y.Z` | `go get github.com/dkeepersun/BotGuard/packages/go` |
@@ -147,7 +149,7 @@ Packagist 只认仓库根目录的 `composer.json`，所以两个 PHP 包要先�
 **release**：
 
 1. `make check`；
-2. `scripts/release.sh vX.Y.Z`：用 `CGO_ENABLED=0` 交叉编译 linux/amd64、linux/arm64、darwin/arm64、darwin/amd64 的静态二进制（darwin/arm64 由 Go 链接器自动做 ad-hoc 签名，Apple 芯片才能运行），版本号写进程序（`gateway -version`、`botguard-ctl version`、管理后台「系统信息」），每个平台打一个 tar.gz，Linux 平台再用 [nfpm](https://nfpm.goreleaser.com/) 打 deb 和 rpm（配置在 `deploy/nfpm/`）；配置了签名密钥时 rpm 带 GPG 签名；
+2. `scripts/release.sh vX.Y.Z`：用 `CGO_ENABLED=0` 交叉编译 linux/amd64、linux/arm64、darwin/arm64、darwin/amd64 的静态二进制（darwin/arm64 由 Go 链接器自动做 ad-hoc 签名，Apple 芯片才能运行），版本号写进程序（`gateway -version`、`botguard-ctl version`、管理后台「系统信息」），每个平台打一个 tar.gz，Linux 平台再用 [nfpm](https://nfpm.goreleaser.com/) 打 deb 和 rpm（配置在 `deploy/nfpm/`）；配置了签名密钥时 rpm 带 GPG 签名；配置了 `BOTGUARD_RELEASE_SIGNING_KEY` 时另用 `tools/releasesign` 生成绑定版本标签 `vX.Y.Z` 的离线 Ed25519 签名 `dist/checksums.txt.sig` 并当场自检（见下文「发布包 Ed25519 签名」）；
 3. 为每个文件生成构建来源证明（`actions/attest-build-provenance`），用户可以用 `gh attestation verify <文件> -R dkeepersun/BotGuard` 核对；
 4. 创建 GitHub Release，附上 tar.gz、deb、rpm 和 `checksums.txt`，说明由 GitHub 自动生成（列出上一个 Release 以来合并的 PR；直接提交到 main 的改动不会逐条列出，需要手动补充）。带 `-` 的版本（如 `v0.3.0-rc.1`）标为预发布，`upgrade` 和安装脚本默认取的“最新版”不包括预发布。
 
@@ -183,6 +185,18 @@ botguard_0.3.0_linux_amd64/
    secret 必须在 Settings → Secrets and variables → Actions 的 **Repository secrets** 里。私钥另外备份到密码管理器或离线介质。私钥同时用于签名 rpm 包和软件源元数据；公钥由工作流导出为 `gpg.key` 发布。**这把密钥不要更换**：换了之后，已经添加软件源的服务器需要重新导入公钥才能升级（改 UID 不算更换，指纹不变）。**要在发第一个正式版之前配好**，否则那个版本的 rpm 没有签名，软件源一旦可用，dnf/yum 就装不上。
 2. **GitHub Pages**。Settings → Pages → Build and deployment → Source 选择 **GitHub Actions**。没启用时 `repo` 工作流的 `deploy` 任务会报 `Failed to create deployment (status: 404)`。
 3. **镜像可见性**。第一次推送后，在 GitHub 个人主页 → Packages → `botguard` → Package settings 中把可见性改为 Public，否则用户拉取镜像需要登录。
+4. **发布包 Ed25519 签名密钥**（供 `botguard upgrade` 离线验签，阻止篡改发布包或把旧版本的 `checksums.txt` 重放到新标签）：
+
+   ```bash
+   go run ./tools/releasesign keygen -id rel2026
+   # 输出两行：
+   #   BOTGUARD_RELEASE_PUBKEY=rel2026:<base64>
+   #   BOTGUARD_RELEASE_SIGNING_KEY=rel2026:<base64>
+   ```
+
+   - 私钥存入离线介质或 Actions secret `BOTGUARD_RELEASE_SIGNING_KEY`（`tools/releasesign sign` 只从环境变量读取私钥，绝不接受命令行参数，避免泄漏到 `ps` 或 shell 历史）。
+   - 公钥可写进 `scripts/botguard.sh` 的 `DEFAULT_RELEASE_PUBKEY`，或告知运维人员写入 `/etc/botguard/release-pubkey` / `BOTGUARD_RELEASE_PUBKEY`。
+   - 轮换密钥时支持逗号分隔多把公钥（如 `rel2026:...,rel2027:...`），过渡期也可以在 `BOTGUARD_RELEASE_SIGNING_KEY` 中填入新旧两把私钥对 `checksums.txt.sig` 双签。
 
 ### 更换签名密钥的 UID
 
