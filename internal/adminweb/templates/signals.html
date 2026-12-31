@@ -18,7 +18,7 @@
   <div class="card mt"><div class="card-head"><h2>矛盾组合</h2><span class="hint">占带信号的签发；一次签发可能同时出现几种</span></div>
     <div class="card-body flush table-wrap"><table class="table">
       <thead><tr><th>组合</th><th>通常意味着</th><th class="num">次数</th><th class="num">占比</th><th style="width:22%"></th></tr></thead><tbody>
-      {{range $d.Combos}}<tr><td>{{.Label}}<div class="cell-sub mono">{{.Code}}</div></td><td class="cell-sub">{{.Note}}</td><td class="num">{{num .Count}}</td><td class="num">{{.Rate}}</td>
+      {{range $d.Combos}}<tr><td>{{.Label}}<div class="cell-sub mono">{{.Code}}</div></td><td class="cell-sub">{{$d.Counts.ComboNote .Code .Note}}</td><td class="num">{{num .Count}}</td><td class="num">{{.Rate}}</td>
         <td><ul class="bars red"><li><span class="track"><i style="width:{{printf "%.1f" .Bar}}%"></i></span></li></ul></td></tr>{{end}}
       </tbody></table></div></div>
 
@@ -26,6 +26,7 @@
     <div class="card"><div class="card-head"><h2>环境信号</h2><span class="hint">组件加载时采集，占带信号的签发</span></div><div class="card-body flush table-wrap"><table class="table">
       <thead><tr><th>信号</th><th class="num">次数</th><th class="num">占比</th></tr></thead><tbody>
       {{range $d.Env}}<tr><td>{{.Label}} <span class="cell-sub mono">{{.Code}}</span></td><td class="num">{{num .Count}}</td><td class="num">{{.Rate}}</td></tr>{{end}}
+      {{range $d.Counts.StealthEnv}}<tr><td>{{.Label}} <span class="cell-sub mono">{{.Code}}</span></td><td class="num">{{num .Count}}</td><td class="num">{{.Rate}}</td></tr>{{end}}
       </tbody></table></div></div>
     <div class="card"><div class="card-head"><h2>交互信号</h2><span class="hint">点击时采集，占带信号的签发</span></div><div class="card-body flush table-wrap"><table class="table">
       <thead><tr><th>信号</th><th class="num">次数</th><th class="num">占比</th></tr></thead><tbody>

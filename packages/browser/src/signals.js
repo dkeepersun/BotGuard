@@ -26,6 +26,98 @@ function softwareRenderer(doc) {
   return rendererCache;
 }
 
+const canvasCache = new WeakMap();
+
+// Anti-detect browsers and fingerprint randomizers inject per-read or per-site
+// noise into 2D canvas readbacks while hiding navigator.webdriver. Only a
+// derived boolean leaves the page — never pixels or a hash.
+function canvasTampered(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  if (canvasCache.has(doc)) return canvasCache.get(doc);
+  const tampered = probeCanvas(doc);
+  canvasCache.set(doc, tampered);
+  return tampered;
+}
+
+function probeCanvas(doc) {
+  try {
+    if (typeof doc.createElement !== 'function') return false;
+    const read = () => {
+      const c = doc.createElement('canvas');
+      if (!c || typeof c.getContext !== 'function') return null;
+      c.width = 8;
+      c.height = 8;
+      const ctx = c.getContext('2d');
+      if (!ctx || typeof ctx.fillRect !== 'function' || typeof ctx.getImageData !== 'function') return null;
+      ctx.fillStyle = '#2468ac';
+      ctx.fillRect(0, 0, 4, 8);
+      ctx.fillStyle = '#ca8642';
+      ctx.fillRect(4, 0, 4, 8);
+      const img = ctx.getImageData(0, 0, 8, 8);
+      return img && img.data ? img.data : null;
+    };
+    const a = read();
+    const b = read();
+    if (!a || !b) return false;
+    if (a.length !== 256 || b.length !== 256) return true;
+    let nonZero = false;
+    for (let i = 0; i < 256; i++) {
+      if (a[i] !== b[i]) return true;
+      if (a[i] !== 0) nonZero = true;
+    }
+    if (!nonZero) return true;
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        const o = (y * 8 + x) * 4;
+        const wantR = x < 4 ? 0x24 : 0xca;
+        const wantG = x < 4 ? 0x68 : 0x86;
+        const wantB = x < 4 ? 0xac : 0x42;
+        if (
+          Math.abs(a[o] - wantR) > 3 ||
+          Math.abs(a[o + 1] - wantG) > 3 ||
+          Math.abs(a[o + 2] - wantB) > 3 ||
+          Math.abs(a[o + 3] - 0xff) > 3
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function mediaMismatch(win, nav) {
+  try {
+    if (!win) return false;
+    const scr = win.screen;
+    if (scr && (scr.width > 0 || scr.height > 0)) {
+      if (scr.availWidth > scr.width || scr.availHeight > scr.height) return true;
+    }
+    if (typeof win.devicePixelRatio === 'number' && win.devicePixelRatio < 0) return true;
+    if (typeof win.matchMedia === 'function') {
+      const ua = (nav && nav.userAgent) || '';
+      const isMatch = (q) => {
+        const mql = win.matchMedia(q);
+        return !!(mql && mql.matches === true);
+      };
+      const isNoMatch = (q) => {
+        const mql = win.matchMedia(q);
+        return !!(mql && mql.matches === false);
+      };
+      if (/iPhone|Android/i.test(ua)) {
+        if (isNoMatch('(any-pointer: coarse)') && isMatch('(pointer: fine)')) return true;
+      } else if (!MOBILE.test(ua) && nav && nav.maxTouchPoints === 0) {
+        if (isMatch('(pointer: coarse)') && isNoMatch('(any-pointer: fine)')) return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function probeRenderer(doc) {
   try {
     const gl = doc.createElement('canvas').getContext('webgl');
@@ -106,6 +198,7 @@ function nativeTampered(win, nav) {
       nav.permissions?.query,
       webdriver?.get,
       win.HTMLCanvasElement?.prototype?.toDataURL,
+      win.CanvasRenderingContext2D?.prototype?.getImageData,
       win.WebGLRenderingContext?.prototype?.getParameter,
       win.Function?.prototype?.call,
     ];
@@ -200,6 +293,8 @@ export async function collectEnvironment(win = globalThis.window, nav = globalTh
     ua_platform_mismatch: platformMismatch(nav),
     permission_mismatch: permMismatch,
     worker_mismatch: workMismatch,
+    media_mismatch: mediaMismatch(win, nav),
+    canvas_tampered: doc ? canvasTampered(doc) : false,
     automation_globals: AUTOMATION_GLOBALS.some((k) => k in win) || docKeys.some((k) => /^\$(cdc|wdc)_/.test(k)),
     cdp: devtoolsProtocol(win),
     native_tampered: nativeTampered(win, nav),

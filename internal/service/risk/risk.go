@@ -29,7 +29,13 @@ type Signals struct {
 	PermissionMismatch bool `json:"permission_mismatch"`
 	// WorkerMismatch: DedicatedWorker WorkerNavigator disagrees with main-thread
 	// navigator or still carries webdriver / HeadlessChrome flags.
-	WorkerMismatch    bool `json:"worker_mismatch"`
+	WorkerMismatch bool `json:"worker_mismatch"`
+	// MediaMismatch: screen geometry or CSS pointer media queries contradict the
+	// reported user agent or touch capabilities.
+	MediaMismatch bool `json:"media_mismatch"`
+	// CanvasTampered: 2D canvas readbacks contain injected anti-detect noise or
+	// return an all-zero stub buffer.
+	CanvasTampered    bool `json:"canvas_tampered"`
 	AutomationGlobals bool `json:"automation_globals"`
 	// CDP: the page's console is being read over the DevTools protocol, as
 	// Puppeteer, Playwright and an open DevTools window do.
@@ -130,6 +136,8 @@ const (
 	ReasonCDP             = "CDP"
 	ReasonNativeTampered  = "NATIVE_TAMPERED"
 	ReasonWorkerMismatch  = "WORKER_MISMATCH"
+	ReasonMediaMismatch   = "MEDIA_MISMATCH"
+	ReasonCanvasTampered  = "CANVAS_TAMPERED"
 	// ReasonUnsealedSignals: plain JSON signals were submitted without a valid
 	// rotating seal when Risk.UnsealedSignalsScore > 0.
 	ReasonUnsealedSignals = "UNSEALED_SIGNALS"
@@ -205,6 +213,8 @@ var Weights = map[string]int{
 	// Also an open DevTools window: a puzzle for the developer, not a block.
 	ReasonCDP:                 25,
 	ReasonNativeTampered:      40,
+	ReasonMediaMismatch:       25,
+	ReasonCanvasTampered:      30,
 	ReasonClickPathSuspicious: 25,
 	ReasonTrajectorySmooth:    15,
 	ReasonUnsealedSignals:     0, // dynamic: configured via Risk.UnsealedSignalsScore
@@ -261,6 +271,8 @@ func Assess(s *Signals, f Facts) Assessment {
 		hit(s.CDP, ReasonCDP)
 		hit(s.NativeTampered, ReasonNativeTampered)
 		hit(s.WorkerMismatch, ReasonWorkerMismatch)
+		hit(s.MediaMismatch, ReasonMediaMismatch)
+		hit(s.CanvasTampered, ReasonCanvasTampered)
 		hit(s.UntrustedEvent, ReasonUntrustedEvent)
 		hit(s.SoftwareGL, ReasonSoftwareGL)
 		hit(s.ZeroOuter, ReasonZeroOuter)
@@ -360,6 +372,9 @@ const (
 	// DedicatedWorker WorkerNavigator disagrees with main-thread navigator, yet
 	// navigator.webdriver reads false on the main thread.
 	ComboWorkerNoWebdriver = "WORKER_NO_WEBDRIVER"
+	// 2D canvas readbacks are tampered or randomized, yet navigator.webdriver
+	// reads false: anti-detect browser or fingerprint-noise extension.
+	ComboCanvasNoWebdriver = "CANVAS_NO_WEBDRIVER"
 	// Every environment signal is clean, but the click came with no pointer
 	// move before it: a copied environment with a scripted click.
 	ComboCleanNoMove = "CLEAN_NO_MOVE"
@@ -375,13 +390,14 @@ const (
 )
 
 // Combos lists the contradictions in display order.
-var Combos = []string{ComboCDPNoWebdriver, ComboTamperedNoWebdriver, ComboWorkerNoWebdriver, ComboCleanNoMove,
-	ComboCleanUntrusted, ComboCleanUAMismatch, ComboCleanNoInteraction}
+var Combos = []string{ComboCDPNoWebdriver, ComboTamperedNoWebdriver, ComboWorkerNoWebdriver, ComboCanvasNoWebdriver,
+	ComboCleanNoMove, ComboCleanUntrusted, ComboCleanUAMismatch, ComboCleanNoInteraction}
 
 // EnvFlagged reports whether any environment signal (collected when the
 // widget loads) is set.
 func (s *Signals) EnvFlagged() bool {
 	return s.Webdriver || s.HeadlessUA || s.AutomationGlobals || s.CDP || s.NativeTampered || s.WorkerMismatch ||
+		s.MediaMismatch || s.CanvasTampered ||
 		s.SoftwareGL || s.ZeroOuter || s.PermissionMismatch || s.UAPlatformMismatch || s.NoLanguages || s.DesktopNoPlugins
 }
 
@@ -400,6 +416,7 @@ func Contradictions(s *Signals, headerUA string) []string {
 	add(s.CDP && !s.Webdriver, ComboCDPNoWebdriver)
 	add(s.NativeTampered && !s.Webdriver, ComboTamperedNoWebdriver)
 	add(s.WorkerMismatch && !s.Webdriver, ComboWorkerNoWebdriver)
+	add(s.CanvasTampered && !s.Webdriver, ComboCanvasNoWebdriver)
 	if !s.EnvFlagged() {
 		add(!s.AutoStart() && NormalizePointer(s.PointerType) == PointerMouse && s.MsToClick > 0 && s.PointerMovesBeforeClick == 0, ComboCleanNoMove)
 		add(s.UntrustedEvent, ComboCleanUntrusted)

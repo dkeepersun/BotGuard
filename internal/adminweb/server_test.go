@@ -232,7 +232,11 @@ func TestConsoleEndToEnd(t *testing.T) {
 	}
 	b.post("/apps/create", url.Values{"_csrf": {token}, "name": {"论坛"}})
 	_, body = b.get("/apps/" + key)
-	for _, want := range []string{"商城", key, "https://gw.example/sdk/v1/load.js", "还没有允许来源", "login", "data-app-switch", "论坛"} {
+	for _, want := range []string{
+		"商城", key, "https://gw.example/sdk/v1/load.js", "还没有允许来源", "login", "data-app-switch", "论坛",
+		"@botguard/node", "{ appKey: '" + key + "' }", "!res.passed", "res.stepUp()",
+		"pip install botguard", "from botguard import Client", "app_key='" + key + "'", "if not res.passed:", "res.step_up()",
+	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("app page missing %q", want)
 		}
@@ -319,9 +323,19 @@ func TestConsoleEndToEnd(t *testing.T) {
 	// The signal page rates against every issue that carried signals: the
 	// four counted above and two more here.
 	_ = e.stats.Record(context.Background(), app.ID, time.Now(), []string{logic.FieldWidgetCurrent, logic.FieldWidgetCurrent,
-		logic.FieldCombo + ":" + risk.ComboTamperedNoWebdriver, logic.FieldComboAny, "reason:" + risk.ReasonNativeTampered, repository.FieldEventsDropped}, nil)
-	if _, body := b.get("/signals"); !strings.Contains(body, "原生函数被改写，webdriver 却为 false") || !strings.Contains(body, "16.7%") {
-		t.Fatalf("signals: %.300s", body)
+		logic.FieldCombo + ":" + risk.ComboTamperedNoWebdriver, logic.FieldCombo + ":" + risk.ComboCanvasNoWebdriver,
+		logic.FieldComboAny, "reason:" + risk.ReasonNativeTampered, "reason:" + risk.ReasonMediaMismatch, "reason:" + risk.ReasonCanvasTampered, repository.FieldEventsDropped}, nil)
+	_, signalsBody := b.get("/signals")
+	for _, want := range []string{
+		"原生函数被改写，webdriver 却为 false",
+		"Canvas 被改写但无 WebDriver",
+		"媒体与屏幕特征矛盾",
+		"Canvas 读数被篡改",
+		"16.7%",
+	} {
+		if !strings.Contains(signalsBody, want) {
+			t.Fatalf("signals page missing %q: %.500s", want, signalsBody)
+		}
 	}
 	if _, body := b.get("/events/history"); !strings.Contains(body, "有 1 条事件没能写入数据库") {
 		t.Fatal("dropped events not shown")
@@ -568,6 +582,9 @@ func TestMustChangePasswordBlocksWriteActions(t *testing.T) {
 func TestReasonTextLabels(t *testing.T) {
 	for code, want := range map[string]string{
 		"WORKER_MISMATCH":       "Worker 环境不一致",
+		"MEDIA_MISMATCH":        "媒体与屏幕特征矛盾",
+		"CANVAS_TAMPERED":       "Canvas 读数被篡改",
+		"CANVAS_NO_WEBDRIVER":   "Canvas 被改写但无 WebDriver",
 		"CLIENT_HINTS_MISMATCH": "请求头特征矛盾",
 		"TLS_UA_MISMATCH":       "TLS 指纹与浏览器不符",
 		"UNSEALED_SIGNALS":      "信号未封装",
