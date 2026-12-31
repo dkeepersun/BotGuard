@@ -9,9 +9,9 @@ botguard-ctl migrate up
 
 field() { sed -n "s/^$1: //p"; }
 
-# One action per challenge style: login adapts to risk across every kind;
-# register, post, pay and comment always show the slider, text clicks, shape
-# clicks and the rotate disc.
+# One action per challenge style: login adapts to risk across all 11 kinds;
+# the other 11 actions each pin one interactive puzzle kind so every kind can
+# be tested directly in its own tab.
 # Re-applied on every start so an existing demo database picks up changes.
 set_modes() {
   botguard-ctl action set -app "$1" -action login -mode adaptive -kinds slider,rotate,jigsaw,click_text,click_order,click_icon,mirror,click_shape,clock,grid_count,spatial -puzzles 8 -difficulty 3000 >/dev/null
@@ -23,6 +23,9 @@ set_modes() {
   botguard-ctl action set -app "$1" -action checkin -mode interactive -kinds click_order -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action coupon -mode interactive -kinds click_icon -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action vote -mode interactive -kinds spatial -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action booking -mode interactive -kinds clock -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action redeem -mode interactive -kinds grid_count -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action invite -mode interactive -kinds mirror -puzzles 8 -difficulty 3000 >/dev/null
 }
 
 # The console's first owner. For this local demo its password is a fixed,
@@ -42,6 +45,7 @@ allow_extra_origin() {
 }
 
 if [ -f "$out" ]; then
+  # shellcheck source=/dev/null
   . "$out"
   # Recreate only when the app is really gone (e.g. the database was reset);
   # any other failure must stop here instead of creating duplicate apps.
@@ -91,4 +95,4 @@ BG_SECRET2_KEY=$(echo "$pair2" | field secret_key)
 ENV
 chmod 644 "$out.tmp"
 mv "$out.tmp" "$out"
-echo "已创建演示应用 $app1（演示商城）和 $app2（演示论坛）"
+echo "已创建演示应用 ${app1}（演示商城）和 ${app2}（演示论坛）"

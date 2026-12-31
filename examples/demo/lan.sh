@@ -16,5 +16,5 @@ echo
 echo "手机和电脑连同一个 Wi-Fi，在手机浏览器打开："
 echo "  演示站（H5）： https://$LAN_HOST:8443"
 echo "  管理后台：     https://$LAN_HOST:8444"
-echo "证书是本机自签的：手机提示“连接不是私密连接”时，点“显示详细信息 → 访问此网站”（Android：高级 → 继续）。"
+echo '证书是本机自签的：手机提示“连接不是私密连接”时，点“显示详细信息 → 访问此网站”（Android：高级 → 继续）。'
 echo "关闭局域网访问：docker compose -f $(pwd)/docker-compose.yml -f $(pwd)/docker-compose.lan.yml stop https"

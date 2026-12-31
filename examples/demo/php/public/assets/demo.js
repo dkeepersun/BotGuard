@@ -30,14 +30,32 @@ function short(token) {
   return token ? `${token.slice(0, 28)}…` : '（空）';
 }
 
-const KIND = { invisible: '无感', slider: '滑块', click_text: '文字点选', click_shape: '图形点选', fallback: '无障碍备用' };
+const KIND = {
+  invisible: '无感',
+  slider: '滑块',
+  rotate: '旋转对齐',
+  jigsaw: '推理拼图',
+  click_text: '文字点选',
+  click_order: '语序点选',
+  click_icon: '图标点选',
+  mirror: '镜像辨别',
+  click_shape: '图形点选',
+  clock: '时钟读数',
+  grid_count: '九宫格计数',
+  spatial: '空间推理',
+  fallback: '无障碍备用',
+};
 
 const TRACE = {
-  challenge: (d) => `获取 challenge（${d.ms} ms）：服务端决定出「${KIND[d.kind] || d.kind}」题，PoW ${d.puzzles} 道子题，预计约 ${Math.round(d.expected_attempts).toLocaleString()} 次哈希`,
+  challenge: (d) => {
+    const alg = d.algorithm === 'argon2id-target-v1' ? 'Argon2id 内存困难 PoW' : 'SHA-256 PoW';
+    return `获取 challenge（${d.ms} ms）：服务端决定出「${KIND[d.kind] || d.kind}」题，${alg} ${d.puzzles} 道子题，预计约 ${Math.round(d.expected_attempts).toLocaleString()} 次哈希`;
+  },
   drag: (d) => d.swap
     ? `用户拖动拼图：把 ${d.swap[0] + 1} 号图块拖到 ${d.swap[1] + 1} 号上交换，${d.points} 个采样点，用时 ${d.ms} ms（${d.pointer_type}）`
-    : `用户拖动滑块：${d.points} 个采样点，用时 ${d.ms} ms，停在 x=${d.x}（${d.pointer_type}）`,
+    : `用户拖动滑块/转盘：${d.points} 个采样点，用时 ${d.ms} ms，停在 x=${d.x}（${d.pointer_type}）`,
   clicks: (d) => `用户点选 ${d.count} 处，用时 ${d.ms} ms，点击间的指针移动次数 ${d.moves_between.join(' / ')}（${d.pointer_type}）`,
+  cells: (d) => `用户勾选网格 ${d.clicks} 次，用时 ${d.ms} ms，点击间的指针移动次数 ${d.moves_between.join(' / ')}（${d.pointer_type}）`,
   solve: (d) => `浏览器完成 PoW：${d.workers} 个 Worker 并行，实际 ${d.attempts.toLocaleString()} 次哈希，用时 ${d.ms} ms`,
   solution: (d) => `提交答案换取 token（${d.ms} ms）：${short(d.token)}，${Math.max(0, d.expires_at - Math.floor(Date.now() / 1000))} 秒内有效、只能用一次`,
   error: (d) => d.code === 'ANSWER_INVALID'
@@ -127,8 +145,13 @@ for (const btn of document.querySelectorAll('[data-scenario]')) {
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
-      const result = await post('/attack.php', { scenario: btn.dataset.scenario, token: widget.token });
+      const result = await post('/attack.php', {
+        scenario: btn.dataset.scenario,
+        token: widget.token,
+        action: widget.getAttribute('action') || 'login',
+      });
       renderServer(result.title || btn.textContent, result);
+      if (result.consumed_widget_token) widget.reset();
     } finally {
       btn.disabled = false;
     }
@@ -137,18 +160,22 @@ for (const btn of document.querySelectorAll('[data-scenario]')) {
 
 document.getElementById('clear').addEventListener('click', () => timeline.replaceChildren());
 
-// Login (adaptive) and register (slider) are separate server handlers with
-// their own fixed actions; the widget follows the selected tab.
+// Login (adaptive across all 11 kinds) and the 11 pinned interactive puzzle
+// actions are separate server handlers with fixed actions; the widget follows
+// the selected tab.
 const HINTS = {
-  login: '登录用 adaptive 模式：正常浏览器通常无感通过；风险中等时随机出滑块、旋转、文字点选或图形点选，风险高时出最难的图形点选。演示站不校验密码。',
+  login: '登录用 adaptive 模式（已启用全部 11 种交互题型）：正常浏览器通常无感通过；风险中等时从 11 种题型里随机抽题，风险高时出最难的空间推理并切换为内存困难的 Argon2id PoW。演示站不校验密码。',
   register: '注册固定出滑块拼图，也可以 Tab 到滑块用方向键操作。面板下方的「无法完成验证？」是无障碍备用路径。',
   post: '发帖固定出文字点选：按提示的顺序点击图中的汉字，点错了可以「重置」。',
-  pay: '支付固定出图形点选：要数清骰子的点数、多边形的边数，再按顺序点击。这类题对多模态大模型最难。',
+  pay: '支付固定出图形点选：要数清骰子的点数、多边形的边数，再按顺序点击。这类题对通用多模态大模型很难。',
   comment: '评论固定出旋转对齐：拖动滑块转动中间的圆盘，让圆盘里的线条和外圈接上再松手。',
   share: '分享固定出推理拼图：图中有两块位置被交换了，把其中一块拖到另一块上换回来。',
   checkin: '签到固定出语序点选：图中有一个四字成语被打乱了，按成语的正确顺序依次点击。',
   coupon: '领券固定出图标点选：按提示条里图标的顺序，点击大图中对应的图标（大图里的图标会旋转、变色）。',
   vote: '投票固定出空间推理：读懂提示，点击被描述图形旁边紧挨着的那个图形，而不是被描述的图形本身。',
+  booking: '预约固定出时钟读数：按提示的两个时刻，依次点击对应指针读数的表盘（干扰项含时针分针互换或镜像表盘）。',
+  redeem: '兑换固定出九宫格计数：在 3×3 网格中点选所有恰好含指定数量目标图形的格子，再点击确认。',
+  invite: '邀请固定出镜像辨别：对照提示里的原图形，在 2×4 网格中选出所有被镜像翻转（而非仅旋转）的格子，再点击确认。',
 };
 for (const tab of document.querySelectorAll('.tab')) {
   tab.addEventListener('click', () => {
@@ -243,7 +270,9 @@ async function botSlider(human) {
   const x = await findGap(c.slider);
   const findMs = Math.round(performance.now() - t0);
   const nonces = [];
-  for (let i = 0; i < c.params.puzzles; i++) nonces.push((await solvePuzzle(c.algorithm, c.challenge_id, i, c.params.target)).nonce);
+  for (let i = 0; i < c.params.puzzles; i++) {
+    nonces.push((await solvePuzzle(c.algorithm, c.challenge_id, i, c.params.target, { params: c.params })).nonce);
+  }
   const trajectory = human ? humanLikeDrag(x) : straightDrag(x);
   const sol = await call(calls, `${endpoint}/v1/solutions`, { app_key: appKey, challenge: c.challenge, nonces, answer: { x, trajectory }, signals });
   const title = human ? '页面脚本：canvas 找缺口 + 生成仿人轨迹' : '页面脚本：canvas 找缺口 + 匀速直线拖动';
@@ -252,13 +281,13 @@ async function botSlider(human) {
     return renderServer(title, {
       expect: human ? '可能通过（如实展示）' : 'ANSWER_INVALID', calls,
       outcome: { category: 'Rejected', label: '拒绝（solve 阶段）', http: sol.status, reason: sol.json?.code },
-      explain: `${found}位置是对的，但轨迹是等间隔、匀速、纯直线，被轨迹规则拦下。注意：这次失败也计入了你这个 IP 的失败次数，接下来登录可能会出现滑块。`,
+      explain: `${found}位置是对的，但轨迹是等间隔、匀速、纯直线，被轨迹规则拦下（或因干扰假缺口找错位置）。注意：这次失败也计入了你这个 IP 的失败次数，接下来登录可能会出现交互题。`,
     });
   }
   const verified = await post('/attack.php', { scenario: 'verify_token', token: sol.json.data.token, action: 'register' });
   renderServer(title, {
     expect: human ? '可能通过（如实展示）' : 'ANSWER_INVALID', calls: [...calls, ...(verified.calls || [])], outcome: verified.outcome,
-    explain: `${found}再配上加速、减速、抖动和回拉的仿人轨迹，就骗过了轨迹规则，拿到了真 token。这是滑块的真实上限：它挡住粗糙的脚本、让攻击者多花功夫，挡不住认真投入的对手。业务方可以从风险等级和原因里看到异常，再决定是否加验。`,
+    explain: `${found}再配上加速、减速、抖动和回拉的仿人轨迹，通过了轨迹规则并拿到真 token。这是滑块的真实上限：它挡住粗糙的脚本、让攻击者多花功夫，挡不住认真投入的对手。业务方可以从风险等级和原因（如 TRAJECTORY_SMOOTH）里看到异常，再决定是否加验。`,
   });
 }
 

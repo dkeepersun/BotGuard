@@ -34,7 +34,7 @@ $ready = demo_ready();
 
 <main>
   <section class="card">
-    <h2>① 模拟登录 / 注册</h2>
+    <h2>① 模拟业务操作（全部 11 种交互题型）</h2>
     <div class="tabs" role="tablist">
       <button type="button" class="tab active" data-action="login" data-endpoint="/login.php" data-submit="登录">登录 · 自适应</button>
       <button type="button" class="tab" data-action="register" data-endpoint="/register.php" data-submit="注册">注册 · 滑块</button>
@@ -45,8 +45,11 @@ $ready = demo_ready();
       <button type="button" class="tab" data-action="checkin" data-endpoint="/checkin.php" data-submit="签到">签到 · 语序点选</button>
       <button type="button" class="tab" data-action="coupon" data-endpoint="/coupon.php" data-submit="领取">领券 · 图标点选</button>
       <button type="button" class="tab" data-action="vote" data-endpoint="/vote.php" data-submit="投票">投票 · 空间推理</button>
+      <button type="button" class="tab" data-action="booking" data-endpoint="/booking.php" data-submit="预约">预约 · 时钟读数</button>
+      <button type="button" class="tab" data-action="redeem" data-endpoint="/redeem.php" data-submit="兑换">兑换 · 九宫格计数</button>
+      <button type="button" class="tab" data-action="invite" data-endpoint="/invite.php" data-submit="邀请">邀请 · 镜像辨别</button>
     </div>
-    <p class="hint" id="mode-hint">登录用 adaptive 模式：正常浏览器通常无感通过；风险中等时随机出滑块、旋转、文字点选或图形点选，风险高时出最难的图形点选。演示站不校验密码。</p>
+    <p class="hint" id="mode-hint">登录用 adaptive 模式（已启用全部 11 种交互题型）：正常浏览器通常无感通过；风险中等时从 11 种题型里随机抽题，风险高时出最难的空间推理并切换为内存困难的 Argon2id PoW。演示站不校验密码。</p>
     <label class="size-pick">显示方式
       <select id="size">
         <option value="default">默认（点击后在下方展开）</option>
@@ -83,10 +86,13 @@ $ready = demo_ready();
       <button data-scenario="bot_solve">脚本自动求解 PoW</button>
     </div>
 
-    <h2>③ 风险信号与滑块</h2>
-    <p class="hint">「无头浏览器特征」「不带信号」「同一 IP 连续失败」「随机点击」由 PHP 服务端模拟脚本请求；「脚本找缺口」两个在本页面里运行，模拟 AI 或脚本在真实浏览器中用 canvas 分析图片、提交拖动轨迹。</p>
+    <h2>③ 风险信号、抗 AI 检测与滑块</h2>
+    <p class="hint">测试环境伪装检测、Argon2id 内存困难 PoW 升级、异地打码换网段核验、Client Hints 请求头矛盾，以及页面内 canvas 找缺口脚本。</p>
     <div class="attacks">
       <button data-scenario="headless_signals">无头浏览器特征</button>
+      <button data-scenario="worker_mismatch">无头 / Worker 环境伪装不一致</button>
+      <button data-scenario="client_hints_mismatch">请求头特征矛盾（Sec-CH-UA）</button>
+      <button data-scenario="relay_ip_change">异地打码代答（换网段核验）</button>
       <button data-scenario="no_signals">不带信号直接调接口</button>
       <button data-scenario="failures_escalate">同一 IP 连续失败</button>
       <button data-bot="line">脚本找缺口 + 直线拖动</button>

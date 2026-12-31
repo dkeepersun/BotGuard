@@ -6,13 +6,13 @@
 
 BotGuard 是一个可以自己部署的人机验证服务，用来防止机器人批量注册、撞库登录、刷接口。接入方式与网易易盾类似：前端放一个验证组件，后端调用接口核验结果。
 
-- **多种验证方式**：无感验证（后台工作量证明），以及滑块拼图、旋转对齐、文字点选、图标点选等 11 种交互题型；可按风险自动选择
+- **多种验证方式与高风险内存困难 PoW**：无感验证（后台工作量证明），以及滑块拼图、旋转对齐、推理拼图、文字/语序/图标/图形点选、时钟读数、九宫格计数、镜像辨别、空间推理等 11 种交互题型按风险自动选择；高风险请求与被刷模式下可自动切换为内存困难的 **Argon2id PoW**（`argon2id-target-v1`），缩小 GPU / 原生代码算力优势
 - **题目背景**：内置风景照片与程序生成的图案混用，每题随机裁切、扭曲、调色；每个应用可以上传自己的照片
 - **语言与外观**：简体中文、繁体中文、英文，浅色和深色主题，主色、圆角和文案可在页面或管理后台设置
-- **安全的接入协议**：一次性 token、HMAC 签名核验、密钥加密存储，支持多个应用和密钥轮换
-- **管理后台**：应用与策略管理、统计报表、实时事件、审计日志、动态码登录
-- **开箱即用**：内置 SQLite 数据库，唯一依赖是 Redis；一条命令完成安装
-- **SDK**：浏览器组件、Node.js / TypeScript、Python、PHP、Laravel、Go（含 gin / go-zero 中间件）
+- **安全的接入协议与按应用风控**：一次性 token、HMAC 签名核验、密钥加密存储，支持多个应用与密钥轮换；支持按应用独立配置风险分数阈值与带过期时间的 **IP/CIDR 黑白名单**，以及异地打码换网段核验检测（`VERIFY_IP_CHANGED`）
+- **管理后台与多渠道告警**：应用与策略管理、统计报表、实时事件、审计日志、动态码登录；支持钉钉、飞书、企业微信和通用 Webhook **多渠道故障与被刷告警**（默认防内网 SSRF）
+- **开箱即用与签名升级**：内置 SQLite 数据库（也可切换 MySQL），唯一外部依赖是 Redis；一条命令完成安装，支持在线备份恢复、后台一键升级与绑定版本标签的 **Ed25519 发布包签名校验**
+- **6 款官方 SDK**：`@botguard/browser` 浏览器组件、`@botguard/node` Node.js / TypeScript、`botguard` Python、`botguard/php-sdk` PHP、`botguard/laravel` Laravel、Go（含 `net/http`、`gin`、`go-zero` 中间件）
 
 ## 快速开始
 
@@ -70,14 +70,14 @@ if (!$result->passed()) {
 }
 ```
 
-| SDK | 安装 | 文档 |
-|---|---|---|
-| 浏览器组件 | `npm install @botguard/browser`，或直接引用 gateway 上的脚本 | [packages/browser](packages/browser/README.md) |
-| Node.js / TypeScript | `npm install @botguard/node` | [packages/node](packages/node/README.md) |
-| Python | `pip install botguard` | [packages/python](packages/python/README.md) |
-| PHP | `composer require botguard/php-sdk` | [packages/php](packages/php/README.md) |
-| Laravel | `composer require botguard/laravel` | [packages/laravel](packages/laravel/README.md) |
-| Go（net/http、gin、go-zero） | `go get github.com/dkeepersun/BotGuard/packages/go` | [packages/go](packages/go/README.md) |
+| SDK | 包名 / 模块 | 安装 | 文档 |
+|---|---|---|---|
+| 浏览器组件 | `@botguard/browser` | `npm install @botguard/browser`，或直接引用 gateway 上的脚本 | [packages/browser](packages/browser/README.md) |
+| Node.js / TypeScript | `@botguard/node` | `npm install @botguard/node` | [packages/node](packages/node/README.md) |
+| Python | `botguard` | `pip install botguard` | [packages/python](packages/python/README.md) |
+| PHP | `botguard/php-sdk` | `composer require botguard/php-sdk` | [packages/php](packages/php/README.md) |
+| Laravel | `botguard/laravel` | `composer require botguard/laravel` | [packages/laravel](packages/laravel/README.md) |
+| Go（`net/http`、`gin`、`go-zero`） | `github.com/dkeepersun/BotGuard/packages/go` | `go get github.com/dkeepersun/BotGuard/packages/go`（以及 `/gin`、`/gozero`） | [packages/go](packages/go/README.md) |
 
 其他语言可以按 [API 文档](api/contract-v1.md) 直接调用 `/v1/verify`。
 
