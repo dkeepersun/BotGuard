@@ -50,6 +50,44 @@ test('silent workers fall back to the main thread', async () => {
   assert.deepEqual(solutions()[0].body.nonces, ['0', '0']);
 });
 
+test('argon2id-target-v1 passes params to workers and solves on main-thread fallback', async () => {
+  const original = gateway.challenge;
+  const argonParams = {
+    puzzles: 2,
+    target: '4000000000000000000000000000000000000000000000000000000000000000',
+    memory_kib: 64,
+    iterations: 2,
+  };
+  gateway.challenge = () => ({
+    ...original(),
+    challenge_id: 'AAECAwQFBgcICQoLDA0ODw',
+    algorithm: 'argon2id-target-v1',
+    params: argonParams,
+  });
+
+  const el = widget();
+  const p1 = el.verify();
+  await flush();
+  const running = liveWorkers();
+  assert.ok(running.length > 0);
+  for (const w of running) {
+    assert.equal(w.job.algorithm, 'argon2id-target-v1');
+    assert.deepEqual(w.job.params, argonParams);
+  }
+  await solveAll();
+  assert.equal(await p1, 'tok2');
+
+  // Main-thread fallback computes the exact RFC 9106 Argon2id nonces ['8', '8'].
+  el.reset();
+  globalThis.Worker.silent = true;
+  const p2 = el.verify();
+  await flush();
+  tick(5_000);
+  await flush();
+  assert.equal(await p2, 'tok4');
+  assert.deepEqual(solutions().at(-1).body.nonces, ['8', '8']);
+});
+
 test('verify() calls share one promise and one attempt', async () => {
   const el = widget();
   const a = el.verify();

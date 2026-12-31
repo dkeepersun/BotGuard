@@ -65,6 +65,30 @@ func (o object) name(lang string) string {
 	return palette[o.color].name[lang] + shapeNames[o.shape][lang]
 }
 
+var (
+	spatialTriPts = [][2]float64{{0, -1}, {0.95, 0.75}, {-0.95, 0.75}}
+	spatialStar   = func() [][2]float64 {
+		pts := make([][2]float64, 10)
+		for i := range pts {
+			rr := 1.0
+			if i%2 == 1 {
+				rr = 0.42
+			}
+			a := -math.Pi/2 + math.Pi*float64(i)/5
+			pts[i] = [2]float64{math.Cos(a) * rr, math.Sin(a) * rr}
+		}
+		return pts
+	}()
+	spatialHex = func() [][2]float64 {
+		pts := make([][2]float64, 6)
+		for i := range pts {
+			a := math.Pi * float64(i) / 3
+			pts[i] = [2]float64{math.Cos(a), math.Sin(a)}
+		}
+		return pts
+	}()
+)
+
 func (o object) inside(x, y float64) bool {
 	dx, dy := (x-o.x)/o.r, (y-o.y)/o.r
 	switch o.shape {
@@ -73,27 +97,13 @@ func (o object) inside(x, y float64) bool {
 	case 1:
 		return math.Abs(dx) <= 0.8 && math.Abs(dy) <= 0.8
 	case 2:
-		return imagegen.InPolygon(dx, dy, [][2]float64{{0, -1}, {0.95, 0.75}, {-0.95, 0.75}})
+		return imagegen.InPolygon(dx, dy, spatialTriPts)
 	case 3:
-		var pts [][2]float64
-		for i := 0; i < 10; i++ {
-			rr := 1.0
-			if i%2 == 1 {
-				rr = 0.42
-			}
-			a := -math.Pi/2 + math.Pi*float64(i)/5
-			pts = append(pts, [2]float64{math.Cos(a) * rr, math.Sin(a) * rr})
-		}
-		return imagegen.InPolygon(dx, dy, pts)
+		return imagegen.InPolygon(dx, dy, spatialStar)
 	case 4:
 		return math.Abs(dx)+math.Abs(dy) <= 1
 	default:
-		var pts [][2]float64
-		for i := 0; i < 6; i++ {
-			a := math.Pi * float64(i) / 3
-			pts = append(pts, [2]float64{math.Cos(a), math.Sin(a)})
-		}
-		return imagegen.InPolygon(dx, dy, pts)
+		return imagegen.InPolygon(dx, dy, spatialHex)
 	}
 }
 
@@ -179,9 +189,11 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 			}
 		}
 		imagegen.Clutter(r, bg, false)
+		fg := imagegen.NewLayer(Width, Height)
 		for _, o := range objs {
-			drawObject(bg, o)
+			drawObject(fg, o)
 		}
+		imagegen.CompositeWarped(r, bg, fg, 2.2)
 		imagegen.Finish(r, bg)
 		url, err := imagegen.JPEG(r, bg)
 		if err != nil {

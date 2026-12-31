@@ -30,6 +30,7 @@ self.onmessage = async (event) => {
   try {
     for (const index of msg.indices) {
       const result = await solvePuzzle(msg.algorithm, msg.challengeId, index, msg.target, {
+        params: msg.params,
         shouldStop: () => stopped,
         onAttempts: (n) => n > 0 && self.postMessage({ type: 'progress', attempts: n }),
       });

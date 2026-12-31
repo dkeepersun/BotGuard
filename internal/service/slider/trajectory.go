@@ -118,35 +118,147 @@ func cv(v []float64) float64 {
 	return math.Sqrt(ss/float64(len(v))) / mean
 }
 
-// Smooth reports a long drag whose steps grow and shrink too evenly. Between
-// pointer samples a hand moves by uneven amounts (it corrects, the sensor
-// rounds, frames arrive late), so the change from one step to the next is
-// of the order of the step itself; a generated easing curve changes its
-// step a little at a time, whatever timing jitter is added. Roughness is
-// the mean change between consecutive steps over the mean step; below 0.15
-// the drag counts as smooth. It only adds risk (risk.ReasonTrajectorySmooth):
-// the drag already passed Check.
+// Smooth reports a long drag whose steps or velocity curve grow and shrink too
+// evenly. Between pointer samples a hand moves by uneven amounts (it corrects,
+// the sensor rounds, frames arrive late, and it decelerates asymmetrically
+// with micro-corrections in the final 20% of travel to align the piece). A
+// synthetic easing curve (cubic-bezier, ease-in-out, ghost-cursor) has either
+// tiny step differences or, when timing dt is jittered, an analytic unimodal
+// velocity profile with smooth second differences and near-zero excess speed
+// variation. It only adds risk (risk.ReasonTrajectorySmooth): the drag already
+// passed Check.
 func Smooth(points []Point) bool {
-	var steps []float64
+	if len(points) < 16 {
+		return false
+	}
+	dxTotal := points[len(points)-1].X - points[0].X
+	dyTotal := points[len(points)-1].Y - points[0].Y
+	chord := math.Hypot(dxTotal, dyTotal)
+	ux, uy := 1.0, 0.0
+	if chord > 0 {
+		ux, uy = dxTotal/chord, dyTotal/chord
+	}
+	var steps, dts, speeds, proj []float64
+	var sum, totalTime float64
 	for i := 1; i < len(points); i++ {
-		if points[i].T <= points[i-1].T {
+		dt := points[i].T - points[i-1].T
+		if dt <= 0 {
 			continue
 		}
-		steps = append(steps, math.Hypot(points[i].X-points[i-1].X, points[i].Y-points[i-1].Y))
+		dx, dy := points[i].X-points[i-1].X, points[i].Y-points[i-1].Y
+		d := math.Hypot(dx, dy)
+		steps = append(steps, d)
+		dts = append(dts, dt)
+		speeds = append(speeds, d/dt)
+		proj = append(proj, dx*ux+dy*uy)
+		sum += d
+		totalTime += dt
 	}
-	if len(steps) < 15 {
+	if len(steps) < 15 || sum == 0 || totalTime <= 0 {
 		return false
 	}
-	var sum, change float64
-	for i, d := range steps {
-		sum += d
-		if i > 0 {
-			change += math.Abs(d - steps[i-1])
+	reversals := 0
+	for _, p := range proj {
+		if p < -0.35 {
+			reversals++
 		}
 	}
-	if sum == 0 {
+	var lateTime float64
+	lateSamples := 0
+	cum := 0.0
+	for i, d := range steps {
+		if cum >= 0.80*sum {
+			lateTime += dts[i]
+			lateSamples++
+		}
+		cum += d
+	}
+	lateTimeShare := lateTime / totalTime
+	lateSampleShare := float64(lateSamples) / float64(len(steps))
+
+	mean := sum / float64(len(steps))
+	var change, d2Step float64
+	stepTurns := 0
+	prevStepDiff := 0.0
+	for i, d := range steps {
+		if i > 0 {
+			diff := d - steps[i-1]
+			change += math.Abs(diff)
+			if math.Abs(diff) > 1e-6 {
+				if prevStepDiff != 0 && (diff > 0) != (prevStepDiff > 0) {
+					stepTurns++
+				}
+				prevStepDiff = diff
+			}
+		}
+		if i >= 2 {
+			d2Step += math.Abs(d - 2*steps[i-1] + steps[i-2])
+		}
+	}
+	if change/float64(len(steps)-1)/mean < 0.15 && !(reversals >= 1 && lateTimeShare >= 0.35) {
+		return true
+	}
+
+	// Extended kinematics for drags with >= 18 points and total distance > 60 px:
+	// catches parametric easing curves (ghost-cursor, cubic-bezier, sinusoidal /
+	// quadratic ease-in-out) even when sample timing dt is randomly jittered.
+	if len(points) < 18 || len(steps) < 17 || sum <= 60 {
 		return false
 	}
-	mean := sum / float64(len(steps))
-	return change/float64(len(steps)-1)/mean < 0.15
+	hasLateAlignment := reversals >= 1 || lateTimeShare >= 0.36 || lateSampleShare >= 0.36
+
+	d2StepNorm := d2Step / float64(len(steps)-2) / mean
+	stepTurnRate := float64(stepTurns) / float64(len(steps)-1)
+	if !hasLateAlignment && d2StepNorm < 0.08 && stepTurnRate <= 0.20 {
+		return true
+	}
+
+	var vSum, vChange, d2Vel, vMax float64
+	velTurns := 0
+	prevVelDiff := 0.0
+	for i, v := range speeds {
+		vSum += v
+		vMax = max(vMax, v)
+		if i > 0 {
+			dv := v - speeds[i-1]
+			vChange += math.Abs(dv)
+			if math.Abs(dv) > 1e-6 {
+				if prevVelDiff != 0 && (dv > 0) != (prevVelDiff > 0) {
+					velTurns++
+				}
+				prevVelDiff = dv
+			}
+		}
+		if i >= 2 {
+			d2Vel += math.Abs(v - 2*speeds[i-1] + speeds[i-2])
+		}
+	}
+	vMean := vSum / float64(len(speeds))
+	if vMean <= 0 {
+		return false
+	}
+	d2VelNorm := d2Vel / float64(len(speeds)-2) / vMean
+	velTurnRate := float64(velTurns) / float64(len(speeds)-1)
+	unimodalMinTV := (vMax - speeds[0]) + (vMax - speeds[len(speeds)-1])
+	vExcess := math.Max(0, vChange-unimodalMinTV) / float64(len(speeds)-1) / vMean
+
+	// Analytic unimodal velocity curve without corrective reversals (both symmetric
+	// and asymmetric CSS cubic-bezier / ghost-cursor curves with timing jitter).
+	if reversals == 0 && velTurnRate <= 0.18 && vExcess < 0.035 && d2VelNorm < 0.16 {
+		return true
+	}
+	if hasLateAlignment {
+		return false
+	}
+
+	half := len(speeds) / 2
+	var symDiff float64
+	for i := 0; i < half; i++ {
+		symDiff += math.Abs(speeds[i] - speeds[len(speeds)-1-i])
+	}
+	symNorm := symDiff / float64(half) / vMean
+
+	return (velTurnRate <= 0.22 && d2VelNorm < 0.14) ||
+		(vExcess < 0.045 && d2VelNorm < 0.18) ||
+		(symNorm < 0.16 && velTurnRate <= 0.28 && vExcess < 0.08)
 }

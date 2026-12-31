@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/slider"
 )
 
 const (
@@ -165,6 +166,16 @@ func Check(a, b int, swap []int, path [][3]float64, input string) string {
 		return ReasonStraightLine
 	}
 	return ""
+}
+
+// Smooth reports whether a jigsaw drag follows a synthetic easing curve rather
+// than a human hand; like slider.Smooth, it adds soft risk after Check passes.
+func Smooth(path [][3]float64) bool {
+	pts := make([]slider.Point, len(path))
+	for i, p := range path {
+		pts[i] = slider.Point{T: p[0], X: p[1], Y: p[2]}
+	}
+	return slider.Smooth(pts)
 }
 
 func spread(v []float64) float64 {

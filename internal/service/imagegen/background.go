@@ -372,11 +372,15 @@ func Stroke(img *image.RGBA, pts [][2]float64, width float64, c color.RGBA, alph
 		return
 	}
 	w := bx1 - bx0
+	w2 := width * width
 	mark := make([]bool, w*(by1-by0))
 	for _, p := range pts {
 		for y := max(by0, int(p[1]-width-1)); y < min(by1, int(p[1]+width+2)); y++ {
+			dy := float64(y) + 0.5 - p[1]
+			dy2 := dy * dy
 			for x := max(bx0, int(p[0]-width-1)); x < min(bx1, int(p[0]+width+2)); x++ {
-				if math.Hypot(float64(x)+0.5-p[0], float64(y)+0.5-p[1]) <= width {
+				dx := float64(x) + 0.5 - p[0]
+				if dx*dx+dy2 <= w2 {
 					mark[(y-by0)*w+x-bx0] = true
 				}
 			}

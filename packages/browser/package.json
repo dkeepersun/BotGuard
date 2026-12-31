@@ -25,6 +25,7 @@
   "module": "./dist/botguard.legacy.js",
   "exports": {
     ".": "./src/botguard.js",
+    "./argon2id": "./src/argon2id.js",
     "./signals": "./src/signals.js",
     "./solver": "./src/solver.js",
     "./worker": "./src/worker.js",
