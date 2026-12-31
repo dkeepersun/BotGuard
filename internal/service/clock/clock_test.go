@@ -3,13 +3,14 @@ package clock
 import (
 	"bytes"
 	"encoding/base64"
+	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"image/jpeg"
 	"math/rand/v2"
 	"strings"
 	"testing"
-
-	"github.com/dkeepersun/BotGuard/internal/service/click"
+	"unicode"
 )
 
 func seeded(n uint64) *rand.Rand {
@@ -60,6 +61,7 @@ func TestGenerate(t *testing.T) {
 	if a.Prompt != b.Prompt || a.Image != b.Image {
 		t.Fatal("same seed must give the same puzzle")
 	}
+	variants := map[string]bool{}
 	for i := uint64(0); i < 300; i++ {
 		p, faces, err := generate(seeded(i), imagegen.Source{})
 		if err != nil {
@@ -68,8 +70,30 @@ func TestGenerate(t *testing.T) {
 		if n := len(faces); n < 4 || n > 5 {
 			t.Fatalf("seed %d: %d clocks", i, n)
 		}
-		if len(p.Targets) != Targets || strings.Count(p.Prompt, "的时钟") != Targets {
+		if len(p.Targets) != Targets {
 			t.Fatalf("seed %d: prompt %q, %d targets", i, p.Prompt, len(p.Targets))
+		}
+		for _, lang := range prompt.Langs {
+			if p.Prompts[lang] == "" {
+				t.Fatalf("seed %d: empty %s prompt", i, lang)
+			}
+		}
+		for _, c := range p.Prompts[prompt.En] {
+			if unicode.Is(unicode.Han, c) {
+				t.Fatalf("seed %d: English prompt %q contains Han", i, p.Prompts[prompt.En])
+			}
+		}
+		switch {
+		case strings.HasPrefix(p.Prompt, "请依次点击："):
+			variants["v0"] = true
+		case strings.HasPrefix(p.Prompt, "先点指向 "):
+			variants["v1"] = true
+		case strings.HasPrefix(p.Prompt, "按先后顺序找出时间为 "):
+			variants["v2"] = true
+		case strings.HasPrefix(p.Prompt, "请按顺序点选钟面："):
+			variants["v3"] = true
+		default:
+			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
 		}
 		for j, f := range faces {
 			if !f.t.readable() {
@@ -84,9 +108,14 @@ func TestGenerate(t *testing.T) {
 				}
 			}
 		}
+		t0, t1 := faces[0].t.String(), faces[1].t.String()
+		idx0, idx1 := strings.Index(p.Prompt, t0), strings.Index(p.Prompt, t1)
+		if idx0 < 0 || idx1 <= idx0 {
+			t.Fatalf("seed %d: prompt %q does not list %s before %s", i, p.Prompt, t0, t1)
+		}
 		for j, tg := range p.Targets {
 			f := faces[j]
-			if tg.X != f.x || tg.Y != f.y || !strings.Contains(p.Prompt, "显示 "+f.t.String()+" 的时钟") {
+			if tg.X != f.x || tg.Y != f.y {
 				t.Fatalf("seed %d: target %d does not match %s", i, j, f.t)
 			}
 			if click.Overlaps(p.Targets[:j], tg.X, tg.Y, tg.R, 0) {
@@ -96,6 +125,9 @@ func TestGenerate(t *testing.T) {
 		if apart(faces[0].t, faces[1].t) < 30 {
 			t.Fatalf("seed %d: targets %s and %s too close", i, faces[0].t, faces[1].t)
 		}
+	}
+	if len(variants) != 4 {
+		t.Fatalf("expected all 4 clock prompt variants, got %v", variants)
 	}
 	raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(a.Image, "data:image/jpeg;base64,"))
 	if img, err := jpeg.Decode(bytes.NewReader(raw)); err != nil || img.Bounds().Dx() != Width {

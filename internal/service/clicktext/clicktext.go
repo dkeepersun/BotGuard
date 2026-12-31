@@ -214,6 +214,64 @@ func styled(r *rand.Rand, g glyph) glyph {
 	return g
 }
 
+func textPrompt(variant int, words []string) prompt.Text {
+	switch variant % 4 {
+	case 1:
+		return prompt.Text{
+			prompt.ZhCN: "按顺序点选图中的 " + prompt.Join(prompt.ZhCN, words),
+			prompt.ZhTW: "按順序點選圖中的 " + prompt.Join(prompt.ZhTW, words),
+			prompt.En:   "Select these characters in sequence: " + prompt.Join(prompt.En, words),
+		}
+	case 2:
+		return prompt.Text{
+			prompt.ZhCN: "请按先后顺序点击「" + strings.Join(words, "」「") + "」",
+			prompt.ZhTW: "請按先後順序點擊「" + strings.Join(words, "」「") + "」",
+			prompt.En:   "Tap one by one in this order: " + strings.Join(words, " -> "),
+		}
+	case 3:
+		return prompt.Text{
+			prompt.ZhCN: "依次找出并点击：" + strings.Join(words, " → "),
+			prompt.ZhTW: "依次找出並點擊：" + strings.Join(words, " → "),
+			prompt.En:   "Find and click from first to last: " + prompt.Join(prompt.En, words),
+		}
+	default:
+		return prompt.Text{
+			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, words),
+			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, words),
+			prompt.En:   "Click in order: " + prompt.Join(prompt.En, words),
+		}
+	}
+}
+
+func orderPrompt(variant int) prompt.Text {
+	switch variant % 4 {
+	case 1:
+		return prompt.Text{
+			prompt.ZhCN: "图中藏有一个四字成语，请按语序依次点出这 4 个字",
+			prompt.ZhTW: "圖中藏有一個四字成語，請按語序依次點出這 4 個字",
+			prompt.En:   "Find the four-character Chinese idiom and tap its 4 characters in sequence",
+		}
+	case 2:
+		return prompt.Text{
+			prompt.ZhCN: "找出能组成四字熟语或成语的 4 个字，并按顺序点击",
+			prompt.ZhTW: "找出能組成四字熟語或成語的 4 個字，並按順序點擊",
+			prompt.En:   "Identify the 4 characters that make a Chinese idiom and select them in order",
+		}
+	case 3:
+		return prompt.Text{
+			prompt.ZhCN: "请拼出图中的四字成语，按先后顺序点击对应的字",
+			prompt.ZhTW: "請拼出圖中的四字成語，按先後順序點擊對應的字",
+			prompt.En:   "Spell out the hidden 4-character Chinese idiom by clicking each character in turn",
+		}
+	default:
+		return prompt.Text{
+			prompt.ZhCN: "请按成语的正确顺序，依次点击图中的 4 个字",
+			prompt.ZhTW: "請按成語的正確順序，依次點擊圖中的 4 個字",
+			prompt.En:   "Click the 4 characters in the order of the Chinese idiom they form",
+		}
+	}
+}
+
 // Generate draws 3 targets (4 a quarter of the time) and 1–2 decoys.
 func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 	n := 3
@@ -222,46 +280,134 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 	}
 	total := n + 1 + r.IntN(2)
 	perm := r.Perm(len(runes))[:total]
+	variant := r.IntN(4)
 	return compose(r, src, perm, n, func(words []string) prompt.Text {
-		return prompt.Text{
-			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, words),
-			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, words),
-			prompt.En:   "Click in order: " + prompt.Join(prompt.En, words),
-		}
+		return textPrompt(variant, words)
 	})
+}
+
+// completesOtherIdiom reports whether any idiom in Idioms other than target
+// has all four of its characters present in set.
+func completesOtherIdiom(target string, set []rune) bool {
+	for _, other := range Idioms {
+		if other == target {
+			continue
+		}
+		allIn := true
+		for _, c := range other {
+			if !slices.Contains(set, c) {
+				allIn = false
+				break
+			}
+		}
+		if allIn {
+			return true
+		}
+	}
+	return false
+}
+
+// pickOrderDecoys chooses 1–2 decoy characters preferentially from other
+// idioms that share 2+ (then 1) characters with target, while guaranteeing no
+// second idiom in Idioms can be completely formed from the displayed runes.
+func pickOrderDecoys(r *rand.Rand, target string, count int) []rune {
+	base := []rune(target)
+	seen2 := map[rune]bool{}
+	seen1 := map[rune]bool{}
+	var tier2, tier1 []rune
+	for _, other := range Idioms {
+		if other == target {
+			continue
+		}
+		shared := 0
+		for _, c := range other {
+			if slices.Contains(base, c) {
+				shared++
+			}
+		}
+		if shared >= 2 {
+			for _, c := range other {
+				if !slices.Contains(base, c) && !seen2[c] {
+					seen2[c] = true
+					tier2 = append(tier2, c)
+				}
+			}
+		} else if shared == 1 {
+			for _, c := range other {
+				if !slices.Contains(base, c) && !seen1[c] {
+					seen1[c] = true
+					tier1 = append(tier1, c)
+				}
+			}
+		}
+	}
+	r.Shuffle(len(tier2), func(i, j int) { tier2[i], tier2[j] = tier2[j], tier2[i] })
+	r.Shuffle(len(tier1), func(i, j int) { tier1[i], tier1[j] = tier1[j], tier1[i] })
+
+	chosen := make([]rune, len(base), len(base)+count)
+	copy(chosen, base)
+	tryAdd := func(c rune) bool {
+		if slices.Contains(chosen, c) {
+			return false
+		}
+		next := append(chosen, c)
+		if completesOtherIdiom(target, next) {
+			return false
+		}
+		chosen = next
+		return true
+	}
+	for _, c := range tier2 {
+		if len(chosen) >= len(base)+count {
+			break
+		}
+		tryAdd(c)
+	}
+	for _, c := range tier1 {
+		if len(chosen) >= len(base)+count {
+			break
+		}
+		tryAdd(c)
+	}
+	if len(chosen) < len(base)+count {
+		for _, idx := range r.Perm(len(runes)) {
+			if len(chosen) >= len(base)+count {
+				break
+			}
+			tryAdd(runes[idx])
+		}
+	}
+	return chosen
 }
 
 // GenerateOrder draws a four-character idiom, shuffled, with 1–2 decoy
 // characters. The prompt does not give the order: the user has to know the
 // idiom, then find its characters.
 func GenerateOrder(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
-	idiom := []rune(Idioms[r.IntN(len(Idioms))])
+	p, _, _, err := generateOrder(r, src)
+	return p, err
+}
+
+func generateOrder(r *rand.Rand, src imagegen.Source) (click.Puzzle, string, []rune, error) {
+	target := Idioms[r.IntN(len(Idioms))]
 	index := make(map[rune]int, len(runes))
 	for i, c := range runes {
 		index[c] = i
 	}
-	glyphs := make([]int, 0, 6)
-	for _, c := range idiom {
+	displayed := pickOrderDecoys(r, target, 1+r.IntN(2))
+	glyphs := make([]int, 0, len(displayed))
+	for _, c := range displayed {
 		i, ok := index[c]
 		if !ok {
-			return click.Puzzle{}, fmt.Errorf("clicktext: idiom character %q missing from the atlas", c)
+			return click.Puzzle{}, "", nil, fmt.Errorf("clicktext: idiom character %q missing from the atlas", c)
 		}
 		glyphs = append(glyphs, i)
 	}
-	for decoys := 1 + r.IntN(2); decoys > 0; {
-		i := r.IntN(len(runes))
-		if !strings.ContainsRune(string(idiom), runes[i]) && !slices.Contains(glyphs, i) {
-			glyphs = append(glyphs, i)
-			decoys--
-		}
-	}
-	return compose(r, src, glyphs, len(idiom), func([]string) prompt.Text {
-		return prompt.Text{
-			prompt.ZhCN: "请按成语的正确顺序，依次点击图中的 4 个字",
-			prompt.ZhTW: "請按成語的正確順序，依次點擊圖中的 4 個字",
-			prompt.En:   "Click the 4 characters in the order of the Chinese idiom they form",
-		}
+	variant := r.IntN(4)
+	p, err := compose(r, src, glyphs, len([]rune(target)), func([]string) prompt.Text {
+		return orderPrompt(variant)
 	})
+	return p, target, displayed, err
 }
 
 // compose places and draws glyphs; the first n are the targets, in order.

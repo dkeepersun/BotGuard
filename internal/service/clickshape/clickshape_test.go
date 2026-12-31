@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 )
@@ -28,13 +29,41 @@ func TestGenerate(t *testing.T) {
 	if a.Prompt != b.Prompt || a.Image != b.Image {
 		t.Fatal("same seed must give the same puzzle")
 	}
+	variants := map[string]bool{}
 	for i := uint64(0); i < 300; i++ {
 		p, err := Generate(seeded(i), imagegen.Source{})
 		if err != nil {
 			t.Fatalf("seed %d: %v", i, err)
 		}
-		if n := len(p.Targets); n < 3 || n > 4 || strings.Count(p.Prompt, "、") != n-1 {
+		n := len(p.Targets)
+		sepCount := strings.Count(p.Prompt, "、")
+		if strings.Contains(p.Prompt, " → ") {
+			sepCount = strings.Count(p.Prompt, " → ")
+		}
+		if n < 3 || n > 4 || sepCount != n-1 {
 			t.Fatalf("seed %d: %d targets, prompt %q", i, n, p.Prompt)
+		}
+		for _, lang := range prompt.Langs {
+			if p.Prompts[lang] == "" {
+				t.Fatalf("seed %d: empty %s prompt", i, lang)
+			}
+		}
+		for _, c := range p.Prompts[prompt.En] {
+			if unicode.Is(unicode.Han, c) {
+				t.Fatalf("seed %d: English prompt %q contains Han", i, p.Prompts[prompt.En])
+			}
+		}
+		switch {
+		case strings.HasPrefix(p.Prompt, "请依次点击："):
+			variants["v0"] = true
+		case strings.HasPrefix(p.Prompt, "按顺序依次点选："):
+			variants["v1"] = true
+		case strings.HasPrefix(p.Prompt, "请按下列先后顺序点击图形："):
+			variants["v2"] = true
+		case strings.HasPrefix(p.Prompt, "依次找出图中的 "):
+			variants["v3"] = true
+		default:
+			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
 		}
 		for j, tg := range p.Targets {
 			if tg.X-tg.R < 0 || tg.Y-tg.R < 0 || tg.X+tg.R > Width || tg.Y+tg.R > Height {
@@ -44,6 +73,9 @@ func TestGenerate(t *testing.T) {
 				t.Fatalf("seed %d: overlapping targets", i)
 			}
 		}
+	}
+	if len(variants) != 4 {
+		t.Fatalf("expected all 4 clickshape prompt variants, got %v", variants)
 	}
 	raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(a.Image, "data:image/jpeg;base64,"))
 	if img, err := jpeg.Decode(bytes.NewReader(raw)); err != nil || img.Bounds().Dx() != Width {

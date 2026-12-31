@@ -234,21 +234,45 @@ func generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, []face, error) {
 			return click.Puzzle{}, nil, err
 		}
 		var targets []click.Target
-		var cn, tw, en []string
 		for _, f := range faces[:Targets] {
 			targets = append(targets, click.Target{X: f.x, Y: f.y, R: f.r * 0.85})
-			cn = append(cn, "显示 "+f.t.String()+" 的时钟")
-			tw = append(tw, "顯示 "+f.t.String()+" 的時鐘")
-			en = append(en, "the clock showing "+f.t.String())
 		}
-		t := prompt.Text{
+		t := clockPrompt(r.IntN(4), faces[0].t.String(), faces[1].t.String())
+		return click.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t, Width: Width, Height: Height, Targets: targets}, faces, nil
+	}
+	return click.Puzzle{}, nil, fmt.Errorf("clock: no layout after 50 attempts")
+}
+
+func clockPrompt(variant int, t0, t1 string) prompt.Text {
+	switch variant % 4 {
+	case 1:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("先点指向 %s 的表盘，再点指向 %s 的表盘", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("先點指向 %s 的錶盤，再點指向 %s 的錶盤", t0, t1),
+			prompt.En:   fmt.Sprintf("First tap the dial reading %s, then tap the dial reading %s", t0, t1),
+		}
+	case 2:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("按先后顺序找出时间为 %s 和 %s 的两个钟表并点击", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("按先後順序找出時間為 %s 和 %s 的兩個鐘錶並點擊", t0, t1),
+			prompt.En:   fmt.Sprintf("Find and select the clocks for %s and then %s in sequence", t0, t1),
+		}
+	case 3:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("请按顺序点选钟面：① %s → ② %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("請按順序點選鐘面：① %s → ② %s", t0, t1),
+			prompt.En:   fmt.Sprintf("Tap the clock faces one by one: (1) %s -> (2) %s", t0, t1),
+		}
+	default:
+		cn := []string{"显示 " + t0 + " 的时钟", "显示 " + t1 + " 的时钟"}
+		tw := []string{"顯示 " + t0 + " 的時鐘", "顯示 " + t1 + " 的時鐘"}
+		en := []string{"the clock showing " + t0, "the clock showing " + t1}
+		return prompt.Text{
 			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, cn),
 			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, tw),
 			prompt.En:   "Click in order: " + prompt.Join(prompt.En, en),
 		}
-		return click.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t, Width: Width, Height: Height, Targets: targets}, faces, nil
 	}
-	return click.Puzzle{}, nil, fmt.Errorf("clock: no layout after 50 attempts")
 }
 
 // polar is the point at angle deg (clockwise from 12) and distance d.

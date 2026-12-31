@@ -3,14 +3,16 @@ package clicktext
 import (
 	"bytes"
 	"encoding/base64"
-	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"image/jpeg"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
+	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 )
 
 func seeded(n uint64) *rand.Rand {
@@ -37,6 +39,38 @@ func TestCharset(t *testing.T) {
 	}
 }
 
+func extractTargetRunes(s string) []rune {
+	// Variants format targets after "：", "图中的 ", or inside 「…」.
+	if strings.Contains(s, "「") {
+		var out []rune
+		for _, part := range strings.Split(s, "「")[1:] {
+			r := []rune(strings.TrimSuffix(part, "」"))
+			if len(r) == 1 {
+				out = append(out, r[0])
+			}
+		}
+		return out
+	}
+	body := s
+	if _, after, ok := strings.Cut(s, "："); ok {
+		body = after
+	} else if _, after, ok := strings.Cut(s, "图中的 "); ok {
+		body = after
+	}
+	sep := "、"
+	if strings.Contains(body, " → ") {
+		sep = " → "
+	}
+	var out []rune
+	for _, part := range strings.Split(body, sep) {
+		r := []rune(part)
+		if len(r) == 1 {
+			out = append(out, r[0])
+		}
+	}
+	return out
+}
+
 func TestGenerate(t *testing.T) {
 	a, err := Generate(seeded(1), imagegen.Source{})
 	if err != nil {
@@ -46,17 +80,35 @@ func TestGenerate(t *testing.T) {
 	if a.Prompt != b.Prompt || a.Image != b.Image {
 		t.Fatal("same seed must give the same puzzle")
 	}
+	variants := map[string]bool{}
 	for i := uint64(0); i < 200; i++ {
 		p, err := Generate(seeded(i), imagegen.Source{})
 		if err != nil {
 			t.Fatalf("seed %d: %v", i, err)
 		}
-		words := strings.Split(strings.TrimPrefix(p.Prompt, "请依次点击："), "、")
+		for _, lang := range prompt.Langs {
+			if p.Prompts[lang] == "" {
+				t.Fatalf("seed %d: empty %s prompt", i, lang)
+			}
+		}
+		switch {
+		case strings.HasPrefix(p.Prompt, "请依次点击："):
+			variants["v0"] = true
+		case strings.HasPrefix(p.Prompt, "按顺序点选图中的 "):
+			variants["v1"] = true
+		case strings.HasPrefix(p.Prompt, "请按先后顺序点击「"):
+			variants["v2"] = true
+		case strings.HasPrefix(p.Prompt, "依次找出并点击："):
+			variants["v3"] = true
+		default:
+			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
+		}
+		words := extractTargetRunes(p.Prompt)
 		if len(words) != len(p.Targets) || len(words) < 3 || len(words) > 4 {
-			t.Fatalf("seed %d: prompt %q targets %d", i, p.Prompt, len(p.Targets))
+			t.Fatalf("seed %d: prompt %q targets %d (parsed %d)", i, p.Prompt, len(p.Targets), len(words))
 		}
 		for j, w := range words {
-			if utf8.RuneCountInString(w) != 1 || !strings.Contains(Chars, w) {
+			if !strings.ContainsRune(Chars, w) {
 				t.Fatalf("seed %d: word %q", i, w)
 			}
 			tg := p.Targets[j]
@@ -68,6 +120,9 @@ func TestGenerate(t *testing.T) {
 				t.Fatalf("seed %d: overlapping targets", i)
 			}
 		}
+	}
+	if len(variants) != 4 {
+		t.Fatalf("expected all 4 click_text prompt variants, got %v", variants)
 	}
 	raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(a.Image, "data:image/jpeg;base64,"))
 	if img, err := jpeg.Decode(bytes.NewReader(raw)); err != nil || img.Bounds().Dx() != Width {
@@ -89,29 +144,122 @@ func TestIdiomsAreDrawable(t *testing.T) {
 	for _, c := range Chars {
 		set[c] = true
 	}
+	seenIdiom := map[string]bool{}
+	seenRuneSet := map[string]string{}
 	for _, idiom := range Idioms {
-		if len([]rune(idiom)) != 4 {
-			t.Errorf("%q is not four characters", idiom)
+		if seenIdiom[idiom] {
+			t.Errorf("duplicate idiom %q", idiom)
 		}
-		for _, c := range idiom {
+		seenIdiom[idiom] = true
+		rs := []rune(idiom)
+		if len(rs) != 4 {
+			t.Errorf("%q is not four characters", idiom)
+			continue
+		}
+		local := map[rune]bool{}
+		for _, c := range rs {
 			if !set[c] {
 				t.Errorf("%q of %q missing from Chars", c, idiom)
 			}
+			if local[c] {
+				t.Errorf("%q has repeated character %q", idiom, c)
+			}
+			local[c] = true
 		}
+		sorted := slices.Clone(rs)
+		slices.Sort(sorted)
+		key := string(sorted)
+		if prev, exists := seenRuneSet[key]; exists {
+			t.Errorf("anagram idioms %q and %q would make click_order ambiguous", prev, idiom)
+		}
+		seenRuneSet[key] = idiom
 	}
-	if len(Idioms) < 50 {
-		t.Fatalf("only %d idioms", len(Idioms))
+	if len(Idioms) < 250 {
+		t.Fatalf("only %d idioms, want >= 250", len(Idioms))
 	}
 }
 
 func TestGenerateOrder(t *testing.T) {
-	for seed := uint64(1); seed <= 30; seed++ {
-		p, err := GenerateOrder(seeded(seed), imagegen.Source{})
+	a, err := GenerateOrder(seeded(1), imagegen.Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := GenerateOrder(seeded(1), imagegen.Source{})
+	if a.Prompt != b.Prompt || a.Image != b.Image {
+		t.Fatal("same seed must give the same puzzle")
+	}
+
+	variants := map[string]bool{}
+	overlappingDecoys := 0
+	const total = 400
+	for seed := uint64(1); seed <= total; seed++ {
+		p, target, displayed, err := generateOrder(seeded(seed), imagegen.Source{})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("seed %d: %v", seed, err)
 		}
-		if len(p.Targets) != 4 || !strings.Contains(p.Prompt, "成语") || strings.ContainsAny(p.Prompt, Idioms[0]) {
-			t.Fatalf("%+v", p.Prompt)
+		if len(p.Targets) != 4 || strings.Contains(p.Prompt, target) {
+			t.Fatalf("seed %d: targets=%d prompt=%q target=%q", seed, len(p.Targets), p.Prompt, target)
 		}
+		for _, lang := range prompt.Langs {
+			if p.Prompts[lang] == "" {
+				t.Fatalf("seed %d: missing %s prompt", seed, lang)
+			}
+		}
+		for _, c := range p.Prompts[prompt.En] {
+			if unicode.Is(unicode.Han, c) {
+				t.Fatalf("seed %d: English prompt %q contains Han", seed, p.Prompts[prompt.En])
+			}
+		}
+		variants[p.Prompt] = true
+
+		if len(displayed) < 5 || len(displayed) > 6 {
+			t.Fatalf("seed %d: expected 5-6 displayed glyphs, got %d", seed, len(displayed))
+		}
+		targetRunes := []rune(target)
+		if !slices.Equal(displayed[:4], targetRunes) {
+			t.Fatalf("seed %d: first 4 displayed %q != target %q", seed, string(displayed[:4]), target)
+		}
+		seen := map[rune]bool{}
+		for _, c := range displayed {
+			if seen[c] {
+				t.Fatalf("seed %d: duplicate displayed rune %q", seed, c)
+			}
+			seen[c] = true
+		}
+
+		// Unambiguity guarantee: no other idiom in Idioms can be completely
+		// formed from the displayed 5-6 characters.
+		if completesOtherIdiom(target, displayed) {
+			t.Fatalf("seed %d: displayed runes %q for target %q complete a second idiom", seed, string(displayed), target)
+		}
+
+		// Check whether at least one decoy comes from an overlapping idiom.
+		fromOverlapping := false
+		for _, decoy := range displayed[4:] {
+			for _, other := range Idioms {
+				if other == target || !strings.ContainsRune(other, decoy) {
+					continue
+				}
+				shared := 0
+				for _, tc := range targetRunes {
+					if strings.ContainsRune(other, tc) {
+						shared++
+					}
+				}
+				if shared >= 1 {
+					fromOverlapping = true
+					break
+				}
+			}
+		}
+		if fromOverlapping {
+			overlappingDecoys++
+		}
+	}
+	if len(variants) != 4 {
+		t.Fatalf("expected 4 click_order prompt variants, got %d", len(variants))
+	}
+	if overlappingDecoys < total*9/10 {
+		t.Fatalf("only %d/%d puzzles drew decoys from overlapping idioms", overlappingDecoys, total)
 	}
 }

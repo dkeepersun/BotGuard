@@ -4,11 +4,13 @@
 // rotation, which people do reliably and multimodal models do not (Mind's
 // Eye: people about 80%, models under 50%; MirrorQA: the best model 65% on
 // left/right reasoning), and the 2×4 multi-select answer leaves a blind
-// guess about one chance in 255 (docs/challenge-catalog.md §7.3).
+// guess about one chance in 255 (docs/challenge-catalog.md §7.4).
 //
-// The shape is a bar with a foot or a bump (an L or Y of five or six
-// squares), which differs from its own mirror image under every rotation, so
-// each copy is either a turn of the reference or a flip, never both.
+// The catalog combines unambiguous long-spine polyominoes with bold asymmetric
+// vector silhouettes (flags, keys, notes, hooks, turn arrows, tools) whose
+// handedness a person reads at a glance, while each cell copy carries subtle
+// orientation-preserving aspect stretch and shear so rigid template matching
+// against PromptImage does not align.
 package mirror
 
 import (
@@ -91,40 +93,20 @@ func (s shape) chiral() bool {
 	return true
 }
 
-// bases are chiral shapes made of a long bar plus a foot or a bump, whose
-// handedness a person reads at a glance: follow the bar to the foot and see
-// which way it turns. Shapes without a long bar (S, N, F, P, random
-// hexominoes) look like their own mirror image once turned, and a blind
-// test showed people misjudging them.
+// bases are chiral polyominoes made of a clearly dominant spine plus a foot,
+// block, hook or branch on one side, avoiding S/Z or equal-arm L shapes.
 var bases = []shape{
-	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 3}},         // L pentomino
-	{{1, 0}, {0, 1}, {1, 1}, {1, 2}, {1, 3}},         // Y pentomino
-	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 4}}, // long L
-	// No L with a long foot: with arms of nearly equal length, which one is
-	// the bar is no longer obvious.
+	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 3}},                         // L pentomino
+	{{1, 0}, {0, 1}, {1, 1}, {1, 2}, {1, 3}},                         // Y pentomino
+	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 4}},                 // long L hexomino
+	{{0, 0}, {1, 0}, {0, 1}, {1, 1}, {0, 2}, {0, 3}},                 // P-block hexomino
+	{{0, 0}, {1, 0}, {2, 0}, {0, 1}, {0, 2}, {1, 2}, {0, 3}, {0, 4}}, // long F octomino
+	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 4}, {2, 4}, {2, 3}}, // J-hook octomino
+	{{0, 0}, {1, 0}, {2, 0}, {0, 1}, {1, 1}, {0, 2}, {0, 3}, {0, 4}}, // stepped pennant octomino
+	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 2}, {2, 2}, {2, 1}}, // raised-arm octomino
 }
 
-// randomShape picks a base shape in a random orientation and handedness.
-func randomShape(r *rand.Rand) shape {
-	s := normalize(bases[r.IntN(len(bases))])
-	for n := r.IntN(4); n > 0; n-- {
-		s = s.turned()
-	}
-	if r.IntN(2) == 0 {
-		s = s.flipped()
-	}
-	return s
-}
-
-// copyOf is one cell's picture of the shape.
-type copyOf struct {
-	turn    float64 // degrees
-	flipped bool
-	fill    color.RGBA
-}
-
-// centre and reach of a shape in square units: the centroid and the
-// farthest square corner from it.
+// extent returns the centroid and farthest corner radius of a polyomino.
 func extent(s shape) (cx, cy, reach float64) {
 	for _, q := range s {
 		cx += float64(q[0]) + 0.5
@@ -140,33 +122,321 @@ func extent(s shape) (cx, cy, reach float64) {
 	return
 }
 
-// paint draws s centred at (x, y) with the given unit size, turned and
-// optionally flipped, with a dark outline.
-func paint(img *image.RGBA, s shape, x, y, unit, turn float64, flipped bool, fill color.RGBA) {
+// figure is a chiral silhouette centred at (0, 0) within the unit disc.
+type figure struct {
+	name string
+	in   func(u, v float64) bool
+}
+
+type pred func(x, y float64) bool
+
+func box(x0, y0, x1, y1 float64) pred {
+	return func(x, y float64) bool { return x >= x0 && x <= x1 && y >= y0 && y <= y1 }
+}
+
+func disc(cx, cy, r float64) pred {
+	return func(x, y float64) bool { return math.Hypot(x-cx, y-cy) <= r }
+}
+
+func capsule(ax, ay, bx, by, r float64) pred {
+	dx, dy := bx-ax, by-ay
+	l2 := dx*dx + dy*dy
+	return func(x, y float64) bool {
+		t := ((x-ax)*dx + (y-ay)*dy) / l2
+		t = math.Max(0, math.Min(1, t))
+		return math.Hypot(x-(ax+t*dx), y-(ay+t*dy)) <= r
+	}
+}
+
+func poly(pts ...[2]float64) pred {
+	return func(x, y float64) bool { return imagegen.InPolygon(x, y, pts) }
+}
+
+func union(parts ...pred) pred {
+	return func(x, y float64) bool {
+		for _, p := range parts {
+			if p(x, y) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func minus(a, b pred) pred {
+	return func(x, y float64) bool { return a(x, y) && !b(x, y) }
+}
+
+func tiltedEllipse(cx, cy, rx, ry, deg float64) pred {
+	sin, cos := math.Sincos(-deg * math.Pi / 180)
+	return func(x, y float64) bool {
+		dx, dy := x-cx, y-cy
+		u, v := (dx*cos-dy*sin)/rx, (dx*sin+dy*cos)/ry
+		return u*u+v*v <= 1
+	}
+}
+
+func polyPred(s shape) pred {
+	s = normalize(s)
 	cx, cy, reach := extent(s)
-	has := map[square]bool{}
+	has := make(map[square]bool, len(s))
 	for _, q := range s {
 		has[q] = true
 	}
-	sin, cos := math.Sincos(-turn * math.Pi / 180)
-	// local maps an image point to shape units, undoing the turn and flip.
-	local := func(px, py float64) (float64, float64) {
-		dx, dy := (px-x)/unit, (py-y)/unit
-		u, v := dx*cos-dy*sin, dx*sin+dy*cos
-		if flipped {
-			u = -u
-		}
-		return u + cx, v + cy
+	return func(u, v float64) bool {
+		qx, qy := u*reach+cx, v*reach+cy
+		return has[square{int(math.Floor(qx)), int(math.Floor(qy))}]
 	}
-	in := func(u, v float64) bool { return has[square{int(math.Floor(u)), int(math.Floor(v))}] }
-	edge := 1.7 / unit
-	half := reach*unit + 3
-	x0, y0, x1, y1 := int(x-half), int(y-half), int(x+half+1), int(y+half+1)
-	imagegen.FillShape(img, x0, y0, x1, y1, color.RGBA{30, 30, 34, 255}, 0.9, func(px, py float64) bool {
-		u, v := local(px, py)
-		return in(u-edge, v-edge) || in(u+edge, v-edge) || in(u-edge, v+edge) || in(u+edge, v+edge)
-	})
-	imagegen.FillShape(img, x0, y0, x1, y1, fill, 1, func(px, py float64) bool { return in(local(px, py)) })
+}
+
+// normalizeFigure centres raw on its area centroid and scales its reach to 1.
+func normalizeFigure(name string, raw pred) figure {
+	const steps = 121
+	const span = 1.25
+	var sumX, sumY float64
+	var pts [][2]float64
+	for iy := 0; iy < steps; iy++ {
+		y := -span + 2*span*float64(iy)/float64(steps-1)
+		for ix := 0; ix < steps; ix++ {
+			x := -span + 2*span*float64(ix)/float64(steps-1)
+			if raw(x, y) {
+				sumX += x
+				sumY += y
+				pts = append(pts, [2]float64{x, y})
+			}
+		}
+	}
+	cx, cy := sumX/float64(len(pts)), sumY/float64(len(pts))
+	reach := 0.0
+	for _, p := range pts {
+		reach = math.Max(reach, math.Hypot(p[0]-cx, p[1]-cy))
+	}
+	reach *= 1.03
+	return figure{
+		name: name,
+		in: func(u, v float64) bool {
+			return raw(cx+u*reach, cy+v*reach)
+		},
+	}
+}
+
+var catalog = buildCatalog()
+
+func buildCatalog() []figure {
+	polyNames := []string{"poly-L5", "poly-Y5", "poly-L6", "poly-P6", "poly-F8", "poly-J8", "poly-step8", "poly-arm8"}
+	out := make([]figure, 0, 20)
+	for i, b := range bases {
+		out = append(out, normalizeFigure(polyNames[i], polyPred(b)))
+	}
+	vectors := []struct {
+		name string
+		raw  pred
+	}{
+		// Flag on mast with round finial ball.
+		{"flag", union(
+			capsule(-0.46, -0.80, -0.46, 0.88, 0.10),
+			disc(-0.46, -0.82, 0.16),
+			poly([2]float64{-0.40, -0.72}, [2]float64{0.80, -0.34}, [2]float64{-0.40, 0.06}),
+		)},
+		// Key with ring bow and two asymmetric side teeth.
+		{"key", union(
+			minus(disc(-0.14, -0.54, 0.36), disc(-0.14, -0.54, 0.15)),
+			capsule(-0.14, -0.22, -0.14, 0.84, 0.11),
+			box(-0.14, 0.24, 0.56, 0.44),
+			box(-0.14, 0.58, 0.40, 0.80),
+		)},
+		// Eighth-note: tilted head on bottom-left, tall stem, sweeping right flag.
+		{"note", union(
+			tiltedEllipse(-0.24, 0.62, 0.32, 0.22, -24),
+			box(-0.04, -0.86, 0.15, 0.62),
+			poly([2]float64{0.10, -0.86}, [2]float64{0.74, -0.40}, [2]float64{0.62, -0.04}, [2]float64{0.44, -0.14}, [2]float64{0.48, -0.36}, [2]float64{0.10, -0.56}),
+		)},
+		// 90-degree bent right-turn traffic arrow.
+		{"turn-arrow", union(
+			box(-0.50, -0.34, -0.20, 0.88),
+			box(-0.50, -0.46, 0.26, -0.16),
+			poly([2]float64{0.20, -0.76}, [2]float64{0.86, -0.31}, [2]float64{0.20, 0.14}),
+		)},
+		// 180-degree U-turn traffic arrow.
+		{"uturn-arrow", union(
+			box(-0.62, -0.30, -0.34, 0.88),
+			func(x, y float64) bool {
+				r := math.Hypot(x+0.06, y+0.30)
+				return y <= -0.28 && r >= 0.28 && r <= 0.56
+			},
+			box(0.22, -0.32, 0.50, 0.08),
+			poly([2]float64{0.02, 0.04}, [2]float64{0.70, 0.04}, [2]float64{0.36, 0.58}),
+		)},
+		// Curved walking-cane / J-crook with long left stem.
+		{"cane", union(
+			capsule(-0.38, -0.86, -0.38, 0.38, 0.12),
+			func(x, y float64) bool {
+				r := math.Hypot(x-0.02, y-0.38)
+				return y >= 0.36 && r >= 0.28 && r <= 0.52
+			},
+			capsule(0.42, 0.18, 0.42, 0.38, 0.12),
+		)},
+		// Bold asymmetric checkmark (short left down-stroke, long right up-stroke).
+		{"checkmark", union(
+			capsule(-0.68, 0.10, -0.20, 0.68, 0.14),
+			capsule(-0.20, 0.68, 0.72, -0.78, 0.14),
+		)},
+		// Tall side-profile boot facing right.
+		{"boot", minus(
+			union(
+				box(-0.52, -0.82, 0.02, 0.82),
+				box(-0.58, -0.86, 0.08, -0.64),
+				box(-0.52, 0.30, 0.54, 0.82),
+				func(x, y float64) bool { return y <= 0.82 && math.Hypot(x-0.52, y-0.56) <= 0.26 },
+			),
+			box(-0.16, 0.70, 0.16, 0.90),
+		)},
+		// Single-bladed tomahawk axe facing right.
+		{"axe", union(
+			capsule(-0.40, -0.88, -0.40, 0.90, 0.11),
+			func(x, y float64) bool {
+				return math.Hypot(x+0.40, y+0.42) <= 1.08 &&
+					imagegen.InPolygon(x, y, [][2]float64{{-0.38, -0.66}, {0.78, -0.96}, {0.78, 0.12}, {-0.38, -0.18}})
+			},
+		)},
+		// Pipe wrench with open jaw facing right.
+		{"wrench", union(
+			capsule(-0.26, -0.10, -0.26, 0.88, 0.13),
+			minus(
+				union(box(-0.46, -0.86, 0.52, -0.10), disc(-0.10, -0.48, 0.38)),
+				box(-0.02, -0.64, 0.60, -0.32),
+			),
+		)},
+		// Drafting set-square (2:1 scalene right triangle with inner cutout).
+		{"set-square", minus(
+			poly([2]float64{-0.50, -0.92}, [2]float64{-0.50, 0.88}, [2]float64{0.48, 0.88}),
+			poly([2]float64{-0.26, -0.20}, [2]float64{-0.26, 0.64}, [2]float64{0.14, 0.64}),
+		)},
+		// Crescent sickle blade on lower-left straight handle.
+		{"sickle", union(
+			capsule(-0.37, 0.22, -0.37, 0.90, 0.12),
+			minus(
+				union(
+					capsule(-0.37, 0.24, -0.45, 0.02, 0.13),
+					func(x, y float64) bool {
+						return y <= 0.30 && math.Hypot(x-0.02, y+0.18) <= 0.72
+					},
+				),
+				disc(0.22, -0.10, 0.53),
+			),
+		)},
+	}
+	for _, v := range vectors {
+		out = append(out, normalizeFigure(v.name, v.raw))
+	}
+	return out
+}
+
+// randomFigure picks a catalog figure with a random base quarter-turn and
+// handedness so the reference itself varies in orientation and chirality.
+func randomFigure(r *rand.Rand) figure {
+	base := catalog[r.IntN(len(catalog))]
+	quarters := r.IntN(4)
+	flipBase := r.IntN(2) == 0
+	return figure{
+		name: base.name,
+		in: func(u, v float64) bool {
+			if flipBase {
+				u = -u
+			}
+			for range quarters {
+				u, v = v, -u
+			}
+			return base.in(u, v)
+		},
+	}
+}
+
+// copyOf is one cell's picture of the figure, carrying orientation-preserving
+// geometric perturbation (sx*sy > 0) so rigid template correlation fails.
+type copyOf struct {
+	turn    float64 // degrees
+	flipped bool
+	scale   float64
+	sx, sy  float64 // per-axis stretch in [0.88, 1.12]
+	shear   float64 // mild shear in [-0.08, 0.08]
+	outline float64 // outline width in pixels
+	fill    color.RGBA
+}
+
+var outlineOffsets = [8][2]float64{
+	{-1, 0}, {1, 0}, {0, -1}, {0, 1},
+	{-0.7071, -0.7071}, {0.7071, -0.7071}, {-0.7071, 0.7071}, {0.7071, 0.7071},
+}
+
+// paint draws f centred at (x, y) with radius rad, turned, optionally flipped,
+// and stretched/sheared by (sx, sy, shear), surrounded by a dark outline.
+func paint(img *image.RGBA, f figure, x, y, rad, turn float64, flipped bool, sx, sy, shear, outlinePx float64, fill color.RGBA) {
+	sin, cos := math.Sincos(-turn * math.Pi / 180)
+	// unrotated maps screen pixels to post-stretch shape space.
+	unrotated := func(px, py float64) (float64, float64) {
+		dx, dy := (px-x)/rad, (py-y)/rad
+		return dx*cos - dy*sin, dx*sin + dy*cos
+	}
+	inside := func(u2, v2 float64) bool {
+		v1 := v2 / sy
+		u1 := (u2 - v1*shear) / sx
+		if flipped {
+			u1 = -u1
+		}
+		return f.in(u1, v1)
+	}
+	edge := outlinePx / rad
+	maxStretch := math.Max(sx, sy) + math.Abs(shear) + 0.05
+	half := rad*maxStretch + outlinePx + 3
+	b := img.Bounds()
+	x0, y0 := max(int(x-half), b.Min.X), max(int(y-half), b.Min.Y)
+	x1, y1 := min(int(x+half+1), b.Max.X), min(int(y+half+1), b.Max.Y)
+	dark := color.RGBA{30, 30, 34, 255}
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			u2, v2 := unrotated(float64(px)+0.5, float64(py)+0.5)
+			if inside(u2, v2) {
+				imagegen.Blend(img, px, py, fill, 1)
+				continue
+			}
+			for _, off := range outlineOffsets {
+				if inside(u2+off[0]*edge, v2+off[1]*edge) {
+					imagegen.Blend(img, px, py, dark, 0.9)
+					break
+				}
+			}
+		}
+	}
+}
+
+func mirrorPrompt(variant int) prompt.Text {
+	switch variant % 4 {
+	case 1:
+		return prompt.Text{
+			prompt.ZhCN: "找出图中所有被左右翻转过的示例图形（仅旋转未翻转的请勿勾选）",
+			prompt.ZhTW: "找出圖中所有被左右翻轉過的示例圖形（僅旋轉未翻轉的請勿勾選）",
+			prompt.En:   "Find all cells showing a flipped reflection of the reference shape (ignore copies that are merely rotated)",
+		}
+	case 2:
+		return prompt.Text{
+			prompt.ZhCN: "把与上方示例呈镜像翻转的方格全部选出来，单纯旋转的不选",
+			prompt.ZhTW: "把與上方示例呈鏡像翻轉的方格全部選出來，單純旋轉的不選",
+			prompt.En:   "Pick all tiles where the example figure has been mirrored rather than just rotated",
+		}
+	case 3:
+		return prompt.Text{
+			prompt.ZhCN: "请勾选所有经过镜像翻转的图形；只做过旋转变换的格子不要选",
+			prompt.ZhTW: "請勾選所有經過鏡像翻轉的圖形；只做過旋轉變換的格子不要選",
+			prompt.En:   "Mark every mirrored (reflected) copy of the sample shape, leaving purely rotated copies unselected",
+		}
+	default:
+		return prompt.Text{
+			prompt.ZhCN: "请选出所有与示例互为镜像（翻转过）的图形，只是转动过的不要选",
+			prompt.ZhTW: "請選出所有與示例互為鏡像（翻轉過）的圖形，只是轉動過的不要選",
+			prompt.En:   "Select every shape that is a mirror image (flipped) of the example; skip the ones that are only turned",
+		}
+	}
 }
 
 // Generate builds a puzzle from r. Production callers seed r from crypto/rand.
@@ -175,18 +445,25 @@ func Generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, error) {
 	return p, err
 }
 
-// generate also returns the shape and the copies, for tests.
-func generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, shape, []copyOf, error) {
-	s := randomShape(r)
-	_, _, reach := extent(s)
+// generate also returns the chosen figure and cell copies, for tests.
+func generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, figure, []copyOf, error) {
+	f := randomFigure(r)
 	cellW, cellH := float64(Width)/Cols, float64(Height)/Rows
-	unit := math.Min(cellW, cellH) * 0.4 / reach
+	rad := math.Min(cellW, cellH) * 0.39
 
 	copies := make([]copyOf, Rows*Cols)
 	flips := r.Perm(Rows * Cols)[:2+r.IntN(2)]
 	var answer []int
 	for i := range copies {
-		copies[i] = copyOf{turn: (r.Float64()*2 - 1) * maxTurn, fill: imagegen.HSV(r.Float64()*360, 0.5+r.Float64()*0.35, 0.6+r.Float64()*0.3)}
+		copies[i] = copyOf{
+			turn:    (r.Float64()*2 - 1) * maxTurn,
+			scale:   0.90 + r.Float64()*0.15,
+			sx:      0.88 + r.Float64()*0.24,
+			sy:      0.88 + r.Float64()*0.24,
+			shear:   (r.Float64()*2 - 1) * 0.08,
+			outline: 1.5 + r.Float64()*0.7,
+			fill:    imagegen.HSV(r.Float64()*360, 0.5+r.Float64()*0.35, 0.6+r.Float64()*0.3),
+		}
 		if slices.Contains(flips, i) {
 			copies[i].flipped = true
 			answer = append(answer, i)
@@ -206,35 +483,30 @@ func generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, shape, []copyOf, 
 		// A little jitter, so the copies do not sit on a fixed lattice.
 		x := (x0+x1)/2 + (r.Float64()*2-1)*4
 		y := (y0+y1)/2 + (r.Float64()*2-1)*5
-		paint(bg, s, x, y, unit*(0.9+r.Float64()*0.15), c.turn, c.flipped, c.fill)
+		paint(bg, f, x, y, rad*c.scale, c.turn, c.flipped, c.sx, c.sy, c.shear, c.outline, c.fill)
 	}
 	grid.Divide(bg, Rows, Cols)
 	imagegen.Finish(r, bg)
 	url, err := imagegen.JPEG(r, bg)
 	if err != nil {
-		return grid.Puzzle{}, nil, nil, err
+		return grid.Puzzle{}, figure{}, nil, err
 	}
-	ref, err := reference(s)
+	ref, err := reference(f)
 	if err != nil {
-		return grid.Puzzle{}, nil, nil, err
+		return grid.Puzzle{}, figure{}, nil, err
 	}
-	t := prompt.Text{
-		prompt.ZhCN: "请选出所有与示例互为镜像（翻转过）的图形，只是转动过的不要选",
-		prompt.ZhTW: "請選出所有與示例互為鏡像（翻轉過）的圖形，只是轉動過的不要選",
-		prompt.En:   "Select every shape that is a mirror image (flipped) of the example; skip the ones that are only turned",
-	}
+	t := mirrorPrompt(r.IntN(4))
 	return grid.Puzzle{Image: url, PromptImage: ref, Prompt: t[prompt.ZhCN], Prompts: t,
-		Width: Width, Height: Height, Rows: Rows, Cols: Cols, Answer: answer}, s, copies, nil
+		Width: Width, Height: Height, Rows: Rows, Cols: Cols, Answer: answer}, f, copies, nil
 }
 
-// reference draws the shape upright, dark on light, for the prompt.
-func reference(s shape) (string, error) {
+// reference draws the figure upright without stretch/shear, dark on light.
+func reference(f figure) (string, error) {
 	img := image.NewRGBA(image.Rect(0, 0, PromptSize, PromptSize))
 	for i := 0; i < len(img.Pix); i += 4 {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 246, 248, 250, 255
 	}
-	_, _, reach := extent(s)
-	paint(img, s, PromptSize/2, PromptSize/2, PromptSize*0.42/reach, 0, false, color.RGBA{70, 80, 96, 255})
+	paint(img, f, PromptSize/2, PromptSize/2, PromptSize*0.41, 0, false, 1, 1, 0, 1.4, color.RGBA{70, 80, 96, 255})
 	var b bytes.Buffer
 	if err := png.Encode(&b, img); err != nil {
 		return "", fmt.Errorf("mirror: %w", err)
