@@ -3,6 +3,7 @@ package jigsaw
 import (
 	"encoding/base64"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"image"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -65,6 +66,25 @@ func TestGenerate(t *testing.T) {
 	}
 	if TileAt(0, 0) != 0 || TileAt(319, 199) != 7 || TileAt(-1, 5) != -1 {
 		t.Fatal("TileAt")
+	}
+
+	// Verify per-tile colour jitter and 2 px inner-border feathering break
+	// exact pixel equality across unswapped tile seams.
+	flat := image.NewRGBA(image.Rect(0, 0, Width, Height))
+	for i := 0; i < len(flat.Pix); i += 4 {
+		flat.Pix[i], flat.Pix[i+1], flat.Pix[i+2], flat.Pix[i+3] = 140, 140, 140, 255
+	}
+	hardenTiles(rand.New(rand.NewPCG(11, 13)), flat)
+	seamDiff := 0
+	for y := 10; y < TileH-10; y++ {
+		i, j := flat.PixOffset(TileW-1, y), flat.PixOffset(TileW, y)
+		for c := range 3 {
+			d := int(flat.Pix[i+c]) - int(flat.Pix[j+c])
+			seamDiff += max(d, -d)
+		}
+	}
+	if seamDiff == 0 {
+		t.Fatal("expected per-tile jitter and inner-border feathering to decorrelate adjacent tile borders")
 	}
 	if dir := os.Getenv("KIND_SAMPLE_DIR"); dir != "" {
 		p, _ := Generate(rand.New(rand.NewPCG(4, 4)), imagegen.Source{})

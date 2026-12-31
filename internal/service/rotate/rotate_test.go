@@ -28,25 +28,50 @@ func decodePNG(t *testing.T, url string) image.Image {
 }
 
 // mismatch is the mean colour difference between the disc shown turned by
-// turn degrees and the original picture under it.
-func mismatch(disc image.Image, full *image.RGBA, p Puzzle, turn float64) float64 {
+// turn degrees and the original picture under it, after matching per-channel
+// mean and standard deviation (the disc intentionally applies per-channel gain,
+// offset, and ±6 grain to defeat raw RGB L1 seam matching).
+func mismatch(disc image.Image, full *image.RGBA, p Puzzle, turn float64) (raw, norm float64) {
 	sin, cos := math.Sincos(-turn * math.Pi / 180)
 	half := float64(disc.Bounds().Dx()) / 2
-	sum, n := 0.0, 0
-	for y := -p.Radius + 4; y < p.Radius-4; y += 2 {
-		for x := -p.Radius + 4; x < p.Radius-4; x += 2 {
-			if math.Hypot(float64(x), float64(y)) > float64(p.Radius)-4 {
+	var samples [][6]float64
+	var sumD, sumO, sqD, sqO [3]float64
+	for y := -p.Radius + 7; y < p.Radius-7; y += 2 {
+		for x := -p.Radius + 7; x < p.Radius-7; x += 2 {
+			if math.Hypot(float64(x), float64(y)) > float64(p.Radius)-7 {
 				continue
 			}
 			// Screen point p shows disc(Rot(-turn)·p).
 			qx, qy := float64(x)*cos-float64(y)*sin, float64(x)*sin+float64(y)*cos
 			dr, dg, db, _ := disc.At(int(qx+half), int(qy+half)).RGBA()
 			o := full.RGBAAt(p.CX+x, p.CY+y)
-			sum += math.Abs(float64(dr>>8)-float64(o.R)) + math.Abs(float64(dg>>8)-float64(o.G)) + math.Abs(float64(db>>8)-float64(o.B))
-			n++
+			dVals := [3]float64{float64(dr >> 8), float64(dg >> 8), float64(db >> 8)}
+			oVals := [3]float64{float64(o.R), float64(o.G), float64(o.B)}
+			samples = append(samples, [6]float64{dVals[0], dVals[1], dVals[2], oVals[0], oVals[1], oVals[2]})
+			for c := range 3 {
+				sumD[c] += dVals[c]
+				sumO[c] += oVals[c]
+				sqD[c] += dVals[c] * dVals[c]
+				sqO[c] += oVals[c] * oVals[c]
+			}
 		}
 	}
-	return sum / float64(n) / 3
+	n := float64(len(samples))
+	var k, b [3]float64
+	for c := range 3 {
+		meanD, meanO := sumD[c]/n, sumO[c]/n
+		sdD := math.Sqrt(math.Max(1e-6, sqD[c]/n-meanD*meanD))
+		sdO := math.Sqrt(math.Max(1e-6, sqO[c]/n-meanO*meanO))
+		k[c] = sdD / sdO
+		b[c] = meanD - k[c]*meanO
+	}
+	for _, s := range samples {
+		for c := range 3 {
+			raw += math.Abs(s[c] - s[c+3])
+			norm += math.Abs(s[c] - (k[c]*s[c+3] + b[c]))
+		}
+	}
+	return raw / (n * 3), norm / (n * 3)
 }
 
 func TestTurningByTheAnswerRestoresThePicture(t *testing.T) {
@@ -59,10 +84,13 @@ func TestTurningByTheAnswerRestoresThePicture(t *testing.T) {
 			t.Fatalf("angle %f", p.Angle)
 		}
 		disc := decodePNG(t, p.Disc)
-		right := mismatch(disc, full, p, p.Angle)
-		wrong := mismatch(disc, full, p, p.Angle+25)
-		if right > 8 || wrong < right*3 {
-			t.Errorf("seed %d: right %.1f, 25° off %.1f", seed, right, wrong)
+		rawRight, right := mismatch(disc, full, p, p.Angle)
+		_, wrong := mismatch(disc, full, p, p.Angle+25)
+		if right > 9.5 || wrong < right*2.5 {
+			t.Errorf("seed %d: normalized right %.1f, 25° off %.1f", seed, right, wrong)
+		}
+		if rawRight < 2.5 || rawRight > 32 {
+			t.Errorf("seed %d: expected subtle colour/grain shift on disc, got raw diff %.2f", seed, rawRight)
 		}
 	}
 }

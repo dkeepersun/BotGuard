@@ -120,6 +120,64 @@ func picture(r *rand.Rand, src imagegen.Source, cx, cy, radius float64) *image.R
 	return img
 }
 
+// blur returns img box-blurred with radius rad.
+func blur(img *image.RGBA, rad int) *image.RGBA {
+	b := img.Rect
+	w, h := b.Dx(), b.Dy()
+	tmp, out := image.NewRGBA(b), image.NewRGBA(b)
+	for y := 0; y < h; y++ {
+		var sum [3]int
+		n := 0
+		row := (b.Min.Y + y - img.Rect.Min.Y) * img.Stride
+		dRow := (b.Min.Y + y - tmp.Rect.Min.Y) * tmp.Stride
+		for k := 0; k <= min(rad, w-1); k++ {
+			j := row + (b.Min.X+k-img.Rect.Min.X)*4
+			sum[0], sum[1], sum[2] = sum[0]+int(img.Pix[j]), sum[1]+int(img.Pix[j+1]), sum[2]+int(img.Pix[j+2])
+			n++
+		}
+		for x := 0; x < w; x++ {
+			i := dRow + (b.Min.X+x-tmp.Rect.Min.X)*4
+			tmp.Pix[i], tmp.Pix[i+1], tmp.Pix[i+2], tmp.Pix[i+3] = uint8(sum[0]/n), uint8(sum[1]/n), uint8(sum[2]/n), 255
+			if add := x + rad + 1; add < w {
+				j := row + (b.Min.X+add-img.Rect.Min.X)*4
+				sum[0], sum[1], sum[2] = sum[0]+int(img.Pix[j]), sum[1]+int(img.Pix[j+1]), sum[2]+int(img.Pix[j+2])
+				n++
+			}
+			if sub := x - rad; sub >= 0 {
+				j := row + (b.Min.X+sub-img.Rect.Min.X)*4
+				sum[0], sum[1], sum[2] = sum[0]-int(img.Pix[j]), sum[1]-int(img.Pix[j+1]), sum[2]-int(img.Pix[j+2])
+				n--
+			}
+		}
+	}
+	for x := 0; x < w; x++ {
+		var sum [3]int
+		n := 0
+		col := (b.Min.X + x - tmp.Rect.Min.X) * 4
+		dCol := (b.Min.X + x - out.Rect.Min.X) * 4
+		for k := 0; k <= min(rad, h-1); k++ {
+			j := (b.Min.Y+k-tmp.Rect.Min.Y)*tmp.Stride + col
+			sum[0], sum[1], sum[2] = sum[0]+int(tmp.Pix[j]), sum[1]+int(tmp.Pix[j+1]), sum[2]+int(tmp.Pix[j+2])
+			n++
+		}
+		for y := 0; y < h; y++ {
+			i := (b.Min.Y+y-out.Rect.Min.Y)*out.Stride + dCol
+			out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = uint8(sum[0]/n), uint8(sum[1]/n), uint8(sum[2]/n), 255
+			if add := y + rad + 1; add < h {
+				j := (b.Min.Y+add-tmp.Rect.Min.Y)*tmp.Stride + col
+				sum[0], sum[1], sum[2] = sum[0]+int(tmp.Pix[j]), sum[1]+int(tmp.Pix[j+1]), sum[2]+int(tmp.Pix[j+2])
+				n++
+			}
+			if sub := y - rad; sub >= 0 {
+				j := (b.Min.Y+sub-tmp.Rect.Min.Y)*tmp.Stride + col
+				sum[0], sum[1], sum[2] = sum[0]-int(tmp.Pix[j]), sum[1]-int(tmp.Pix[j+1]), sum[2]-int(tmp.Pix[j+2])
+				n--
+			}
+		}
+	}
+	return out
+}
+
 // bilinear samples img at (x, y), clamped to the image.
 func bilinear(img *image.RGBA, x, y float64) (float64, float64, float64) {
 	x = math.Max(0, math.Min(float64(Width)-1.001, x-0.5))
@@ -148,8 +206,19 @@ func generate(r *rand.Rand, src imagegen.Source) (Puzzle, *image.RGBA, error) {
 	cx := Width/2 + r.IntN(25) - 12
 	cy := Height/2 + r.IntN(17) - 8
 	full := picture(r, src, float64(cx), float64(cy), float64(radius))
+	soft := blur(full, 3)
 	// Away from 0° so the puzzle never starts solved or nearly so.
 	angle := 30 + r.Float64()*300
+
+	// Subtle per-channel gain, offset, light grain, and a 4 px radial blur
+	// transition inside the disc rim degrade 1 px radial RGB seam matching
+	// while keeping bands and photo features easy for people to line up.
+	var gain, offset [3]float64
+	for c := range gain {
+		gain[c] = 0.90 + r.Float64()*0.20
+		offset[c] = r.Float64()*20 - 10
+	}
+	clamp := func(v float64) float64 { return math.Max(0, math.Min(255, v)) }
 
 	// The disc shows full(c + Rot(angle)·q): rotating it on screen by angle
 	// (CSS rotate, clockwise in y-down coordinates) restores the picture.
@@ -168,6 +237,14 @@ func generate(r *rand.Rand, src imagegen.Source) (Puzzle, *image.RGBA, error) {
 			}
 			sx, sy := float64(cx)+qx*cos-qy*sin, float64(cy)+qx*sin+qy*cos
 			cr, cg, cb := bilinear(full, sx, sy)
+			if d > R-6.5 {
+				sr, sg, sb := bilinear(soft, sx, sy)
+				mix := 0.8 * math.Min(1, (d-(R-6.5))/4.0)
+				cr, cg, cb = cr*(1-mix)+sr*mix, cg*(1-mix)+sg*mix, cb*(1-mix)+sb*mix
+			}
+			cr = clamp(cr*gain[0] + offset[0] + float64(r.IntN(13)-6))
+			cg = clamp(cg*gain[1] + offset[1] + float64(r.IntN(13)-6))
+			cb = clamp(cb*gain[2] + offset[2] + float64(r.IntN(13)-6))
 			// A thin light ring on the rim: rotation-invariant, and it hides
 			// the seam so the outline itself gives nothing away.
 			if d > R-2.5 {
@@ -175,13 +252,14 @@ func generate(r *rand.Rand, src imagegen.Source) (Puzzle, *image.RGBA, error) {
 				cr, cg, cb = cr*(1-t)+255*t, cg*(1-t)+255*t, cb*(1-t)+255*t
 			}
 			i := disc.PixOffset(px, py)
-			disc.Pix[i], disc.Pix[i+1], disc.Pix[i+2] = uint8(cr), uint8(cg), uint8(cb)
+			disc.Pix[i], disc.Pix[i+1], disc.Pix[i+2] = uint8(math.Round(cr)), uint8(math.Round(cg)), uint8(math.Round(cb))
 			disc.Pix[i+3] = uint8(cover * 255)
 		}
 	}
 
 	// Blank the disc area of the background with its average colour, so the
-	// original picture under the disc never reaches the browser.
+	// original picture under the disc never reaches the browser, and soften a
+	// 4 px radial transition ring just outside the blanked circle.
 	bg := image.NewRGBA(full.Rect)
 	copy(bg.Pix, full.Pix)
 	rect := image.Rect(cx-radius-1, cy-radius-1, cx+radius+2, cy+radius+2)
@@ -190,6 +268,24 @@ func generate(r *rand.Rand, src imagegen.Source) (Puzzle, *image.RGBA, error) {
 	imagegen.FillShape(bg, rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y, fill, 1, func(x, y float64) bool {
 		return math.Hypot(x-float64(cx), y-float64(cy)) <= R+0.5
 	})
+	x0, y0 := max(0, cx-radius-6), max(0, cy-radius-6)
+	x1, y1 := min(Width, cx+radius+7), min(Height, cy+radius+7)
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			d := math.Hypot(float64(px)+0.5-float64(cx), float64(py)+0.5-float64(cy))
+			if d <= R+0.5 || d > R+4.5 {
+				continue
+			}
+			w := (R + 4.5 - d) / 4.0
+			mix := 0.8 * w
+			i := bg.PixOffset(px, py)
+			for c := range 3 {
+				grain := w * float64(r.IntN(13)-6)
+				v := clamp(float64(bg.Pix[i+c])*(1-mix) + float64(soft.Pix[i+c])*mix + grain)
+				bg.Pix[i+c] = uint8(math.Round(v))
+			}
+		}
+	}
 
 	bgURL, err := imagegen.JPEG(r, bg)
 	if err != nil {
