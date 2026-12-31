@@ -174,12 +174,19 @@ const HINTS = {
   coupon: '领券固定出图标点选：按提示条里图标的顺序，点击大图中对应的图标（大图里的图标会旋转、变色）。',
   vote: '投票固定出空间推理：读懂提示，点击被描述图形旁边紧挨着的那个图形，而不是被描述的图形本身。',
   booking: '预约固定出时钟读数：按提示的两个时刻，依次点击对应指针读数的表盘（干扰项含时针分针互换或镜像表盘）。',
-  redeem: '兑换固定出九宫格计数：在 3×3 网格中点选所有恰好含指定数量目标图形的格子，再点击确认。',
+  redeem: '兑换固定出九宫格计数，并开启了 bgi1 业务意图绑定（-require-intent）与 SQL 防双花持久化账本（-durable-consume）：服务端预签发券码 DEMO-2027-GIFT 的 bgi1 票据写入组件 intent 属性；若解题后篡改下方兑换券码再提交，核验将返回 INTENT_MISMATCH（且不消耗原 token）。',
   invite: '邀请固定出镜像辨别：对照提示里的原图形，在 2×4 网格中选出所有被镜像翻转（而非仅旋转）的格子，再点击确认。',
 };
+const voucherField = document.getElementById('voucher-field');
+const voucherInput = document.getElementById('voucher-input');
 for (const tab of document.querySelectorAll('.tab')) {
   tab.addEventListener('click', () => {
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+    const isRedeem = tab.dataset.action === 'redeem';
+    voucherField.hidden = !isRedeem;
+    voucherInput.disabled = !isRedeem;
+    if (isRedeem && !voucherInput.value) voucherInput.value = voucherInput.defaultValue;
+    widget.setIntent(tab.dataset.intent || '');
     widget.setAttribute('action', tab.dataset.action);
     document.getElementById('login').dataset.endpoint = tab.dataset.endpoint;
     document.getElementById('submit').textContent = tab.dataset.submit;

@@ -1,6 +1,6 @@
 # BotGuard 本地演示
 
-一条命令在本机拉起完整环境：MySQL、Redis、gateway、管理后台、PHP 演示站。在浏览器里能直接体验全部 **11 种交互验证题型** 与无感自适应验证，查看 PHP SDK 怎么签名并附带访客 `client_ip` 调用 `/v1/verify`，以及逐个触发高风险 Argon2id 内存困难 PoW、Worker 伪装检测、异地打码换网段核验、Client Hints 请求头矛盾等攻防场景。
+一条命令在本机拉起完整环境：MySQL、Redis、gateway、管理后台、PHP 演示站。在浏览器里能直接体验全部 **11 种交互验证题型** 与无感自适应验证，查看 PHP SDK 怎么离线预签发 `bgi1` 业务意图票据、签名并附带访客 `client_ip` 与业务 `intent` 调用 `/v1/verify`（含 SQL 防双花持久化账本），以及逐个触发跨账号意图篡改、高风险 Argon2id 内存困难 PoW、Worker 伪装检测、异地打码换网段核验、Client Hints 请求头矛盾等攻防场景。
 
 ## 启动
 
@@ -32,6 +32,7 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 3. 每个应用允许来源 `http://localhost:8080` 和 `http://127.0.0.1:8080`，配置 **12 个 action**（常规 SHA-256 PoW 均为 8 道子题、每题约 3000 次哈希）：
    - `login` 为 `adaptive`（开启全部 **11 种交互题型**）；
    - `register`、`post`、`pay`、`comment`、`share`、`checkin`、`coupon`、`vote`、`booking`、`redeem`、`invite` 为 `interactive`，分别固定出滑块、文字点选、图形点选、旋转对齐、推理拼图、语序点选、图标点选、空间推理、时钟读数、九宫格计数、镜像辨别；
+   - 其中高价值操作 `redeem`（兑换）额外开启了 `-require-intent -durable-consume`：前端必须携带服务端离线预签发的 `bgi1` 业务意图票据才能请求 `/v1/challenges`（缺失返回 `403 INTENT_REQUIRED`），且核验通过的 token 除写入 Redis 外还会同步落库到 MySQL `botguard_consumed_token` 防双花持久化账本，即使 Redis 主从切换或故障丢失数据也能阻止双花并保持同 `request_id` 幂等重放；
    - `gateway.yaml` 同时开启了演示参数的高风险内存困难工作量证明 `Challenge.Argon2id`（`1024 KiB × 2 轮`、4 道子题、难度 4，并发上限 4、内存上限 64 MB），进入高风险档时约 50–100 ms 即可在浏览器或服务端看到 `argon2id-target-v1` 的签发与校验；
    - 已有演示数据在每次启动时也会同步这些 action 配置（配置没变时不会产生新的策略版本和审计记录）；
 4. 每个应用生成一组密钥对，写入容器内的 `/shared/demo.env`，只供 PHP 服务端读取，不会打印到日志；
@@ -51,7 +52,7 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 - **领券（图标点选 `click_icon`）**：按提示条里图标的顺序点击大图中对应的图标。
 - **投票（空间推理 `spatial`）**：点击被描述图形旁边紧挨着的那个图形，而不是被描述的图形本身。
 - **预约（时钟读数 `clock`）**：按提示的两个时刻，依次点击对应指针读数的表盘（干扰项包含时针分针互换或镜像表盘）。
-- **兑换（九宫格计数 `grid_count`）**：在 3×3 九宫格中选出所有恰好含指定数量目标图形的格子，确认提交。
+- **兑换（九宫格计数 `grid_count` + `bgi1` 意图绑定 + SQL 防双花账本）**：在 3×3 九宫格中选出所有恰好含指定数量目标图形的格子，确认提交。服务端渲染页面时通过 `$client->signIntent('redeem', 'DEMO-2027-GIFT', 3600)` 零额外往返预签发 `bgi1` 意图票据并写入 `<botguard-widget intent="...">`，提交时 `redeem.php` 以 `verifyToken($token, 'redeem', ['client_ip' => $clientIp, 'intent' => $voucher])` 双向校验业务意图并写入 SQL 防双花账本；若在完成九宫格验证后手动篡改表单中的兑换券码再点“兑换”，gateway 会返回 `200 Rejected · INTENT_MISMATCH`（且不消耗原 token）。
 - **邀请（镜像辨别 `mirror`）**：对照提示图形，在 2×4 网格中选出所有被镜像翻转（而非单纯旋转）的格子，确认提交。
 
 面板下方的「无法完成验证？」是无障碍备用路径。
@@ -72,7 +73,8 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 |---|---|---|
 | 不带 token 提交 | 拒绝 · TOKEN_INVALID | 跳过前端组件直接提交表单；SDK 本地拒绝，不请求 gateway |
 | 伪造 token | 拒绝 · TOKEN_INVALID | token 是服务端随机数，拼不出来 |
-| 重放已用过的 token | 拒绝 · TOKEN_CONSUMED | token 只能用一次（需先登录一次） |
+| 重放已用过的 token | 拒绝 · TOKEN_CONSUMED | token 只能用一次（需先完成一次表单提交；`redeem` 同时由 SQL 防双花账本兜底） |
+| 跨账号复用意图绑定凭证 | 拒绝 · INTENT_MISMATCH | 用 `user:alice` 的 `bgi1` 票据完成真实挑战换出真 token，再提交给 `user:bob` 核验被拒（且不消耗 Alice 的原 token） |
 | ★ 登录 token 用于注册 | 拒绝 · ACTION_MISMATCH | token 绑定 action；不消耗 token |
 | ★ 商城 token 拿到论坛用 | 拒绝 · APP_MISMATCH | 多应用隔离；不消耗 token |
 | 用论坛密钥对冒充商城 | 调用方错误 · 403 APP_FORBIDDEN | 密钥对只属于一个应用 |
@@ -104,8 +106,9 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 
 | 位置 | 内容 |
 |---|---|
-| `php/public/index.php` | 前端接入：引入 `/botguard/botguard.js`，放一个 `<botguard-widget>`，只需要公开的 `app_key` |
-| `php/public/login.php` | 服务端接入：字段校验 → SDK `verifyToken($token, 'login', null, $clientIp)` 核验（action 写死，访客 IP 合法时一并透传）→ 只有“通过”才执行业务 |
+| `php/public/index.php` | 前端接入：引入 `/botguard/botguard.js`，放一个 `<botguard-widget>`，按需设置公开 `app_key` 与服务端预签发的 `intent`（`bgi1` 票据） |
+| `php/public/login.php` | 服务端常规接入：字段校验 → SDK `verifyToken($token, 'login', null, $clientIp)` 核验（action 写死，访客 IP 合法时一并透传）→ 只有“通过”才执行业务 |
+| `php/public/redeem.php` | 高价值业务意图绑定与防双花接入：`$client->signIntent('redeem', ...)` 预签发 `bgi1` 票据 → `verifyToken($token, 'redeem', ['client_ip' => $clientIp, 'intent' => $voucher])` 双向校验业务主体并落库 SQL `botguard_consumed_token` 账本 |
 | `php/src/bootstrap.php` | 把 SDK 的四类结果与 Step-Up 二次验证映射成业务处理方式 |
 | `php/public/attack.php` | 各个攻击、伪装与换网段核验场景的实现 |
 | `gateway.yaml` | 本地演示网关配置（含高风险 `Challenge.Argon2id` 参数） |
@@ -150,7 +153,7 @@ examples/demo/lan.sh
 
 建议在手机上依次试：
 
-1. 「注册 · 滑块」「评论 · 旋转对齐」：用手指拖动拼图块或圆盘；
-2. 「预约 · 时钟读数」「兑换 · 九宫格计数」「邀请 · 镜像辨别」：点选表盘或网格；
+1. 「注册 · 滑块」「评论 · 旋转对齐」「分享 · 推理拼图」：用手指拖动拼图块或圆盘（组件全程采集 `pointer_type: "touch"` 轨迹）；
+2. 「发帖 · 文字点选」「签到 · 语序点选」「预约 · 时钟读数」「兑换 · 九宫格计数」「邀请 · 镜像辨别」：用手指点选目标或网格（点选类题型在触摸输入下自动应用触控命中半径容差，重试时保留触摸状态；其中「兑换」同时验证移动端 `bgi1` 业务意图绑定与 SQL 防双花账本）；
 3. 「显示方式」切换为「紧凑」和「弹出层」各试一次；
-4. 管理后台：登录后在「实时事件」里能看到刚才的记录，触摸操作的风险原因会带「触摸输入」；在「个人设置」里用手机上的身份验证器扫码绑定动态码，退出后用动态码登录。
+4. 管理后台：登录后在「实时事件」里能看到刚才的记录，触摸操作的风险原因会带「触摸输入」（`TOUCH_INPUT`）；在「个人设置」里用手机上的身份验证器扫码绑定动态码，退出后用动态码登录。
