@@ -218,27 +218,38 @@ v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
 
 ### 从 v0.8.2 升级到 v0.9.0
 
-1. **迁移 0011**：新增告警渠道表 `botguard_alert_channel`。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
-2. **告警通知要自己添加渠道**，升级后不会自动发送任何消息，见下文「告警通知」。配置不用改。
+v0.9.0 包含三项向前数据库迁移（`0011`–`0013`）及告警通知、应用级名单与策略快照回滚、业务意图预签发绑定、持久化防双花核验账本、内存困难 PoW 和多语言官方服务端 SDK。所有新增配置项均有向后兼容默认值，`/etc/botguard/` 下的既有配置文件无需改动即可直接升级。
 
-### v0.9.0 之后的行为变化
-
-1. **迁移 0012（按应用 IP/CIDR 名单与独立风险阈值）**：新增 `botguard_list_entry` 表以及 `botguard_app` 的 `risk_medium`、`risk_high` 列。可在管理后台应用详情页或用 `botguard ctl list` / `botguard ctl app set-risk` 为单个应用配置精确 IP / CIDR 封禁或白名单（支持过期时间，重叠网段封禁优先）与自定义中/高风险阈值（默认 `0` 沿用 `gateway.yaml` 全局阈值）。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
-2. **高风险内存困难 PoW（`Challenge.Argon2id`）**：默认关闭（`Enabled: false`），旧配置无需改动；开启后仅对高风险请求和处于被刷模式的应用签发 `argon2id-target-v1`（白名单 IP 保持 `sha256-target-v1`），服务端由 `MaxConcurrent` 与 `MaxMemoryMB` 做非阻塞并发和内存上限保护（超限直接返回 503，不排队）。通过 npm 静态打包 `@botguard/browser` 的站点请先升级前端包再开启；直接引用 gateway `/sdk/v1/` 脚本的站点随服务端自动升级。
-3. **信号轮换封装与未封装加分（`Risk.UnsealedSignalsScore`）**：gateway 托管的 `/sdk/v1/signals.js` 会按小时派生轮换密钥对浏览器信号加密认证（`signals_sealed`）。`Risk.UnsealedSignalsScore` 默认 `0`（兼容 npm 静态打包的明文 `signals`）；当业务页统一加载 `/sdk/v1/` 脚本时可设为 `30`，使直接发明文 JSON 信号的脚本命中 `UNSEALED_SIGNALS`。
-4. **告警 Webhook 默认拦截内网地址（`Alert.AllowPrivateWebhook`）**：通用 Webhook 渠道默认拒绝发往回环、私网（RFC1918 / IPv6 ULA）与 CGNAT 地址以防止 SSRF；如果告警接收服务部署在公司内网，请在 `admin-web.yaml` 中显式设置 `Alert.AllowPrivateWebhook: true`（链路本地与云元数据网段 `169.254.0.0/16`、`fe80::/10` 始终禁止）。
-5. **新的抗 AI 与网络原因码**：`WORKER_MISMATCH`、`CLIENT_HINTS_MISMATCH`、`TLS_UA_MISMATCH`（需可信代理透传 `X-BG-TLS-Fingerprint`，见下文「前置 nginx」）、`UNSEALED_SIGNALS`、`CLICK_PATH_SUSPICIOUS`、`IP_ALLOWLISTED`，以及核验请求传入 `client_ip` 且与解题网段不同时的 `VERIFY_IP_CHANGED`。
-6. **新增 Node.js、Python 与 Java 17+ 官方服务端 SDK 及发布包 Ed25519 验签**：新增 `@botguard/node`、`botguard`（Python）与 `io.botguard:botguard-sdk`（`packages/java`，零第三方运行时依赖），后台「接入代码」页同步提供全部后端语言示例；`botguard upgrade` 支持通过 `/etc/botguard/release-pubkey` 或 `BOTGUARD_RELEASE_PUBKEY` 调用 `botguard-ctl verify-release` 校验绑定版本号的 `checksums.txt.sig`。
-7. **迁移 0013（预签发业务意图绑定、持久化防双花账本与策略版本快照回滚）**：
-   - 库结构扩展：`botguard_app_action` 新增 `require_intent` 与 `durable_consume` 列（默认均为关闭 `0`，不影响现有应用），并新增 `botguard_policy_snapshot` 与 `botguard_consumed_token` 两张表。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
-   - **强制业务意图绑定（`-require-intent`）**：可在后台应用 action 设置或执行 `sudo botguard ctl action set -app <app_key> -action <名称> -require-intent`（关闭传 `-require-intent=false`）开启。开启后前端必须携带业务后端 `signIntent` 离线签发的 `bgi1` 票据请求 `/v1/challenges`，且后端 `/v1/verify` 必须核对同一业务主体（`intent` / `intent_hash`），否则拒绝（`403 INTENT_REQUIRED` / `200 INTENT_MISMATCH`）。
-   - **持久化防双花核验账本（`-durable-consume`）**：可在后台或执行 `sudo botguard ctl action set -app <app_key> -action <名称> -durable-consume` 按 action 开启。开启后 `/v1/verify` 通过 `botguard_consumed_token` 闭合 Redis 主从异步复制故障切换时的重放窗口；注意 MySQL 部署若为此类 action 开启了 `durable_consume`，`gateway` 所用数据库账号需具备对 `botguard_consumed_token` 的读写权限（全部 action 保持默认关闭时 `gateway` 仍不写数据库）。
-   - **策略版本快照与一键回滚（`policy save|list|rollback`）**：修改风控阈值、来源、action 或 IP 名单前后，可在管理后台「名单与风控 → 策略版本快照与回滚」或命令行保存快照并一键回滚（每个应用保留最近 50 份快照，回滚时单事务自动生成 `回滚前自动快照`、递增策略版本并写入审计日志）：
+1. **数据库迁移 `0011`、`0012`、`0013`**：
+   - 一次性完成三项向前迁移：
+     - `0011`：新增告警渠道表 `botguard_alert_channel`；
+     - `0012`：新增按应用 IP/CIDR 名单表 `botguard_list_entry`，以及 `botguard_app` 的自定义中/高风险阈值列 `risk_medium`、`risk_high`；
+     - `0013`：`botguard_app_action` 新增 `require_intent`、`durable_consume` 列（默认均为关闭 `0`，不影响现有应用），并新增策略快照表 `botguard_policy_snapshot` 与防双花核验账本表 `botguard_consumed_token`。
+   - **执行方式**：SQLite 部署在启动时自动备份旧库（`backups/before-<迁移编号>.db`）并完成迁移；MySQL 部署由 `sudo botguard upgrade`（或 `update`）自动先执行 `migrate up` 再重启服务（手动替换二进制升级时请先运行 `botguard-ctl migrate up`）。
+   - **MySQL 账号权限说明**：全部 action 保持 `durable_consume` 默认关闭时，`gateway` 仍然不写数据库，只读数据库账号照常可用；一旦为某个 action 开启了 `durable_consume`，MySQL 部署中 `gateway` 所用的数据库账号必须具备 `botguard_consumed_token` 表的读写（`SELECT` / `INSERT`）权限。
+2. **告警通知与通用 Webhook 默认防 SSRF（`Alert.AllowPrivateWebhook`）**：
+   - 升级后不会自动发送任何消息，需超级管理员在管理后台「系统管理 → 告警通知」手动添加钉钉、飞书、企业微信或通用 Webhook 渠道才生效，见下文「告警通知」。
+   - 通用 Webhook 渠道默认拒绝发往回环、私网（RFC1918 / IPv6 ULA）与 CGNAT 地址（DNS 解析结果同样校验，且不跟随 HTTP 重定向）以防止 SSRF；若告警接收端部署在公司内网，请在 `admin-web.yaml` 中显式设置 `Alert.AllowPrivateWebhook: true`（链路本地与云元数据网段 `169.254.0.0/16`、`fe80::/10` 始终禁止）。
+3. **按应用 IP/CIDR 名单、自定义风险阈值与策略版本快照回滚（`policy save|list|rollback`）**：
+   - 可在管理后台应用的「名单与风控」页，或使用 `botguard ctl list`、`botguard ctl app set-risk` 为单个应用配置精确 IP / CIDR 封禁或白名单（支持过期时间，重叠网段封禁优先）与独立中/高风险阈值（默认 `0` 沿用 `gateway.yaml` 全局阈值）。
+   - 修改风控阈值、允许来源、action 策略或 IP 名单前后，可在管理后台「名单与风控 → 策略版本快照与回滚」或命令行保存快照并一键回滚（每个应用保留最近 50 份快照，回滚时在单事务内自动生成 `回滚前自动快照`、递增策略版本并写入审计日志）：
      ```bash
      sudo botguard ctl policy save -app app_xxx -note "大促风控收紧前"
      sudo botguard ctl policy list -app app_xxx
      sudo botguard ctl policy rollback -app app_xxx -id 3
      ```
+4. **预签发业务意图绑定（`-require-intent` / `bgi1`）与持久化防双花核验账本（`-durable-consume`）**：
+   - **强制业务意图绑定（`-require-intent`）**：可在后台应用 action 设置或执行 `sudo botguard ctl action set -app <app_key> -action <名称> -require-intent`（关闭传 `-require-intent=false`）开启。开启后前端必须携带业务后端 `signIntent` 离线签发的 `bgi1` 意图票据请求 `/v1/challenges`，且后端 `/v1/verify` 必须核对同一业务主体（`intent` / `intent_hash`，原始 PII 在业务服务端本地做 SHA-256 摘要，不会发往网关），否则拒绝（签发缺失/无效返回 `403 INTENT_REQUIRED` / `INTENT_INVALID`，核验主体不匹配返回 `200 INTENT_MISMATCH`）。
+   - **持久化防双花核验账本（`-durable-consume`）**：可在后台或执行 `sudo botguard ctl action set -app <app_key> -action <名称> -durable-consume` 按高价值 action 开启。开启后 `/v1/verify` 通过数据库 `botguard_consumed_token` 闭合 Redis 主从异步复制故障切换时的 token 重放窗口（已过期的记录由管理后台每小时自动清理；MySQL 权限要求见上文第 1 条）。
+5. **高风险内存困难 PoW（`Challenge.Argon2id`，默认关闭）**：
+   - `gateway.yaml` 的 `Challenge.Argon2id.Enabled` 默认 `false`；开启后仅对高风险请求和处于被刷模式的应用签发 RFC 9106 `argon2id-target-v1`（白名单 IP 保持 `sha256-target-v1`），服务端由 `MaxConcurrent`（`0` 为 CPU 核数）与 `MaxMemoryMB` 做非阻塞并发和内存上限保护（超限直接返回 `503`，不排队）。通过 npm 静态打包 `@botguard/browser` 的站点请先升级至 `0.6.0` 再开启；引用 gateway `/sdk/v1/` 脚本的站点随服务端自动升级。
+6. **信号按小时轮换封装（`Risk.UnsealedSignalsScore`，默认 `0`）与新增抗 AI / 跨网段原因码**：
+   - gateway 托管的 `/sdk/v1/signals.js` 会按小时派生轮换密钥对浏览器信号加密认证（`signals_sealed`）。`Risk.UnsealedSignalsScore` 默认 `0`（兼容 npm 静态打包的明文 `signals`）；当业务页统一加载 `/sdk/v1/` 脚本时可设为 `30`，使直接发送明文 JSON 信号的脚本命中 `UNSEALED_SIGNALS`。
+   - `verify` 返回的 `risk_reasons` 新增抗 AI 自动化与跨网段原因码：`WORKER_MISMATCH`、`MEDIA_MISMATCH`、`CANVAS_TAMPERED`、`CLIENT_HINTS_MISMATCH`、`TLS_UA_MISMATCH`（需可信代理透传 `X-BG-TLS-Fingerprint`，见下文「前置 nginx」）、`UNSEALED_SIGNALS`、`CLICK_PATH_SUSPICIOUS`、`IP_ALLOWLISTED`，以及核验请求传入 `client_ip` 且与解题网段不同时的 `VERIFY_IP_CHANGED`。按原因码做二次风控判断的业务方可将它们纳入规则。
+7. **托管组件升级至 `0.6.0`、新增 Node.js / Python / Java 17+ 官方服务端 SDK 与发布包 Ed25519 离线验签（`BOTGUARD_RELEASE_PUBKEY` / `verify-release`）**：
+   - gateway 托管的 `/sdk/v1/` 组件随服务端升级至 `0.6.0`（支持 `argon2id-target-v1`、点选/九宫格轨迹采集、`signals_sealed` 轮换封装与 `intent` 业务意图属性）；使用 npm 打包且需启用 Argon2id 或 `bgi1` 意图绑定的前端项目请升级 `@botguard/browser` 至 `0.6.0`。
+   - 新增零第三方运行时依赖的官方服务端 SDK：`@botguard/node`（`0.1.0`）、`botguard`（Python `0.1.0`）与 `io.botguard:botguard-sdk`（Java 17+ `0.1.0`）；同时 `botguard/php-sdk`（`0.2.0`）、`botguard/laravel`（`0.5.0`）及 Go SDK（`packages/go/v0.4.0`、`gin/v0.3.0`、`gozero/v0.3.0`）同步支持 `client_ip` 与 `bgi1` 意图签发/核验（未启用新特性的现有 SDK 接入无需强制跟着升级），管理后台「接入代码」页提供全部语言示例。
+   - `botguard upgrade` 支持通过 `/etc/botguard/release-pubkey` 或 `BOTGUARD_RELEASE_PUBKEY`（或脚本内固化的 `DEFAULT_RELEASE_PUBKEY`）调用 `botguard-ctl verify-release` 离线校验绑定版本标签的 `checksums.txt.sig`（设置 `BOTGUARD_REQUIRE_SIGNATURE=1` 可强制要求签名校验）。
 
 ### 更换 KEK
 

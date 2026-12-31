@@ -160,9 +160,10 @@ Risk:
 
 # Each solve and verify event also goes onto a per-app Redis queue that the
 # admin console moves into the database (事件 → 检索); the gateway itself never
-# writes the database. Past EventQueueLimit events per app (the console was
-# down, or traffic outruns it) the oldest are dropped and counted. 0 queues
-# nothing.
+# writes events to the database (it only writes botguard_consumed_token for
+# actions that explicitly enable durable_consume). Past EventQueueLimit events
+# per app (the console was down, or traffic outruns it) the oldest are dropped
+# and counted. 0 queues nothing.
 EventQueueLimit: 20000
 
 # Health summary: every minute each gateway writes its request, error-code,

@@ -5,20 +5,25 @@
 | 内容 | 渠道 | 标签 | 安装方式 |
 |---|---|---|---|
 | 服务端（gateway、admin-web、botguard-ctl） | GitHub Releases（tar.gz、deb、rpm）、APT/YUM 软件源、GHCR 镜像 | `vX.Y.Z` | 一键安装脚本，见 [install.md](install.md) |
-| `@botguard/browser` | npm | `browser-vX.Y.Z` | `npm install @botguard/browser` |
-| `@botguard/node` | npm | `node-vX.Y.Z` | `npm install @botguard/node` |
-| `botguard`（Python SDK） | PyPI | `python-vX.Y.Z` | `pip install botguard` |
+| `@botguard/browser` | npm（及 GitHub Releases `.tgz`） | `browser-vX.Y.Z` | `npm install @botguard/browser` |
+| `@botguard/node` | npm（及 GitHub Releases `.tgz`） | `node-vX.Y.Z` | `npm install @botguard/node` |
+| `botguard`（Python SDK） | PyPI（及 GitHub Releases `.whl` / `.tar.gz`） | `python-vX.Y.Z` | `pip install botguard` |
 | `botguard/php-sdk` | Packagist | `php-vX.Y.Z` | `composer require botguard/php-sdk` |
 | `botguard/laravel` | Packagist | `laravel-vX.Y.Z` | `composer require botguard/laravel` |
 | Go SDK 及 gin / go-zero 适配 | Go Modules（直接取本仓库） | `packages/go/vX.Y.Z`、`packages/go/gin/vX.Y.Z`、`packages/go/gozero/vX.Y.Z` | `go get github.com/dkeepersun/BotGuard/packages/go` |
+| `io.botguard:botguard-sdk`（Java 17+ SDK） | GitHub Releases（JAR + `-sources.jar`） | `java-vX.Y.Z` | Maven / Gradle 坐标 `io.botguard:botguard-sdk:X.Y.Z`（见 [`packages/java/README.md`](../packages/java/README.md)） |
 
-服务端的发布步骤见文末「四、服务端发布」，Go SDK 见「五、Go SDK」。下面先是 npm 和 Composer 的包。
+服务端的发布步骤见文末「四、服务端发布」，Go SDK 见「五、Go SDK」，各注册中心的账号与工作流设置见「一、只能由你完成的步骤」。七端 SDK 快速安装汇总：
 
-| 包 | 渠道 | 安装命令 |
+| 包 | 渠道 | 安装命令 / 依赖声明 |
 |---|---|---|
 | `@botguard/browser` | npm | `npm install @botguard/browser` |
+| `@botguard/node` | npm | `npm install @botguard/node` |
+| `botguard`（Python SDK） | PyPI | `pip install botguard` |
 | `botguard/php-sdk` | Packagist | `composer require botguard/php-sdk` |
 | `botguard/laravel` | Packagist | `composer require botguard/laravel` |
+| `packages/go`（及 `gin`、`gozero`） | Go Modules | `go get github.com/dkeepersun/BotGuard/packages/go` |
+| `io.botguard:botguard-sdk` | GitHub Releases（JAR + sources JAR） | Maven `<groupId>io.botguard</groupId><artifactId>botguard-sdk</artifactId><version>0.1.0</version>` / Gradle `implementation("io.botguard:botguard-sdk:0.1.0")` |
 
 另外，不想用 npm 的页面可以直接引用 gateway 托管的脚本，和易盾的 `load.min.js` 一样：`<script src="https://你的gateway/sdk/v1/load.js">`。
 
@@ -35,13 +40,107 @@
 | Go SDK 核心包 | v0.3.0 | 标签在 `d1fbb28` 上。新增 `WithAllowedOrigins` 来源白名单。干净目录 `go get` 并编译验证通过，sum.golang.org 已有记录 |
 | Go SDK gin、go-zero 适配 | v0.2.0 | 与核心包 v0.2.0 同时发布，标签在 `1bffcb5` 上；之后没有改动。仍依赖核心包 v0.2.0，要用来源白名单时在项目里 `go get .../packages/go@v0.3.0`。v0.2.0：中间件默认拒绝需要额外验证的 token（`AllowFallback` 等选项放开），gin 适配在回调后一定中止 |
 
-### 待发布
+### 待发布（v0.9.0 与七端 SDK）
 
-**服务端 v0.9.0**：告警通知（钉钉、飞书、企业微信、通用 Webhook），有新迁移 0011。升级注意事项见 [deploy.md](deploy.md)“从 v0.8.2 升级到 v0.9.0”。
+本轮 `feat/alerts` 合入 `main` 后，服务端与七端 SDK 按以下依赖顺序依次发版（升级说明见 [deploy.md](deploy.md)「从 v0.8.2 升级到 v0.9.0」；所有 SDK 的 GitHub Release **必须带 `--latest=false`**，确保 `releases/latest` 始终指向服务端 `v0.9.0`）：
 
-v0.8.2 只改了服务端，浏览器组件、PHP、Laravel 和 Go SDK 都不需要发新版。
+1. **合入 `main` 前（可选推荐）固化发布包 Ed25519 公钥**：
+   - 在本机生成签名密钥对：
+     ```bash
+     go run ./tools/releasesign keygen -id rel2026
+     ```
+   - 将输出的私钥 `rel2026:<base64>` 写入主仓库 Actions Repository Secret `BOTGUARD_RELEASE_SIGNING_KEY`（并离线备份私钥）：
+     ```bash
+     printf '%s' 'rel2026:<私钥base64>' | gh secret set BOTGUARD_RELEASE_SIGNING_KEY -R dkeepersun/BotGuard
+     ```
+   - 将公钥 `rel2026:<公钥base64>` 填入 `scripts/botguard.sh` 的 `DEFAULT_RELEASE_PUBKEY` 后提交，随本轮改动一并合入 `main`，等待 `main` 上 CI 全部通过后取合并提交号：
+     ```bash
+     git fetch origin
+     SHA=$(git rev-parse origin/main)
+     git log --oneline -1 "$SHA"
+     ```
 
-v0.8.1 这一轮里，Go SDK 只改了注释和文档，不需要发新版；Laravel 包没有改动。
+2. **服务端 `v0.9.0`**（标签 `v0.9.0`，含迁移 `0011`–`0013` 与 `/sdk/v1/` 托管组件 `0.6.0`）：
+   - 运行 `publish` 工作流（自动校验 `main` 的 CI 状态并创建标签），或在本机对 `$SHA` 推标签：
+     ```bash
+     gh workflow run publish.yml -R dkeepersun/BotGuard -f version=v0.9.0
+     # 或在本机打标签推送：
+     # git tag -a v0.9.0 "$SHA" -m "BotGuard v0.9.0" && git push origin v0.9.0
+     ```
+   - 完成后核对 GitHub Release `v0.9.0`（唯一标记为 `Latest` 的 Release，包含各平台包、`checksums.txt`、`checksums.txt.sig` 与 provenance）、GHCR 镜像（`0.9.0`、`0.9`、`latest`）及 `repo` 工作流重建的 APT/YUM 软件源，并在 Release 说明中附上 [deploy.md](deploy.md)「从 v0.8.2 升级到 v0.9.0」的升级要点。
+
+3. **`@botguard/browser` `0.6.0`**（标签 `browser-v0.6.0` → `release-browser.yml` 暂存 → 2FA 批准 → 公开草稿 Release）：
+   ```bash
+   git tag -a browser-v0.6.0 "$SHA" -m "@botguard/browser 0.6.0"
+   git push origin browser-v0.6.0
+   # 等 release-browser.yml 运行结束后，核对工作流摘要里的 shasum 并用 2FA 批准（需 npm >= 11.15.0）：
+   npm stage list @botguard/browser
+   npm stage view <stage-id>
+   npm stage approve <stage-id>
+   # 批准后公开 GitHub Release 草稿（切勿去掉 --latest=false）：
+   gh release edit browser-v0.6.0 --repo dkeepersun/BotGuard --draft=false --latest=false
+   ```
+
+4. **`@botguard/node` `0.1.0`**（首次发布需本机手动 `npm publish`，再绑定 `release-node.yml` Trusted Publisher）：
+   - npm 的 Trusted Publisher 只能在已存在的包上配置，首次发版在本机交互终端完成：
+     ```bash
+     git checkout "$SHA"
+     (cd packages/node && npm test && npm publish --access public)
+     ```
+   - 发布成功后，在 npmjs.com 打开 `@botguard/node` → Settings → Trusted Publisher，绑定 GitHub Actions：仓库 `dkeepersun/BotGuard`、工作流文件 `release-node.yml`、Environment 留空（保持默认只允许 `stage publish`，不要勾 “Allow npm publish”）。
+   - 注意：`0.1.0` 已手动发上 npm 后，不要再补推 `node-v0.1.0` 触发 `npm stage publish`（否则会报版本冲突）；若需同步留存 GitHub Release 离线包，可在 `packages/node` 下 `npm pack` 后执行 `gh release create node-v0.1.0 botguard-node-0.1.0.tgz --repo dkeepersun/BotGuard --target "$SHA" --latest=false --title "@botguard/node 0.1.0"`。**后续 `0.1.1+` 版本**直接推 `node-vX.Y.Z` 标签走 `release-node.yml` → `npm stage approve` → `gh release edit node-vX.Y.Z --repo dkeepersun/BotGuard --draft=false --latest=false`。
+
+5. **`botguard`（Python SDK）`0.1.0`**（先在 pypi.org 配置 Pending Publisher，再推标签 `python-v0.1.0`）：
+   - 登录 pypi.org → Your account → Publishing → **Add a new pending publisher**，填写：PyPI Project Name `botguard`、Owner `dkeepersun`、Repository name `BotGuard`、Workflow name `release-python.yml`（Environment name 留空）。
+   - 保存后推送标签，`release-python.yml` 会跑单测、构建 `.whl` 与 `.tar.gz`、通过 OIDC Trusted Publishing（带 PEP 740 attestation）发布到 PyPI，并自动创建带 `--latest=false` 的 GitHub Release：
+     ```bash
+     git tag -a python-v0.1.0 "$SHA" -m "botguard Python SDK 0.1.0"
+     git push origin python-v0.1.0
+     ```
+
+6. **`io.botguard:botguard-sdk`（Java SDK）`0.1.0`**（推标签 `java-v0.1.0` → `release-java.yml` 生成草稿 Release → 核对后公开）：
+   ```bash
+   git tag -a java-v0.1.0 "$SHA" -m "io.botguard:botguard-sdk 0.1.0"
+   git push origin java-v0.1.0
+   # 等 release-java.yml 构建并通过测试，生成附带 botguard-sdk-0.1.0.jar、-sources.jar 与 .sha256 / checksums.txt 的草稿 Release 后，核对并公开（必须带 --latest=false）：
+   gh release view java-v0.1.0 --repo dkeepersun/BotGuard
+   gh release edit java-v0.1.0 --repo dkeepersun/BotGuard --draft=false --latest=false
+   ```
+
+7. **`botguard/php-sdk` `0.2.0` 与 `botguard/laravel` `0.5.0`**（**必须严格按序**：`laravel` `0.5.0` 依赖 `botguard/php-sdk: ^0.2.0`）：
+   ```bash
+   # 第一步：先推 php-v0.2.0，等 split-php.yml 将 v0.2.0 推到镜像仓库 dkeepersun/botguard-php-sdk，
+   # 并打开 https://packagist.org/packages/botguard/php-sdk 确认 0.2.0 已收录！
+   git tag -a php-v0.2.0 "$SHA" -m "botguard/php-sdk 0.2.0"
+   git push origin php-v0.2.0
+
+   # 第二步：确认 Packagist 已收录 botguard/php-sdk 0.2.0 后，再推 laravel-v0.5.0：
+   git tag -a laravel-v0.5.0 "$SHA" -m "botguard/laravel 0.5.0"
+   git push origin laravel-v0.5.0
+   ```
+
+8. **Go SDK 核心包 `packages/go/v0.4.0` 与适配包 `packages/go/gin/v0.3.0`、`packages/go/gozero/v0.3.0`**（**严格按「五、Go SDK」两步法**）：
+   ```bash
+   # 第一步：对 main 合并提交先推核心包标签 packages/go/v0.4.0，并确认 proxy.golang.org 已可拉取：
+   git cat-file -e "$SHA:packages/go/go.mod"
+   git tag -a packages/go/v0.4.0 "$SHA" -m "BotGuard Go SDK v0.4.0"
+   git push origin packages/go/v0.4.0
+   curl -fsSL https://proxy.golang.org/github.com/dkeepersun/!bot!guard/packages/go/@v/v0.4.0.info
+
+   # 第二步：确认核心包 v0.4.0 可拉取后，单发一个小提交把：
+   #   - packages/go/gin/go.mod 的 require github.com/dkeepersun/BotGuard/packages/go 从 v0.2.0 改为 v0.4.0
+   #   - packages/go/gozero/go.mod 的 require github.com/dkeepersun/BotGuard/packages/go 从 v0.2.0 改为 v0.4.0
+   #   - packages/go/go.work 的 replace github.com/dkeepersun/BotGuard/packages/go 从 v0.2.0 改为 v0.4.0
+   # 并在 packages/go/gin 与 packages/go/gozero 下执行 GOWORK=off go mod tidy 更新 go.sum；
+   # 合入 main 且 CI 通过后，对新合并提交推两个适配包标签：
+   git fetch origin
+   ADAPTER_SHA=$(git rev-parse origin/main)
+   git tag -a packages/go/gin/v0.3.0 "$ADAPTER_SHA" -m "BotGuard Go SDK gin adapter v0.3.0"
+   git tag -a packages/go/gozero/v0.3.0 "$ADAPTER_SHA" -m "BotGuard Go SDK go-zero adapter v0.3.0"
+   git push origin packages/go/gin/v0.3.0 packages/go/gozero/v0.3.0
+   ```
+
+已有发布基础设施状态：
 
 - npm：[@botguard/browser](https://www.npmjs.com/package/@botguard/browser)，组织 `botguard`（所有者 dksun）。Trusted Publisher 已配置（只允许暂存发布）。`release-browser` 工作流改为暂存发布：推标签后版本进入暂存区，要人工批准才公开（见下文 npm 第 4 步）。0.2.1（2026-10-22）是改完后发的第一个版本，整套流程已验证：工作流暂存成功，npm 上暂存的 shasum 与 GitHub Release 的 tgz 一致；在 npmjs.com 的 Staged Packages 页面批准后公开，带 provenance；GitHub Release 以 `--latest=false` 发布，`releases/latest` 仍指向服务端版本。
 - Packagist：[botguard/php-sdk](https://packagist.org/packages/botguard/php-sdk)、[botguard/laravel](https://packagist.org/packages/botguard/laravel)。两个镜像仓库都已装好 Packagist 的 webhook，新标签会自动收录。
@@ -84,7 +183,7 @@ v0.8.1 这一轮里，Go SDK 只改了注释和文档，不需要发新版；Lar
 
 ### 许可证
 
-三个包都采用 MIT（2026-10-22 确定）。仓库根目录和三个包目录各有一份 `LICENSE`：镜像仓库只包含包目录，npm 也只打包包目录里的文件。
+服务端与全部七端 SDK 包均采用 MIT 许可证（2026-10-22 确定）。仓库根目录和各独立打包目录（`packages/browser`、`packages/node`、`packages/python`、`packages/php`、`packages/laravel`、`packages/java`）各有一份 `LICENSE`：镜像仓库与各包注册中心只打包各自包目录里的文件。
 
 ### npm
 
@@ -130,6 +229,47 @@ Packagist 只认仓库根目录的 `composer.json`，所以两个 PHP 包要先�
 6. 发布版本：推送标签 `php-v0.1.0` 和 `laravel-v0.1.0`，工作流会在镜像仓库上打 `v0.1.0` 标签，Packagist 随后收录。**先发 php-sdk，再发 laravel**，因为 laravel 包依赖 `botguard/php-sdk: ^0.1`。
 
 **镜像仓库只读**：所有修改都在主仓库进行，不要直接改镜像仓库。
+
+### `@botguard/node`（npm 首次发布与 Trusted Publisher）
+
+`@botguard/node` 与 `@botguard/browser` 共用 npm 上的 `botguard` 组织，同样采用 **OIDC Trusted Publishing（仅开放暂存发布）**：
+
+1. **首次发布（`0.1.0`）在本机交互终端手动执行**（Trusted Publisher 必须在包已创建后才能绑定）：
+   ```bash
+   cd packages/node && npm test && npm publish --access public
+   ```
+   按提示完成 2FA 验证。
+2. 在 npmjs.com 打开 `@botguard/node` → Settings → Trusted Publisher，选择 GitHub Actions，填写仓库 `dkeepersun/BotGuard`、工作流文件 `release-node.yml`，Environment 留空；权限保持默认的**暂存发布**（`stage publish`），不要勾选 “Allow npm publish”。
+3. 后续版本（`0.1.1+`）：更新 `packages/node/package.json` 的 `version` 并合入 `main`，在合并提交上推送标签 `node-vX.Y.Z`。`release-node.yml` 会核对版本号、跑 `npm test`、`npm pack` 打一次包，同时执行 `npm stage publish --provenance --access public` 并创建附带同一 `.tgz` 与 `.sha256` 的草稿 GitHub Release（`--draft --latest=false`）。核对无误后在本机批准并公开 Release：
+   ```bash
+   npm stage list @botguard/node
+   npm stage view <stage-id>     # 核对版本与工作流摘要打印的 shasum 一致
+   npm stage approve <stage-id>
+   gh release edit node-vX.Y.Z --repo dkeepersun/BotGuard --draft=false --latest=false
+   ```
+
+### PyPI（`botguard` Python SDK Trusted Publishing）
+
+Python SDK 使用 PyPI 的 **OIDC Trusted Publishing**（`pypa/gh-action-pypi-publish`，自动附带 PEP 740 构建来源证明），仓库中不保存任何长期 PyPI API Token：
+
+1. **首次发版前预注册 Pending Publisher**（无需先手动传包）：登录 pypi.org → Account settings → Publishing → **Add a new pending publisher**，填写：
+   - PyPI Project Name：`botguard`
+   - Owner：`dkeepersun`
+   - Repository name：`BotGuard`
+   - Workflow name：`release-python.yml`
+   - Environment name：留空
+2. 发布版本：确认 `packages/python/pyproject.toml` 中的 `version` 已合入 `main` 且 CI 通过，在合并提交上推标签 `python-vX.Y.Z`。`release-python.yml` 会校验标签与 `pyproject.toml` 版本一致、运行单元测试、构建 `.whl` 与 `.tar.gz`、直接发布到 PyPI（首次发布后 Pending Publisher 自动转为正式 Trusted Publisher），并创建带同一批构建产物和 `checksums.txt` 的 GitHub Release（固定 `--latest=false`）。
+
+### Java SDK（`release-java` 工作流）
+
+`io.botguard:botguard-sdk`（Java 17+ 零运行时依赖 SDK）通过 `.github/workflows/release-java.yml` 构建并发布到 GitHub Releases（无需在仓库中配置额外密钥；后续若需同步到 Maven Central / Sonatype Central Portal，再另行配置 GPG 与 Portal 凭证）：
+
+1. 确认 `packages/java/pom.xml` 的 `<version>` 已合入 `main` 且 CI（Java 17 / 21 矩阵）通过，在合并提交上推标签 `java-vX.Y.Z`。
+2. `release-java.yml` 会核对标签与 `pom.xml` 版本一致、运行 `./packages/java/test.sh`、执行 `mvn -B -f packages/java/pom.xml package` 打包 `botguard-sdk-X.Y.Z.jar` 与 `botguard-sdk-X.Y.Z-sources.jar`，生成各自的 `.sha256` 和 `checksums.txt`，并创建草稿 GitHub Release（`--draft --latest=false`）。
+3. 核对草稿 Release 中的构建产物与 SHA-256 无误后，公开该 Release（**必须保留 `--latest=false`**，以免覆盖服务端的 `releases/latest`）：
+   ```bash
+   gh release edit java-vX.Y.Z --repo dkeepersun/BotGuard --draft=false --latest=false
+   ```
 
 ## 二、发布前验证（已完成，见 docs/validation.md）
 
