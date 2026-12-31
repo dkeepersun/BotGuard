@@ -74,3 +74,12 @@ func TestGenerate(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkGenerate(b *testing.B) {
+	r := rand.New(rand.NewPCG(9, 11))
+	for b.Loop() {
+		if _, err := Generate(r, imagegen.Source{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

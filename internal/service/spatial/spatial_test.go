@@ -85,3 +85,12 @@ func TestGenerate(t *testing.T) {
 		_ = os.WriteFile(dir+"/spatial.txt", []byte(p.Prompt), 0o644)
 	}
 }
+
+func BenchmarkGenerate(b *testing.B) {
+	r := rand.New(rand.NewPCG(7, 9))
+	for b.Loop() {
+		if _, err := Generate(r, imagegen.Source{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

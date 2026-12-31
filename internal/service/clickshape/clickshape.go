@@ -224,8 +224,15 @@ func draw(img *image.RGBA, o object) {
 		poly(func(s float64) [][2]float64 { return starPoints(o, s) })
 	case circle:
 		x0, y0, x1, y1 := box(1.2)
-		imagegen.FillShape(img, x0, y0, x1, y1, outline, 0.9, func(x, y float64) bool { return math.Hypot(x-o.x, y-o.y) <= o.r+2.5 })
-		imagegen.FillShape(img, x0, y0, x1, y1, o.color.c, 1, func(x, y float64) bool { return math.Hypot(x-o.x, y-o.y) <= o.r })
+		or2, ir2 := (o.r+2.5)*(o.r+2.5), o.r*o.r
+		imagegen.FillShape(img, x0, y0, x1, y1, outline, 0.9, func(x, y float64) bool {
+			dx, dy := x-o.x, y-o.y
+			return dx*dx+dy*dy <= or2
+		})
+		imagegen.FillShape(img, x0, y0, x1, y1, o.color.c, 1, func(x, y float64) bool {
+			dx, dy := x-o.x, y-o.y
+			return dx*dx+dy*dy <= ir2
+		})
 	case dice:
 		// A square inscribed in the bounding circle, with white pips.
 		sq := o
@@ -234,11 +241,15 @@ func draw(img *image.RGBA, o object) {
 		half := o.r / math.Sqrt2
 		sin, cos := math.Sincos(o.rot)
 		pipR := math.Max(3, half*0.22)
+		pipR2 := pipR * pipR
 		for _, p := range pips[o.dots] {
 			px, py := p[0]*half, p[1]*half
 			cx, cy := o.x+px*cos-py*sin, o.y+px*sin+py*cos
 			imagegen.FillShape(img, int(cx-pipR-1), int(cy-pipR-1), int(cx+pipR)+2, int(cy+pipR)+2, color.RGBA{255, 255, 255, 255}, 1,
-				func(x, y float64) bool { return math.Hypot(x-cx, y-cy) <= pipR })
+				func(x, y float64) bool {
+					dx, dy := x-cx, y-cy
+					return dx*dx+dy*dy <= pipR2
+				})
 		}
 	}
 }
@@ -287,9 +298,11 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 			}
 		}
 		imagegen.Clutter(r, bg, false)
+		fg := imagegen.NewLayer(Width, Height)
 		for _, o := range objs {
-			draw(bg, o)
+			draw(fg, o)
 		}
+		imagegen.CompositeWarped(r, bg, fg, 2.2)
 		imagegen.Finish(r, bg)
 		url, err := imagegen.JPEG(r, bg)
 		if err != nil {

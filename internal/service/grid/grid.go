@@ -92,6 +92,12 @@ func Check(p Puzzle, clicks [][3]float64, movesBetween []int, input string) stri
 	return click.Rhythm(clicks, movesBetween, input)
 }
 
+// FittsSuspicious checks downsampled pointer path telemetry for a multi-cell
+// grid click sequence using click.FittsSuspicious.
+func FittsSuspicious(clicks [][3]float64, path [][3]float64, input string) bool {
+	return click.FittsSuspicious(clicks, path, input)
+}
+
 // Cell returns cell i's rectangle in image pixels.
 func Cell(width, height, rows, cols, i int) (x0, y0, x1, y1 float64) {
 	cw, ch := float64(width)/float64(cols), float64(height)/float64(rows)

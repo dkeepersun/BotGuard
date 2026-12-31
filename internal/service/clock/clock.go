@@ -225,9 +225,11 @@ func generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, []face, error) {
 		imagegen.Clutter(r, bg, true)
 		// Hairlines stay under the faces, where they cannot pass for a hand.
 		imagegen.Hairlines(r, bg)
+		fg := imagegen.NewLayer(Width, Height)
 		for _, f := range faces {
-			drawFace(r, bg, f)
+			drawFace(r, fg, f)
 		}
+		imagegen.CompositeWarped(r, bg, fg, 1.6)
 		imagegen.Perturb(r, bg)
 		url, err := imagegen.JPEG(r, bg)
 		if err != nil {
@@ -283,15 +285,21 @@ func polar(f face, deg, d float64) [2]float64 {
 
 func drawFace(r *rand.Rand, img *image.RGBA, f face) {
 	shadow := color.RGBA{0, 0, 0, 255}
+	sr2 := (f.r + 1) * (f.r + 1)
 	imagegen.FillShape(img, int(f.x-f.r-4), int(f.y-f.r-4), int(f.x+f.r+6), int(f.y+f.r+6), shadow, 0.18, func(x, y float64) bool {
-		return math.Hypot(x-f.x-1.5, y-f.y-2) <= f.r+1
+		dx, dy := x-f.x-1.5, y-f.y-2
+		return dx*dx+dy*dy <= sr2
 	})
 	rimW := 2 + r.Float64()*2.5
+	rr2 := f.r * f.r
 	imagegen.FillShape(img, int(f.x-f.r-2), int(f.y-f.r-2), int(f.x+f.r+3), int(f.y+f.r+3), f.rim, 1, func(x, y float64) bool {
-		return math.Hypot(x-f.x, y-f.y) <= f.r
+		dx, dy := x-f.x, y-f.y
+		return dx*dx+dy*dy <= rr2
 	})
+	ir2 := (f.r - rimW) * (f.r - rimW)
 	imagegen.FillShape(img, int(f.x-f.r), int(f.y-f.r), int(f.x+f.r+1), int(f.y+f.r+1), f.fill, 0.96, func(x, y float64) bool {
-		return math.Hypot(x-f.x, y-f.y) <= f.r-rimW
+		dx, dy := x-f.x, y-f.y
+		return dx*dx+dy*dy <= ir2
 	})
 	ink := f.hand
 	inner := f.r - rimW
