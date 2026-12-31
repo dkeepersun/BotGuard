@@ -1,0 +1,454 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"math"
+	"math/rand/v2"
+	"slices"
+
+	"github.com/dkeepersun/BotGuard/internal/domain"
+	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
+	"github.com/dkeepersun/BotGuard/internal/service/slider"
+)
+
+// HeuristicSolver implements fast, deterministic offline classical CV and
+// chance baselines across all 11 interactive kinds using ONLY public puzzle
+// images and render geometry (zero access to GroundTruth, zero API keys).
+type HeuristicSolver struct {
+	Seed uint64
+}
+
+func (h *HeuristicSolver) Name() string  { return "heuristic" }
+func (h *HeuristicSolver) Model() string { return "classical-cv-baseline-v1" }
+
+func (h *HeuristicSolver) Solve(_ context.Context, s Sample) (SolverResponse, error) {
+	switch {
+	case s.Kind == domain.KindSlider:
+		x, err := solveSliderHeuristic(s)
+		if err != nil {
+			return SolverResponse{}, err
+		}
+		b, _ := json.Marshal(struct {
+			X int `json:"x"`
+		}{X: x})
+		return SolverResponse{RawText: string(b)}, nil
+
+	case s.Kind == domain.KindRotate:
+		deg, err := solveRotateHeuristic(s)
+		if err != nil {
+			return SolverResponse{}, err
+		}
+		b, _ := json.Marshal(struct {
+			Degrees float64 `json:"degrees"`
+		}{Degrees: math.Round(deg*10) / 10})
+		return SolverResponse{RawText: string(b)}, nil
+
+	case s.Kind == domain.KindJigsaw:
+		pair, err := solveJigsawHeuristic(s)
+		if err != nil {
+			return SolverResponse{}, err
+		}
+		b, _ := json.Marshal(struct {
+			Swap [2]int `json:"swap"`
+		}{Swap: pair})
+		return SolverResponse{RawText: string(b)}, nil
+
+	case domain.ClickKind(s.Kind):
+		clicks := solveClickHeuristic(h.Seed, s)
+		b, _ := json.Marshal(struct {
+			Clicks [][2]float64 `json:"clicks"`
+		}{Clicks: clicks})
+		return SolverResponse{RawText: string(b)}, nil
+
+	case domain.GridKind(s.Kind):
+		cells := solveGridHeuristic(h.Seed, s)
+		b, _ := json.Marshal(struct {
+			Cells []int `json:"cells"`
+		}{Cells: cells})
+		return SolverResponse{RawText: string(b)}, nil
+
+	default:
+		return SolverResponse{}, fmt.Errorf("heuristic: unsupported kind %q", s.Kind)
+	}
+}
+
+func pixelLuma(img *image.RGBA, x, y int) float64 {
+	i := img.PixOffset(x, y)
+	return 0.299*float64(img.Pix[i]) + 0.587*float64(img.Pix[i+1]) + 0.114*float64(img.Pix[i+2])
+}
+
+// solveSliderHeuristic runs a 2-stage classical vision probe:
+//  1. Extracts the opaque mask of the 56x56 piece PNG and locates slider.Decoys+1
+//     (3) non-overlapping slot candidates on row PieceY whose interior differs
+//     most in mean luma from a 3..6 px ring around the mask.
+//  2. Ranks those candidates by piece-to-surroundings RGB+luma boundary
+//     continuity across the slot seam (4 px offset).
+func solveSliderHeuristic(s Sample) (int, error) {
+	bgImg, _, err := decodeDataURLImage(s.RawBackgroundDataURL)
+	if err != nil {
+		return 0, fmt.Errorf("decode slider bg: %w", err)
+	}
+	pcImg, _, err := decodeDataURLImage(s.RawOverlayDataURL)
+	if err != nil {
+		return 0, fmt.Errorf("decode slider piece: %w", err)
+	}
+	bg := toRGBAImage(bgImg)
+	piece := toRGBAImage(pcImg)
+
+	pw, ph := piece.Rect.Dx(), piece.Rect.Dy()
+	var mask [][2]int
+	inMask := make(map[[2]int]bool, pw*ph)
+	for y := range ph {
+		for x := range pw {
+			if piece.Pix[piece.PixOffset(x, y)+3] > 128 {
+				pt := [2]int{x, y}
+				mask = append(mask, pt)
+				inMask[pt] = true
+			}
+		}
+	}
+	if len(mask) == 0 {
+		return s.Width / 2, nil
+	}
+
+	var ring [][2]int
+	for py := -6; py < ph+6; py++ {
+		for px := -6; px < pw+6; px++ {
+			if inMask[[2]int{px, py}] {
+				continue
+			}
+			d := 99
+			for _, p := range mask {
+				cheb := max(absInt(p[0]-px), absInt(p[1]-py))
+				if cheb < d {
+					d = cheb
+				}
+			}
+			if d >= 3 && d <= 6 {
+				ring = append(ring, [2]int{px, py})
+			}
+		}
+	}
+
+	w, h := bg.Rect.Dx(), bg.Rect.Dy()
+	maxX := w - pw
+	if maxX <= 0 {
+		return 0, nil
+	}
+	contrast := make([]float64, maxX)
+	for x := range maxX {
+		var sin, sout float64
+		var nin, nout int
+		for _, p := range mask {
+			qx, qy := x+p[0], s.PieceY+p[1]
+			if qx >= 0 && qy >= 0 && qx < w && qy < h {
+				sin += pixelLuma(bg, qx, qy)
+				nin++
+			}
+		}
+		for _, p := range ring {
+			qx, qy := x+p[0], s.PieceY+p[1]
+			if qx >= 0 && qy >= 0 && qx < w && qy < h {
+				sout += pixelLuma(bg, qx, qy)
+				nout++
+			}
+		}
+		if nin > 0 && nout > 0 {
+			contrast[x] = math.Abs(sin/float64(nin) - sout/float64(nout))
+		}
+	}
+
+	candCount := slider.Decoys + 1
+	cands := make([]int, 0, candCount)
+	for range candCount {
+		best := -1
+		for x := pw + 8; x < maxX-4; x++ {
+			clear := true
+			for _, prev := range cands {
+				if absInt(x-prev) < pw {
+					clear = false
+					break
+				}
+			}
+			if clear && (best < 0 || contrast[x] > contrast[best]) {
+				best = x
+			}
+		}
+		if best < 0 {
+			break
+		}
+		cands = append(cands, best)
+	}
+	if len(cands) == 0 {
+		return w / 2, nil
+	}
+
+	const depth = 4
+	bestX := cands[0]
+	bestErr := math.Inf(1)
+	for _, cx := range cands {
+		sumErr := 0.0
+		n := 0
+		for _, p := range mask {
+			for _, dir := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+				if inMask[[2]int{p[0] + dir[0], p[1] + dir[1]}] {
+					continue
+				}
+				out := [2]int{p[0] + depth*dir[0], p[1] + depth*dir[1]}
+				inner := [2]int{p[0] - (depth+1)*dir[0], p[1] - (depth+1)*dir[1]}
+				if inMask[out] || !inMask[inner] {
+					continue
+				}
+				bx, by := cx+out[0], s.PieceY+out[1]
+				if bx < 0 || by < 0 || bx >= w || by >= h {
+					continue
+				}
+				sumErr += math.Abs(pixelLuma(piece, inner[0], inner[1]) - pixelLuma(bg, bx, by))
+				n++
+			}
+		}
+		if n > 0 {
+			avg := sumErr / float64(n)
+			if avg < bestErr {
+				bestErr = avg
+				bestX = cx
+			}
+		}
+	}
+	return bestX, nil
+}
+
+// solveRotateHeuristic probes normalized per-channel RGB angular profiles just
+// inside the disc boundary vs just outside the blanked rim across all 360 degrees.
+func solveRotateHeuristic(s Sample) (float64, error) {
+	bgImg, _, err := decodeDataURLImage(s.RawBackgroundDataURL)
+	if err != nil {
+		return 0, fmt.Errorf("decode rotate bg: %w", err)
+	}
+	dcImg, _, err := decodeDataURLImage(s.RawOverlayDataURL)
+	if err != nil {
+		return 0, fmt.Errorf("decode rotate disc: %w", err)
+	}
+	bg := toRGBAImage(bgImg)
+	disc := toRGBAImage(dcImg)
+
+	const samples = 360
+	R := float64(s.Radius)
+	half := float64(disc.Rect.Dx()) / 2.0
+
+	var outer, inner [3][samples]float64
+	for m := range samples {
+		rad := float64(m) * math.Pi / 180.0
+		cosA, sinA := math.Cos(rad), math.Sin(rad)
+
+		// Sample outside the 4 px feathered rim on background and inside the
+		// 6.5 px inner blur/ring on the disc.
+		ox1, oy1 := float64(s.CX)+(R+5.0)*cosA, float64(s.CY)+(R+5.0)*sinA
+		ox2, oy2 := float64(s.CX)+(R+7.0)*cosA, float64(s.CY)+(R+7.0)*sinA
+		ix1, iy1 := half+(R-6.5)*cosA, half+(R-6.5)*sinA
+		ix2, iy2 := half+(R-8.5)*cosA, half+(R-8.5)*sinA
+
+		o1 := sampleRGBClamped(bg, ox1, oy1)
+		o2 := sampleRGBClamped(bg, ox2, oy2)
+		i1 := sampleRGBClamped(disc, ix1, iy1)
+		i2 := sampleRGBClamped(disc, ix2, iy2)
+		for c := range 3 {
+			outer[c][m] = 0.5 * (o1[c] + o2[c])
+			inner[c][m] = 0.5 * (i1[c] + i2[c])
+		}
+	}
+
+	zNormalize := func(arr *[samples]float64) {
+		var mean, sq float64
+		for _, v := range arr {
+			mean += v
+		}
+		mean /= samples
+		for _, v := range arr {
+			d := v - mean
+			sq += d * d
+		}
+		sd := math.Sqrt(math.Max(1e-6, sq/samples))
+		for i, v := range arr {
+			arr[i] = (v - mean) / sd
+		}
+	}
+	for c := range 3 {
+		zNormalize(&outer[c])
+		zNormalize(&inner[c])
+	}
+
+	bestDeg := 0
+	bestCorr := math.Inf(-1)
+	for deg := range samples {
+		corr := 0.0
+		for m := range samples {
+			// Rotating the disc clockwise by deg places disc angle (m - deg) at screen angle m.
+			dm := (m - deg + samples) % samples
+			for c := range 3 {
+				corr += outer[c][m] * inner[c][dm]
+			}
+		}
+		if corr > bestCorr {
+			bestCorr = corr
+			bestDeg = deg
+		}
+	}
+	return float64(bestDeg), nil
+}
+
+func sampleRGBClamped(img *image.RGBA, x, y float64) [3]float64 {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	ix := min(w-1, max(0, int(math.Round(x))))
+	iy := min(h-1, max(0, int(math.Round(y))))
+	off := img.PixOffset(ix, iy)
+	return [3]float64{float64(img.Pix[off]), float64(img.Pix[off+1]), float64(img.Pix[off+2])}
+}
+
+// solveJigsawHeuristic evaluates all 28 unordered tile swap pairs in the 2x4
+// grid and selects the swap that minimizes internal tile-border L1 RGB seam cost.
+func solveJigsawHeuristic(s Sample) ([2]int, error) {
+	rawImg, _, err := decodeDataURLImage(s.ImageDataURL)
+	if err != nil {
+		return [2]int{0, 1}, fmt.Errorf("decode jigsaw image: %w", err)
+	}
+	img := toRGBAImage(rawImg)
+	rows, cols := s.Rows, s.Cols
+	if rows <= 0 || cols <= 0 {
+		rows, cols = jigsaw.Rows, jigsaw.Cols
+	}
+	tileW, tileH := img.Rect.Dx()/cols, img.Rect.Dy()/rows
+	nTiles := rows * cols
+
+	// Precompute horizontal seam cost hCost[leftTile][rightTile] and vertical
+	// seam cost vCost[topTile][bottomTile] at 1 px border and 3 px inset.
+	hCost := make([][]float64, nTiles)
+	vCost := make([][]float64, nTiles)
+	for i := range nTiles {
+		hCost[i] = make([]float64, nTiles)
+		vCost[i] = make([]float64, nTiles)
+	}
+
+	for a := range nTiles {
+		ax, ay := (a%cols)*tileW, (a/cols)*tileH
+		for b := range nTiles {
+			bx, by := (b%cols)*tileW, (b/cols)*tileH
+			var hs float64
+			for y := 4; y < tileH-4; y++ {
+				i1 := img.PixOffset(ax+tileW-1, ay+y)
+				j1 := img.PixOffset(bx, by+y)
+				i3 := img.PixOffset(ax+tileW-3, ay+y)
+				j3 := img.PixOffset(bx+2, by+y)
+				for c := range 3 {
+					hs += 0.4*math.Abs(float64(img.Pix[i1+c])-float64(img.Pix[j1+c])) +
+						0.6*math.Abs(float64(img.Pix[i3+c])-float64(img.Pix[j3+c]))
+				}
+			}
+			hCost[a][b] = hs / float64(tileH-8)
+
+			var vs float64
+			for x := 4; x < tileW-4; x++ {
+				i1 := img.PixOffset(ax+x, ay+tileH-1)
+				j1 := img.PixOffset(bx+x, by)
+				i3 := img.PixOffset(ax+x, ay+tileH-3)
+				j3 := img.PixOffset(bx+x, by+2)
+				for c := range 3 {
+					vs += 0.4*math.Abs(float64(img.Pix[i1+c])-float64(img.Pix[j1+c])) +
+						0.6*math.Abs(float64(img.Pix[i3+c])-float64(img.Pix[j3+c]))
+				}
+			}
+			vCost[a][b] = vs / float64(tileW-8)
+		}
+	}
+
+	perm := make([]int, nTiles)
+	bestPair := [2]int{0, 1}
+	bestScore := math.Inf(1)
+	for a := 0; a < nTiles; a++ {
+		for b := a + 1; b < nTiles; b++ {
+			for k := range nTiles {
+				perm[k] = k
+			}
+			perm[a], perm[b] = perm[b], perm[a]
+
+			total := 0.0
+			for r := range rows {
+				for c := range cols - 1 {
+					left := perm[r*cols+c]
+					right := perm[r*cols+c+1]
+					total += hCost[left][right]
+				}
+			}
+			for r := range rows - 1 {
+				for c := range cols {
+					top := perm[r*cols+c]
+					bot := perm[(r+1)*cols+c]
+					total += vCost[top][bot]
+				}
+			}
+			if total < bestScore {
+				bestScore = total
+				bestPair = [2]int{a, b}
+			}
+		}
+	}
+	return bestPair, nil
+}
+
+// solveClickHeuristic provides a deterministic non-overlapping layout guessing
+// baseline using only public image dimensions and TargetCount.
+func solveClickHeuristic(seed uint64, s Sample) [][2]float64 {
+	rng := rand.New(rand.NewPCG(seed^hashKindSalt(s.ID), uint64(s.Index+1)*0x517cc1b727220a95))
+	n := max(1, s.Targets)
+	marginX := min(24.0, float64(s.Width)*0.15)
+	marginY := min(24.0, float64(s.Height)*0.15)
+	spanX := math.Max(1, float64(s.Width)-2*marginX)
+	spanY := math.Max(1, float64(s.Height)-2*marginY)
+
+	clicks := make([][2]float64, 0, n)
+	for len(clicks) < n {
+		var pt [2]float64
+		for try := range 40 {
+			pt = [2]float64{
+				math.Round((marginX+rng.Float64()*spanX)*10) / 10,
+				math.Round((marginY+rng.Float64()*spanY)*10) / 10,
+			}
+			ok := true
+			for _, prev := range clicks {
+				if math.Hypot(pt[0]-prev[0], pt[1]-prev[1]) < 34 && try < 39 {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				break
+			}
+		}
+		clicks = append(clicks, pt)
+	}
+	return clicks
+}
+
+// solveGridHeuristic provides a deterministic subset-guessing baseline across
+// the public Rows x Cols grid.
+func solveGridHeuristic(seed uint64, s Sample) []int {
+	rng := rand.New(rand.NewPCG(seed^hashKindSalt(s.ID), uint64(s.Index+1)*0x94d049bb133111eb))
+	total := s.Rows * s.Cols
+	if total <= 0 {
+		return []int{0}
+	}
+	k := min(total, 2+rng.IntN(2))
+	perm := rng.Perm(total)[:k]
+	slices.Sort(perm)
+	return perm
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

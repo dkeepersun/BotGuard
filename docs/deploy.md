@@ -52,6 +52,10 @@ sudo botguard restart              # 重启全部；restart gateway 只重启一
 sudo botguard stop / start
 botguard logs gateway -n 300 -f    # 查看日志
 sudo botguard ctl app list         # 执行任意 botguard-ctl 命令，自动加载 botguard.env
+sudo botguard ctl action set -app app_xxx -action transfer -require-intent -durable-consume
+sudo botguard ctl policy save -app app_xxx -note "上线前基线策略"
+sudo botguard ctl policy list -app app_xxx
+sudo botguard ctl policy rollback -app app_xxx -id 1
 sudo botguard ctl admin reset-password -username admin
 ```
 
@@ -66,7 +70,7 @@ journalctl -u botguard-gateway -f
 
 `status` 中 `/readyz` 返回的状态：`ready` 表示正常；`store_unavailable` 表示数据库或 Redis 不可用；`schema_outdated` 表示库结构比程序旧（MySQL 部署忘记迁移）。
 
-数据和日志不会无限增长：管理后台每小时清理过期的审计日志和已失效的密钥对，Redis 中的数据都会自动过期，日志由 journald 轮转。
+数据和日志不会无限增长：管理后台每小时清理过期的审计日志、已失效的密钥对及 `botguard_consumed_token` 中已过期的核验账本记录（也可手动执行 `sudo botguard ctl data purge`），Redis 中的数据都会自动过期，日志由 journald 轮转。
 
 ### 备份与恢复
 
@@ -224,7 +228,17 @@ v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
 3. **信号轮换封装与未封装加分（`Risk.UnsealedSignalsScore`）**：gateway 托管的 `/sdk/v1/signals.js` 会按小时派生轮换密钥对浏览器信号加密认证（`signals_sealed`）。`Risk.UnsealedSignalsScore` 默认 `0`（兼容 npm 静态打包的明文 `signals`）；当业务页统一加载 `/sdk/v1/` 脚本时可设为 `30`，使直接发明文 JSON 信号的脚本命中 `UNSEALED_SIGNALS`。
 4. **告警 Webhook 默认拦截内网地址（`Alert.AllowPrivateWebhook`）**：通用 Webhook 渠道默认拒绝发往回环、私网（RFC1918 / IPv6 ULA）与 CGNAT 地址以防止 SSRF；如果告警接收服务部署在公司内网，请在 `admin-web.yaml` 中显式设置 `Alert.AllowPrivateWebhook: true`（链路本地与云元数据网段 `169.254.0.0/16`、`fe80::/10` 始终禁止）。
 5. **新的抗 AI 与网络原因码**：`WORKER_MISMATCH`、`CLIENT_HINTS_MISMATCH`、`TLS_UA_MISMATCH`（需可信代理透传 `X-BG-TLS-Fingerprint`，见下文「前置 nginx」）、`UNSEALED_SIGNALS`、`CLICK_PATH_SUSPICIOUS`、`IP_ALLOWLISTED`，以及核验请求传入 `client_ip` 且与解题网段不同时的 `VERIFY_IP_CHANGED`。
-6. **新增 Node.js 与 Python 官方服务端 SDK 及发布包 Ed25519 验签**：新增 `@botguard/node`、`botguard`（Python），后台「接入代码」页同步提供全部后端语言示例；`botguard upgrade` 支持通过 `/etc/botguard/release-pubkey` 或 `BOTGUARD_RELEASE_PUBKEY` 调用 `botguard-ctl verify-release` 校验绑定版本号的 `checksums.txt.sig`。
+6. **新增 Node.js、Python 与 Java 17+ 官方服务端 SDK 及发布包 Ed25519 验签**：新增 `@botguard/node`、`botguard`（Python）与 `io.botguard:botguard-sdk`（`packages/java`，零第三方运行时依赖），后台「接入代码」页同步提供全部后端语言示例；`botguard upgrade` 支持通过 `/etc/botguard/release-pubkey` 或 `BOTGUARD_RELEASE_PUBKEY` 调用 `botguard-ctl verify-release` 校验绑定版本号的 `checksums.txt.sig`。
+7. **迁移 0013（预签发业务意图绑定、持久化防双花账本与策略版本快照回滚）**：
+   - 库结构扩展：`botguard_app_action` 新增 `require_intent` 与 `durable_consume` 列（默认均为关闭 `0`，不影响现有应用），并新增 `botguard_policy_snapshot` 与 `botguard_consumed_token` 两张表。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
+   - **强制业务意图绑定（`-require-intent`）**：可在后台应用 action 设置或执行 `sudo botguard ctl action set -app <app_key> -action <名称> -require-intent`（关闭传 `-require-intent=false`）开启。开启后前端必须携带业务后端 `signIntent` 离线签发的 `bgi1` 票据请求 `/v1/challenges`，且后端 `/v1/verify` 必须核对同一业务主体（`intent` / `intent_hash`），否则拒绝（`403 INTENT_REQUIRED` / `200 INTENT_MISMATCH`）。
+   - **持久化防双花核验账本（`-durable-consume`）**：可在后台或执行 `sudo botguard ctl action set -app <app_key> -action <名称> -durable-consume` 按 action 开启。开启后 `/v1/verify` 通过 `botguard_consumed_token` 闭合 Redis 主从异步复制故障切换时的重放窗口；注意 MySQL 部署若为此类 action 开启了 `durable_consume`，`gateway` 所用数据库账号需具备对 `botguard_consumed_token` 的读写权限（全部 action 保持默认关闭时 `gateway` 仍不写数据库）。
+   - **策略版本快照与一键回滚（`policy save|list|rollback`）**：修改风控阈值、来源、action 或 IP 名单前后，可在管理后台「名单与风控 → 策略版本快照与回滚」或命令行保存快照并一键回滚（每个应用保留最近 50 份快照，回滚时单事务自动生成 `回滚前自动快照`、递增策略版本并写入审计日志）：
+     ```bash
+     sudo botguard ctl policy save -app app_xxx -note "大促风控收紧前"
+     sudo botguard ctl policy list -app app_xxx
+     sudo botguard ctl policy rollback -app app_xxx -id 3
+     ```
 
 ### 更换 KEK
 
