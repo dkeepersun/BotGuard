@@ -31,7 +31,7 @@ class VerifyOutcomeFixturesTests(unittest.TestCase):
         )
         suite = json.loads(fixture_path.read_text(encoding="utf-8"))
         self.assertEqual(suite["version"], "v1")
-        self.assertGreaterEqual(len(suite["cases"]), 20)
+        self.assertGreaterEqual(len(suite["cases"]), 33)
 
         state: dict[str, Any] = {
             "status": 200,

@@ -159,6 +159,29 @@ guard := botguard.NewGuard(client, "login",
 - gin 适配包提供 `botguardgin.ClientIP()`，直接把按 `Engine.SetTrustedProxies` 解析出的 `c.ClientIP()` 传给 `Guard`：`botguardgin.Protect(guard, botguardgin.ClientIP())`。
 - 移动用户可能在 Wi-Fi 与蜂窝网络之间切换，所以跨网段**默认不加入 `StepUp()`**；不开启 `RejectIPChange()` 时，处理器里也可以通过 `res.IPChanged()` 自行判断。
 
+### 业务意图预签发绑定（`SignIntent` / `WithIntentExtractor`）
+
+对转账、发短信、关键下单等接口，服务端可以在渲染页面或准备业务动作前，离线预签发一张 `bgi1` 意图凭证交给前端 `<botguard-widget intent="...">`，并在 `/v1/verify` 时校验同一个业务主体（账号、手机号、订单金额摘要），防止“解 A 题提 B 单”的跨主体代答中继。原始敏感信息在本地经 `HashIntent`（SHA-256）杂凑后仅发送 `intent_hash`，不会离开业务服务器：
+
+```go
+// 1. 离线预签发 bgi1 凭证（默认推荐 botguard.DefaultIntentTTL = 5*time.Minute，范围 1s–24h）
+ticket, err := client.SignIntent("transfer", "order:20260001:amount:9900", botguard.DefaultIntentTTL)
+
+// 2. 直接核验（也可传预计算好的 VerifyRequest.IntentHash；两者为空时完全省略 intent_hash 字段）
+res, err := client.VerifyTokenWithIntent(ctx, token, "transfer", "order:20260001:amount:9900")
+// 若凭证绑定的意图与核验意图不一致，网关返回 Passed=false, Reason=botguard.ReasonIntentMismatch ("INTENT_MISMATCH")
+
+// 3. 中间件自动提取业务主体（net/http、botguardgin.WithIntentExtractor、botguardgozero.WithIntentExtractor 均支持）
+guard := botguard.NewGuard(client, "login",
+	botguard.WithIntentExtractor(func(r *http.Request) string {
+		if u := r.PostFormValue("username"); u != "" {
+			return "user:" + u
+		}
+		return ""
+	}),
+)
+```
+
 ## 本地校验
 
 发请求前 SDK 先在本地检查格式（与网关规则一致），不合格的不发网络请求：
@@ -170,6 +193,7 @@ guard := botguard.NewGuard(client, "login",
 | app_key | `[A-Za-z0-9_-]`，8–64 字符 | 同上 |
 | request_id | `[A-Za-z0-9_-]`，1–64 字符 | 同上 |
 | client_ip（可选） | 为空（不发送），或不含端口的合法 IPv4 / IPv6 地址（≤ 64 字符） | 同上 |
+| intent / intent_hash（可选，二选一） | `Intent` 为 1–512 字节合法 UTF-8（不裁剪空白）；`IntentHash` 为 64 位小写十六进制 SHA-256；同时传入非空值或超长时本地拦截 | 同上 |
 
 ## 错误分类与重试
 

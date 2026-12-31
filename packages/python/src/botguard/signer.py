@@ -7,7 +7,42 @@ import re
 import secrets
 import time
 
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+from .exceptions import CallerError
+
+MAX_INTENT_SUBJECT_BYTES = 512
+INTENT_HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_HEX64_RE = INTENT_HASH_PATTERN
+
+
+def hash_intent(subject: str) -> str:
+    """Computes the 64-character lowercase hex SHA-256 digest of subject's exact
+    UTF-8 bytes (without trimming whitespace).
+
+    Empty strings, non-strings, lone UTF-16 surrogates, or strings exceeding 512
+    UTF-8 bytes raise CallerError with code='INVALID_REQUEST'.
+    """
+    if not isinstance(subject, str) or len(subject) == 0:
+        raise CallerError(
+            "BotGuard intent subject 格式错误：应为 1–512 字节的合法 UTF-8 字符串",
+            status=0,
+            code="INVALID_REQUEST",
+        )
+    try:
+        raw = subject.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise CallerError(
+            "BotGuard intent subject 格式错误：应为 1–512 字节的合法 UTF-8 字符串",
+            status=0,
+            code="INVALID_REQUEST",
+            cause=exc,
+        ) from exc
+    if len(raw) < 1 or len(raw) > MAX_INTENT_SUBJECT_BYTES:
+        raise CallerError(
+            "BotGuard intent subject 格式错误：应为 1–512 字节的合法 UTF-8 字符串",
+            status=0,
+            code="INVALID_REQUEST",
+        )
+    return hashlib.sha256(raw).hexdigest()
 
 
 class Signer:
@@ -18,11 +53,15 @@ class Signer:
 
     SCHEME = "BG1-HMAC-SHA256"
     VERIFY_PATH = "/v1/verify"
+    INTENT_SCHEME = "BG1-INTENT-HMAC-SHA256"
+    INTENT_PREFIX = "bgi1"
 
     HEADER_SECRET_ID = "X-BG-Secret-Id"
     HEADER_TIMESTAMP = "X-BG-Timestamp"
     HEADER_NONCE = "X-BG-Nonce"
     HEADER_SIGNATURE = "X-BG-Signature"
+
+    hash_intent = staticmethod(hash_intent)
 
     @staticmethod
     def canonical(
@@ -35,6 +74,15 @@ class Signer:
         raw = body.encode("utf-8") if isinstance(body, str) else bytes(body)
         digest = hashlib.sha256(raw).hexdigest()
         return f"{Signer.SCHEME}\n{method}\n{path}\n{timestamp}\n{nonce}\n{digest}"
+
+    @staticmethod
+    def intent_canonical(
+        app_key: str,
+        action: str,
+        exp: int | str,
+        intent_hash: str,
+    ) -> str:
+        return f"{Signer.INTENT_SCHEME}\n{app_key}\n{action}\n{exp}\n{intent_hash}"
 
     @staticmethod
     def sign(secret_key: str | bytes, canonical: str) -> str:

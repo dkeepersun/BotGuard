@@ -318,6 +318,7 @@ function sendJsonResponse(res, status, body, headers = {}) {
    *   tokenFrom?: (req: any) => unknown | Promise<unknown>,
    *   clientIpFrom?: (req: any) => string | null | undefined | Promise<string | null | undefined>,
    *   requestIdFrom?: (req: any) => string | Promise<string>,
+   *   resolveIntent?: (req: any) => string | null | undefined | Promise<string | null | undefined>,
    *   allowFallback?: boolean,
    *   allowDegraded?: boolean,
    *   allowHighRisk?: boolean,
@@ -368,6 +369,10 @@ export function createGuard(client, action, options = {}) {
   const clientIpFrom = typeof options.clientIpFrom === 'function' ? options.clientIpFrom : null;
   const requestIdFrom =
     typeof options.requestIdFrom === 'function' ? options.requestIdFrom : () => newRequestId();
+  if (options.resolveIntent !== undefined && options.resolveIntent !== null && typeof options.resolveIntent !== 'function') {
+    throw new TypeError('botguard: resolveIntent 必须为函数');
+  }
+  const resolveIntent = typeof options.resolveIntent === 'function' ? options.resolveIntent : null;
 
   const accept = new Set();
   if (options.allowFallback) {
@@ -397,6 +402,7 @@ export function createGuard(client, action, options = {}) {
     const requestId = await requestIdFrom(req);
     const rawIp = clientIpFrom ? await clientIpFrom(req) : '';
     const clientIp = normalizeClientIp(rawIp);
+    const rawIntent = resolveIntent ? await resolveIntent(req) : undefined;
 
     const signal = req && typeof req === 'object' && req.signal instanceof AbortSignal ? req.signal : undefined;
     const res = await client.verify(
@@ -406,6 +412,7 @@ export function createGuard(client, action, options = {}) {
         action,
         requestId,
         clientIp: clientIp || undefined,
+        intent: rawIntent !== undefined && rawIntent !== null && rawIntent !== '' ? rawIntent : undefined,
       },
       { signal },
     );

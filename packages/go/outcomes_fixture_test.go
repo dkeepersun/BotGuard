@@ -65,7 +65,7 @@ func TestVerifyOutcomeFixtures(t *testing.T) {
 	if err := json.Unmarshal(raw, &suite); err != nil {
 		t.Fatalf("unmarshal verify-outcomes-v1.json: %v", err)
 	}
-	if suite.Version != "v1" || len(suite.Cases) < 20 {
+	if suite.Version != "v1" || len(suite.Cases) < 33 {
 		t.Fatalf("unexpected suite version=%q cases=%d", suite.Version, len(suite.Cases))
 	}
 

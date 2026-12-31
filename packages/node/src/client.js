@@ -2,16 +2,22 @@ import { isIP } from 'node:net';
 import { inspect } from 'node:util';
 import { CallerError, ProtocolError, UnknownResultError } from './errors.js';
 import { VerifyResult, newRequestId } from './result.js';
-import { Signer } from './signer.js';
+import { INTENT_HASH_PATTERN, MAX_INTENT_SUBJECT_BYTES, Signer, hashIntent } from './signer.js';
 
 export const DEFAULT_TIMEOUT_MS = 3000;
 export const MIN_TIMEOUT_MS = 50;
 export const MAX_RESPONSE_BYTES = 64 * 1024;
+export const DEFAULT_INTENT_TTL_SECONDS = 300;
+export const MIN_INTENT_TTL_SECONDS = 1;
+export const MAX_INTENT_TTL_SECONDS = 86400;
 
 export const APP_KEY_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+export const SECRET_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 export const ACTION_PATTERN = /^[a-z0-9_]{1,32}$/;
 export const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const TOKEN_PATTERN = /^[A-Za-z0-9._-]{1,256}$/;
+
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 const HTTP_DATE_PREFIX = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s/i;
 
@@ -125,6 +131,8 @@ async function readBoundedBody(resp) {
  * Server-side BotGuard verification client (/v1/verify).
  */
 export class Client {
+  static hashIntent = hashIntent;
+
   /** @type {Buffer} */
   #secretKey;
   /** @type {typeof globalThis.fetch} */
@@ -170,11 +178,81 @@ export class Client {
   }
 
   /**
+   * Pre-signs an offline bgi1 business intent ticket for action and subject
+   * using the client's configured appKey, secretId, and secretKey.
+   *
+   * @param {string} action
+   * @param {string} subject
+   * @param {{ ttlSeconds?: number, now?: number | Date }} [options]
+   * @returns {string}
+   */
+  signIntent(action, subject, options = {}) {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new CallerError('BotGuard 签发意图凭证失败，options 必须为对象', {
+        status: 0,
+        code: 'INVALID_REQUEST',
+      });
+    }
+    const { ttlSeconds = DEFAULT_INTENT_TTL_SECONDS, now } = options;
+
+    /** @type {number} */
+    let nowSec;
+    if (now === undefined || now === null) {
+      nowSec = Math.floor(this.#now() / 1000);
+    } else if (now instanceof Date) {
+      nowSec = Math.floor(now.getTime() / 1000);
+    } else if (typeof now === 'number' && Number.isSafeInteger(now)) {
+      nowSec = now;
+    } else {
+      nowSec = Number.NaN;
+    }
+
+    /** @type {string | null} */
+    let bad = null;
+    if (typeof this.appKey !== 'string' || !APP_KEY_PATTERN.test(this.appKey)) {
+      bad = 'app_key 格式错误：应通过 appKey 选项配置 [A-Za-z0-9_-]，8–64 个字符';
+    } else if (!SECRET_ID_PATTERN.test(this.secretId)) {
+      bad = 'secret_id 格式错误：应为 [A-Za-z0-9_-]，8–64 个字符';
+    } else if (this.#secretKey.byteLength === 0) {
+      bad = 'secret_key 不能为空';
+    } else if (typeof action !== 'string' || !ACTION_PATTERN.test(action)) {
+      bad = 'action 格式错误：应为 [a-z0-9_]，1–32 个字符，并由后端写死';
+    } else if (
+      typeof ttlSeconds !== 'number' ||
+      !Number.isSafeInteger(ttlSeconds) ||
+      ttlSeconds < MIN_INTENT_TTL_SECONDS ||
+      ttlSeconds > MAX_INTENT_TTL_SECONDS
+    ) {
+      bad = 'ttlSeconds 超出范围：应为 1–86400 的整数秒';
+    } else if (!Number.isSafeInteger(nowSec) || nowSec <= 0) {
+      bad = 'now 时间戳无效';
+    }
+    if (bad !== null) {
+      throw new CallerError(`BotGuard 签发意图凭证失败，${bad}`, {
+        status: 0,
+        code: 'INVALID_REQUEST',
+      });
+    }
+
+    const intentHash = hashIntent(subject);
+    const expStr = String(nowSec + ttlSeconds);
+    const canonical = Signer.intentCanonical(this.appKey, action, expStr, intentHash);
+    const mac = Signer.sign(this.#secretKey, canonical);
+    return `${Signer.INTENT_PREFIX}.${this.secretId}.${expStr}.${intentHash}.${mac}`;
+  }
+
+  /**
    * Convenience one-liner using the default appKey passed to new Client(...).
    *
    * @param {unknown} token
    * @param {string} action
-   * @param {{ requestId?: string, clientIp?: string | null, signal?: AbortSignal }} [options]
+   * @param {{
+   *   requestId?: string,
+   *   clientIp?: string | null,
+   *   intent?: string | null,
+   *   intentHash?: string | null,
+   *   signal?: AbortSignal
+   * }} [options]
    * @returns {Promise<VerifyResult>}
    */
   async verifyToken(token, action, options = {}) {
@@ -191,6 +269,8 @@ export class Client {
         action,
         requestId: options.requestId ?? newRequestId(),
         clientIp: options.clientIp,
+        intent: options.intent,
+        intentHash: options.intentHash,
       },
       { signal: options.signal },
     );
@@ -204,7 +284,9 @@ export class Client {
    *   token: unknown,
    *   action: string,
    *   requestId: string,
-   *   clientIp?: string | null
+   *   clientIp?: string | null,
+   *   intent?: string | null,
+   *   intentHash?: string | null
    * }} request
    * @param {{ signal?: AbortSignal }} [options]
    * @returns {Promise<VerifyResult>}
@@ -216,7 +298,7 @@ export class Client {
         code: 'INVALID_REQUEST',
       });
     }
-    this.#checkCallerFields(request);
+    const resolvedIntentHash = this.#checkCallerFields(request);
 
     if (typeof request.token !== 'string' || !TOKEN_PATTERN.test(request.token)) {
       return VerifyResult.ofReject(VerifyResult.TOKEN_INVALID, request.requestId);
@@ -231,6 +313,9 @@ export class Client {
     };
     if (request.clientIp !== undefined && request.clientIp !== null && request.clientIp !== '') {
       payload.client_ip = request.clientIp;
+    }
+    if (resolvedIntentHash !== '') {
+      payload.intent_hash = resolvedIntentHash;
     }
     const bodyBytes = Buffer.from(JSON.stringify(payload), 'utf8');
 
@@ -252,11 +337,23 @@ export class Client {
   }
 
   /**
-   * @param {{ appKey: unknown, action: unknown, requestId: unknown, clientIp?: unknown }} req
+   * @param {{
+   *   appKey: unknown,
+   *   action: unknown,
+   *   requestId: unknown,
+   *   clientIp?: unknown,
+   *   intent?: unknown,
+   *   intentHash?: unknown
+   * }} req
+   * @returns {string}
    */
   #checkCallerFields(req) {
+    const hasIntent = req.intent !== undefined && req.intent !== null && req.intent !== '';
+    const hasIntentHash = req.intentHash !== undefined && req.intentHash !== null && req.intentHash !== '';
     /** @type {string | null} */
     let bad = null;
+    let resolvedIntentHash = '';
+
     if (typeof req.appKey !== 'string' || !APP_KEY_PATTERN.test(req.appKey)) {
       bad = 'app_key 格式错误：应为 [A-Za-z0-9_-]，8–64 个字符';
     } else if (typeof req.action !== 'string' || !ACTION_PATTERN.test(req.action)) {
@@ -270,6 +367,24 @@ export class Client {
       !isValidClientIp(req.clientIp)
     ) {
       bad = 'client_ip 格式错误：应为合法的 IPv4 或 IPv6 地址（不含端口）';
+    } else if (hasIntent && hasIntentHash) {
+      bad = 'intent 与 intentHash 不能同时传入';
+    } else if (hasIntent) {
+      if (
+        typeof req.intent !== 'string' ||
+        LONE_SURROGATE_RE.test(req.intent) ||
+        Buffer.byteLength(req.intent, 'utf8') > MAX_INTENT_SUBJECT_BYTES
+      ) {
+        bad = 'intent 格式错误：应为 1–512 字节的合法 UTF-8 字符串';
+      } else {
+        resolvedIntentHash = hashIntent(req.intent);
+      }
+    } else if (hasIntentHash) {
+      if (typeof req.intentHash !== 'string' || !INTENT_HASH_PATTERN.test(req.intentHash)) {
+        bad = 'intentHash 格式错误：应为 64 位小写十六进制 SHA-256';
+      } else {
+        resolvedIntentHash = req.intentHash;
+      }
     }
 
     if (bad !== null) {
@@ -283,6 +398,7 @@ export class Client {
         requestId: rid,
       });
     }
+    return resolvedIntentHash;
   }
 
   /**

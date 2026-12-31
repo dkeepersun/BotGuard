@@ -22,11 +22,28 @@ use Illuminate\Contracts\Validation\ImplicitRule;
  */
 final class BotGuardToken implements ImplicitRule
 {
-    public function __construct(private readonly string $action)
-    {
+    public function __construct(
+        private readonly string $action,
+        private \Closure|string|null $intent = null,
+        private ?string $intentHash = null,
+    ) {
         if ($action === '') {
             throw new \InvalidArgumentException('BotGuardToken 需要 action，例如 new BotGuardToken(\'login\')');
         }
+    }
+
+    /** Bind a raw UTF-8 business subject (or lazy closure returning it) to this token check. */
+    public function withIntent(\Closure|string $intent): self
+    {
+        $this->intent = $intent;
+        return $this;
+    }
+
+    /** Bind a pre-hashed 64-character lowercase hex SHA-256 business intent digest. */
+    public function withIntentHash(string $intentHash): self
+    {
+        $this->intentHash = $intentHash;
+        return $this;
     }
 
     private bool $stepUp = false;
@@ -34,7 +51,12 @@ final class BotGuardToken implements ImplicitRule
     public function passes($attribute, $value): bool
     {
         $guard = Container::getInstance()->make(BotGuard::class);
-        $ok = $guard->passes($value, $this->action);
+        $resolvedIntent = $this->intent instanceof \Closure ? ($this->intent)() : $this->intent;
+        if ($resolvedIntent !== null && !is_string($resolvedIntent)) {
+            $this->stepUp = false;
+            return false;
+        }
+        $ok = $guard->passes($value, $this->action, $resolvedIntent, $this->intentHash);
         $this->stepUp = !$ok && $guard->lastStepUp() !== null;
         return $ok;
     }

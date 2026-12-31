@@ -28,13 +28,24 @@ func (e *RejectedError) Error() string { return "botguard: token rejected: " + e
 // Option configures Middleware.
 type Option func(*options)
 
-type options struct{ errorHandler bool }
+type options struct {
+	errorHandler bool
+	intentFrom   func(*http.Request) string
+}
 
 // UseErrorHandler sends rejections (as *RejectedError) and failures through
 // httpx.ErrorCtx, so the error handler set with httpx.SetErrorHandlerCtx
 // decides the response like for any other error of the service. Failures
 // are still logged first.
 func UseErrorHandler() Option { return func(o *options) { o.errorHandler = true } }
+
+// WithIntentExtractor extracts the raw UTF-8 business subject (1–512 bytes,
+// e.g. "user:"+r.PostFormValue("username")) for VerifyRequest.Intent. When
+// omitted or returning "", any botguard.WithIntentExtractor configured on the
+// Guard is still consulted.
+func WithIntentExtractor(f func(*http.Request) string) Option {
+	return func(o *options) { o.intentFrom = f }
+}
 
 // Middleware lets the request through only when its token passes. By
 // default rejections and failures are answered with httpx.WriteJsonCtx and
@@ -47,7 +58,11 @@ func Middleware(g *botguard.Guard, opts ...Option) rest.Middleware {
 	}
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			res, err := g.Check(r)
+			intent := ""
+			if o.intentFrom != nil {
+				intent = o.intentFrom(r)
+			}
+			res, err := g.CheckWith(r, "", intent)
 			switch {
 			case err != nil:
 				g.Log(r, err)

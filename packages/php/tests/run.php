@@ -9,6 +9,7 @@ use BotGuard\Client;
 use BotGuard\Exception\CallerErrorException;
 use BotGuard\Exception\ProtocolException;
 use BotGuard\Exception\UnknownResultException;
+use BotGuard\Reason;
 use BotGuard\Signer;
 use BotGuard\Transport\CurlTransport;
 use BotGuard\Transport\Response;
@@ -351,7 +352,7 @@ check(!str_contains((string) file_get_contents(__DIR__ . '/../src/Transport/Curl
 
 // Shared cross-language /v1/verify outcome contract fixtures.
 $outcomeSuite = json_decode((string) file_get_contents(__DIR__ . '/../../../api/fixtures/verify-outcomes-v1.json'), true);
-check(is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 20, 'verify-outcomes-v1.json loads');
+check(is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 33, 'verify-outcomes-v1.json loads (33 cases)');
 $fixtureReq = new VerifyRequest(
     $outcomeSuite['request']['app_key'],
     $outcomeSuite['request']['token'],
@@ -430,6 +431,87 @@ foreach ($outcomeSuite['cases'] as $tc) {
         default:
             check(false, "fixture [$caseName]: unknown expected outcome {$exp['outcome']}");
     }
+}
+
+// Shared cross-language bgi1 intent ticket fixtures (api/fixtures/intent-ticket-v1.json).
+check(Reason::INTENT_MISMATCH === 'INTENT_MISMATCH' && VerifyResult::INTENT_MISMATCH === 'INTENT_MISMATCH', 'Reason::INTENT_MISMATCH constant');
+$intentSuite = json_decode((string) file_get_contents(__DIR__ . '/../../../api/fixtures/intent-ticket-v1.json'), true);
+check(
+    is_array($intentSuite)
+    && ($intentSuite['version'] ?? null) === 'v1'
+    && ($intentSuite['scheme'] ?? null) === Signer::INTENT_SCHEME
+    && ($intentSuite['prefix'] ?? null) === Signer::INTENT_PREFIX
+    && count($intentSuite['cases'] ?? []) >= 15,
+    'intent-ticket-v1.json loads',
+);
+foreach ($intentSuite['cases'] as $tc) {
+    $caseName = $tc['name'];
+    $ic = new Client('http://gw', $tc['secret_id'], $tc['secret_key'], ['app_key' => $tc['app_key'], 'transport' => new FakeTransport([])]);
+    if ($tc['valid']) {
+        $gotHash = Client::hashIntent($tc['subject']);
+        check($gotHash === $tc['intent_hash'], "intent fixture [$caseName]: hashIntent");
+        $gotCanon = Signer::intentCanonical($tc['app_key'], $tc['action'], (string) $tc['exp'], $gotHash);
+        check($gotCanon === $tc['canonical'], "intent fixture [$caseName]: canonical");
+        check(Signer::sign($tc['secret_key'], $gotCanon) === $tc['mac'], "intent fixture [$caseName]: mac");
+        $gotTicket = $ic->signIntent($tc['action'], $tc['subject'], (int) $tc['ttl_seconds'], (int) $tc['now']);
+        check($gotTicket === $tc['ticket'], "intent fixture [$caseName]: ticket");
+    } else {
+        $ie = thrown(fn() => $ic->signIntent($tc['action'], $tc['subject'], (int) $tc['ttl_seconds'], (int) $tc['now']));
+        check(
+            $ie instanceof CallerErrorException && $ie->httpStatus === 0 && $ie->errorCode === $tc['error_code'],
+            "intent fixture [$caseName]: invalid -> CallerErrorException({$tc['error_code']})",
+        );
+    }
+}
+// Default ttlSeconds=300 and invalid UTF-8 / secret_id checks.
+$defaultTtlClient = new Client('http://gw', 'sid_demo1234', 'key', ['app_key' => 'app_demo', 'transport' => new FakeTransport([])]);
+$defaultTicket = $defaultTtlClient->signIntent('login', 'user:alice@example.com', now: 1790000000);
+check(str_starts_with($defaultTicket, 'bgi1.sid_demo1234.1790000300.'), 'signIntent default ttlSeconds=300');
+$badUtf8Err = thrown(fn() => Client::hashIntent("\xff\xfe"));
+check($badUtf8Err instanceof CallerErrorException && $badUtf8Err->errorCode === 'INVALID_REQUEST', 'hashIntent rejects invalid UTF-8');
+$noAppIntentErr = thrown(fn() => (new Client('http://gw', 'sid_demo1234', 'key'))->signIntent('login', 'alice'));
+check($noAppIntentErr instanceof CallerErrorException && $noAppIntentErr->errorCode === 'INVALID_REQUEST', 'signIntent without app_key throws CallerErrorException');
+$shortSidIntentErr = thrown(fn() => (new Client('http://gw', 'short', 'key', ['app_key' => 'app_demo']))->signIntent('login', 'alice'));
+check($shortSidIntentErr instanceof CallerErrorException && $shortSidIntentErr->errorCode === 'INVALID_REQUEST', 'signIntent short secret_id throws CallerErrorException');
+
+// /v1/verify intent & intent_hash serialization, omission when unset, HMAC signing, and local validation.
+$subjCn = '订单:2026-手机-13800138000';
+$wantHashCn = Client::hashIntent($subjCn);
+check((new VerifyRequest('app_demo', 'tok', 'login', 'req-1', null, null, null))->toJson() === '{"app_key":"app_demo","token":"tok","action":"login","request_id":"req-1"}', 'intent null omitted');
+check((new VerifyRequest('app_demo', 'tok', 'login', 'req-1', null, '', ''))->toJson() === '{"app_key":"app_demo","token":"tok","action":"login","request_id":"req-1"}', 'intent empty omitted');
+
+// Raw intent via verifyToken options array: hashed locally, raw PII omitted, body HMAC-signed.
+$tIntent = new FakeTransport([ok(['success' => true, 'app_key' => 'app_demo', 'action' => 'login', 'verified_at' => 1]),
+    ok(['success' => true, 'app_key' => 'app_demo', 'action' => 'login', 'verified_at' => 2]),
+    ok(['success' => false, 'reason' => Reason::INTENT_MISMATCH])]);
+$cIntent = new Client('http://gw', 'sid_demo1234', 'key', ['transport' => $tIntent, 'app_key' => 'app_demo']);
+$resI1 = $cIntent->verifyToken('tok', 'login', ['request_id' => 'req-i1', 'intent' => $subjCn]);
+$bodyI1 = $tIntent->calls[0]['body'];
+$hdrI1 = $tIntent->calls[0]['headers'];
+check($resI1->passed() && !str_contains($bodyI1, '13800138000') && (json_decode($bodyI1, true)['intent_hash'] ?? null) === $wantHashCn, 'verifyToken options intent hashed without leaking PII');
+check($hdrI1['X-BG-Signature'] === Signer::sign('key', Signer::canonical('POST', '/v1/verify', (int) $hdrI1['X-BG-Timestamp'], $hdrI1['X-BG-Nonce'], $bodyI1)), 'verifyToken intent body signed');
+
+// Pre-hashed intent_hash via verify() array / VerifyRequest positional parameters.
+$resI2 = $cIntent->verify(['app_key' => 'app_demo', 'token' => 'tok', 'action' => 'login', 'request_id' => 'req-i2', 'intent_hash' => $wantHashCn]);
+check($resI2->passed() && (json_decode($tIntent->calls[1]['body'], true)['intent_hash'] ?? null) === $wantHashCn, 'verify array intent_hash serialized');
+
+// INTENT_MISMATCH outcome via positional verifyToken.
+$resI3 = $cIntent->verifyToken('tok', 'login', 'req-i3', null, $subjCn);
+check($resI3->rejected() && !$resI3->passed() && $resI3->reason === Reason::INTENT_MISMATCH, 'verifyToken positional intent -> INTENT_MISMATCH');
+
+// Local CallerErrorException(INVALID_REQUEST) before any HTTP call.
+foreach ([
+    'both intent and intent_hash' => new VerifyRequest('app_demo', "\xff", 'login', 'req-1', null, 'alice', $wantHashCn),
+    'intent > 512 ascii bytes' => new VerifyRequest('app_demo', "\xff", 'login', 'req-1', null, str_repeat('a', 513), null),
+    'intent > 512 utf8 bytes' => new VerifyRequest('app_demo', "\xff", 'login', 'req-1', null, str_repeat('意', 171), null),
+    'intent invalid utf8' => new VerifyRequest('app_demo', "\xff", 'login', 'req-1', null, "\xff\xfe", null),
+    'intent_hash uppercase' => new VerifyRequest('app_demo', "\xff", 'login', 'req-1', null, null, strtoupper($wantHashCn)),
+    'intent_hash wrong length' => new VerifyRequest('app_demo', "\xff", 'login', 'req-1', null, null, 'abc123'),
+    'intent_hash leading space' => new VerifyRequest('app_demo', "\xff", 'login', 'req-1', null, null, ' ' . $wantHashCn),
+] as $label => $badReq) {
+    [$tBadI, $cBadI] = $mk([$pass()]);
+    $eBadI = thrown(fn() => $cBadI->verify($badReq));
+    check($eBadI instanceof CallerErrorException && $eBadI->errorCode === 'INVALID_REQUEST' && $eBadI->httpStatus === 0 && $eBadI->requestId === 'req-1' && $tBadI->calls === [], "bad verify intent ($label)");
 }
 
 echo $failures === 0 ? "OK ($count checks)\n" : "FAILED $failures of $count\n";

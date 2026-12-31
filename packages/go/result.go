@@ -18,6 +18,7 @@ const (
 	ReasonAppMismatch      = "APP_MISMATCH"
 	ReasonActionMismatch   = "ACTION_MISMATCH"
 	ReasonOriginNotAllowed = "ORIGIN_NOT_ALLOWED"
+	ReasonIntentMismatch   = "INTENT_MISMATCH"
 )
 
 // Step-up reasons. The gateway passed these tokens, but how they were earned
@@ -65,6 +66,16 @@ type VerifyRequest struct {
 	// ReasonVerifyIPChanged to RiskReasons on mismatch. When empty, the field
 	// is omitted from the signed JSON body.
 	ClientIP string
+	// Intent is the raw UTF-8 business subject (1–512 bytes, optional), such
+	// as "user:alice@example.com" or an order+phone tuple. When non-empty, the
+	// SDK hashes its exact UTF-8 bytes locally with HashIntent and sends only
+	// intent_hash to the gateway, so raw PII never leaves the business server.
+	// Mutually exclusive with IntentHash.
+	Intent string
+	// IntentHash is a pre-computed 64-character lowercase hex SHA-256 subject
+	// digest (optional, mutually exclusive with Intent). When both Intent and
+	// IntentHash are empty, intent_hash is omitted from the signed JSON body.
+	IntentHash string
 }
 
 // NewRequestID returns a UUID v4, suitable as a request_id.

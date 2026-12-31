@@ -484,6 +484,18 @@
         "protocol": true,
         "retry_after_seconds": null
       }
+    },
+    {
+      "name": "rejected: INTENT_MISMATCH",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"INTENT_MISMATCH\"},\"request_id\":\"gw_33\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "INTENT_MISMATCH"
+      }
     }
   ]
 }

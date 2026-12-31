@@ -16,15 +16,19 @@ from typing import Any, Callable, Mapping, Protocol
 
 from .exceptions import CallerError, ProtocolError, UnknownResultError
 from .result import VerifyRequest, VerifyResult, new_request_id
-from .signer import Signer
+from .signer import INTENT_HASH_PATTERN, MAX_INTENT_SUBJECT_BYTES, Signer, hash_intent
 
 _SLOTS = {"slots": True} if sys.version_info >= (3, 10) else {}
 
 DEFAULT_TIMEOUT = 3.0
 MIN_TIMEOUT = 0.05
 MAX_RESPONSE_BYTES = 64 * 1024
+DEFAULT_INTENT_TTL_SECONDS = 300
+MIN_INTENT_TTL_SECONDS = 1
+MAX_INTENT_TTL_SECONDS = 86400
 
 APP_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+SECRET_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 ACTION_PATTERN = re.compile(r"^[a-z0-9_]{1,32}$")
 REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
@@ -158,6 +162,8 @@ class UrllibTransport:
 class Client:
     """Server-side BotGuard verification client (/v1/verify)."""
 
+    hash_intent = staticmethod(hash_intent)
+
     def __init__(
         self,
         endpoint: str,
@@ -197,6 +203,49 @@ class Client:
     def __str__(self) -> str:
         return self.__repr__()
 
+    def sign_intent(
+        self,
+        action: str,
+        subject: str,
+        *,
+        ttl_seconds: int = DEFAULT_INTENT_TTL_SECONDS,
+        now: int | None = None,
+    ) -> str:
+        """Pre-signs an offline bgi1 business intent ticket for action and subject
+        using the client's configured app_key, secret_id, and secret_key."""
+        resolved_now: Any = int(self._now()) if now is None else now
+        bad: str | None = None
+        if not isinstance(self.app_key, str) or APP_KEY_PATTERN.fullmatch(self.app_key) is None:
+            bad = "app_key 格式错误：应通过构造参数配置 [A-Za-z0-9_-]，8–64 个字符"
+        elif SECRET_ID_PATTERN.fullmatch(self.secret_id) is None:
+            bad = "secret_id 格式错误：应为 [A-Za-z0-9_-]，8–64 个字符"
+        elif len(self._secret_key) == 0:
+            bad = "secret_key 不能为空"
+        elif not isinstance(action, str) or ACTION_PATTERN.fullmatch(action) is None:
+            bad = "action 格式错误：应为 [a-z0-9_]，1–32 个字符，并由后端写死"
+        elif (
+            isinstance(ttl_seconds, bool)
+            or not isinstance(ttl_seconds, int)
+            or ttl_seconds < MIN_INTENT_TTL_SECONDS
+            or ttl_seconds > MAX_INTENT_TTL_SECONDS
+        ):
+            bad = "ttl_seconds 超出范围：应为 1–86400 的整数秒"
+        elif isinstance(resolved_now, bool) or not isinstance(resolved_now, int) or resolved_now <= 0:
+            bad = "now 时间戳无效"
+
+        if bad is not None:
+            raise CallerError(
+                f"BotGuard 签发意图凭证失败，{bad}",
+                status=0,
+                code="INVALID_REQUEST",
+            )
+
+        intent_hash = hash_intent(subject)
+        exp_str = str(resolved_now + ttl_seconds)
+        canonical = Signer.intent_canonical(self.app_key, action, exp_str, intent_hash)  # type: ignore[arg-type]
+        mac = Signer.sign(self._secret_key, canonical)
+        return f"{Signer.INTENT_PREFIX}.{self.secret_id}.{exp_str}.{intent_hash}.{mac}"
+
     def verify_token(
         self,
         token: Any,
@@ -204,6 +253,8 @@ class Client:
         *,
         request_id: str | None = None,
         client_ip: str | None = None,
+        intent: str | None = None,
+        intent_hash: str | None = None,
     ) -> VerifyResult:
         """One-line helper using the default app_key given at Client construction."""
         if not self.app_key:
@@ -219,10 +270,18 @@ class Client:
                 action=action,
                 request_id=request_id if request_id is not None else new_request_id(),
                 client_ip=client_ip,
+                intent=intent,
+                intent_hash=intent_hash,
             )
         )
 
-    def verify(self, request: VerifyRequest | Mapping[str, Any]) -> VerifyResult:
+    def verify(
+        self,
+        request: VerifyRequest | Mapping[str, Any],
+        *,
+        intent: str | None = None,
+        intent_hash: str | None = None,
+    ) -> VerifyResult:
         """Verifies a single token against /v1/verify."""
         if isinstance(request, Mapping):
             req = VerifyRequest(
@@ -231,6 +290,8 @@ class Client:
                 action=request.get("action", ""),
                 request_id=request.get("request_id", ""),
                 client_ip=request.get("client_ip"),
+                intent=request.get("intent"),
+                intent_hash=request.get("intent_hash"),
             )
         elif isinstance(request, VerifyRequest):
             req = request
@@ -241,12 +302,43 @@ class Client:
                 code="INVALID_REQUEST",
             )
 
-        self._check_caller_fields(req)
+        if intent is not None or intent_hash is not None:
+            valid_rid = (
+                req.request_id
+                if isinstance(req.request_id, str) and REQUEST_ID_PATTERN.fullmatch(req.request_id) is not None
+                else None
+            )
+            if (
+                intent is not None
+                and intent != ""
+                and req.intent is not None
+                and req.intent != ""
+                and intent != req.intent
+            ) or (
+                intent_hash is not None
+                and intent_hash != ""
+                and req.intent_hash is not None
+                and req.intent_hash != ""
+                and intent_hash != req.intent_hash
+            ):
+                raise CallerError(
+                    "BotGuard 请求未发送，request 与关键字参数的 intent/intent_hash 冲突",
+                    status=0,
+                    code="INVALID_REQUEST",
+                    request_id=valid_rid,
+                )
+            req = dataclasses.replace(
+                req,
+                intent=intent if intent is not None and intent != "" else req.intent,
+                intent_hash=intent_hash if intent_hash is not None and intent_hash != "" else req.intent_hash,
+            )
+
+        resolved_intent_hash = self._check_caller_fields(req)
 
         if not isinstance(req.token, str) or TOKEN_PATTERN.fullmatch(req.token) is None:
             return VerifyResult.of_reject(VerifyResult.TOKEN_INVALID, req.request_id)
 
-        body = req.to_json_bytes()
+        body = req.to_json_bytes(resolved_intent_hash)
         attempt = 0
         while True:
             try:
@@ -261,8 +353,12 @@ class Client:
                     raise
                 attempt += 1
 
-    def _check_caller_fields(self, req: VerifyRequest) -> None:
+    def _check_caller_fields(self, req: VerifyRequest) -> str | None:
+        has_intent = req.intent is not None and req.intent != ""
+        has_intent_hash = req.intent_hash is not None and req.intent_hash != ""
+        resolved_intent_hash: str | None = None
         bad: str | None = None
+
         if not isinstance(req.app_key, str) or APP_KEY_PATTERN.fullmatch(req.app_key) is None:
             bad = "app_key 格式错误：应为 [A-Za-z0-9_-]，8–64 个字符"
         elif not isinstance(req.action, str) or ACTION_PATTERN.fullmatch(req.action) is None:
@@ -271,6 +367,25 @@ class Client:
             bad = "request_id 格式错误：应为 [A-Za-z0-9_-]，1–64 个字符"
         elif req.client_ip is not None and req.client_ip != "" and not is_valid_client_ip(req.client_ip):
             bad = "client_ip 格式错误：应为合法的 IPv4 或 IPv6 地址（不含端口）"
+        elif has_intent and has_intent_hash:
+            bad = "intent 与 intent_hash 不能同时传入"
+        elif has_intent:
+            if not isinstance(req.intent, str):
+                bad = "intent 格式错误：应为 1–512 字节的合法 UTF-8 字符串"
+            else:
+                try:
+                    raw = req.intent.encode("utf-8")
+                except UnicodeEncodeError:
+                    raw = b""
+                if len(raw) < 1 or len(raw) > MAX_INTENT_SUBJECT_BYTES:
+                    bad = "intent 格式错误：应为 1–512 字节的合法 UTF-8 字符串"
+                else:
+                    resolved_intent_hash = hash_intent(req.intent)
+        elif has_intent_hash:
+            if not isinstance(req.intent_hash, str) or INTENT_HASH_PATTERN.fullmatch(req.intent_hash) is None:
+                bad = "intent_hash 格式错误：应为 64 位小写十六进制 SHA-256"
+            else:
+                resolved_intent_hash = req.intent_hash
 
         if bad is not None:
             valid_rid = (
@@ -284,6 +399,7 @@ class Client:
                 code="INVALID_REQUEST",
                 request_id=valid_rid,
             )
+        return resolved_intent_hash
 
     def _send(self, headers: Mapping[str, str], body: bytes) -> TransportResponse:
         if callable(self._transport):

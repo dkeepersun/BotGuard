@@ -192,3 +192,50 @@ func TestProtectClientIPAndRejectIPChange(t *testing.T) {
 		t.Fatalf("gin RejectIPChange: ran=%v %d %s", ran, w2.Code, w2.Body)
 	}
 }
+
+func TestProtectWithIntentExtractor(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	wantHash, err := botguard.HashIntent("user:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &sent)
+		w.WriteHeader(200)
+		if sent["intent_hash"] != wantHash {
+			_, _ = w.Write([]byte(`{"code":"OK","data":{"success":false,"reason":"INTENT_MISMATCH"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(passed))
+	}))
+	t.Cleanup(srv.Close)
+	c, _ := botguard.New(srv.URL, "key_test_1", "secret", botguard.WithAppKey("app_test_1"))
+
+	r := gin.New()
+	r.POST("/login", Protect(botguard.NewGuard(c, "login"), WithIntentExtractor(func(c *gin.Context) string {
+		if u := c.PostForm("username"); u != "" {
+			return "user:" + u
+		}
+		return ""
+	})), func(c *gin.Context) {
+		c.String(200, "ok")
+	})
+
+	reqPass := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=alice&botguard_token=tok"))
+	reqPass.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	wPass := httptest.NewRecorder()
+	r.ServeHTTP(wPass, reqPass)
+	if wPass.Code != 200 || sent["intent_hash"] != wantHash {
+		t.Fatalf("gin intent pass: %d %s sent=%+v", wPass.Code, wPass.Body, sent)
+	}
+
+	reqFail := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=eve&botguard_token=tok"))
+	reqFail.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	wFail := httptest.NewRecorder()
+	r.ServeHTTP(wFail, reqFail)
+	if wFail.Code != 403 || !strings.Contains(wFail.Body.String(), `"reason":"INTENT_MISMATCH"`) {
+		t.Fatalf("gin intent mismatch: %d %s", wFail.Code, wFail.Body)
+	}
+}

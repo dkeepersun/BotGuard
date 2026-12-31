@@ -59,6 +59,7 @@ try {
 | app_key | `[A-Za-z0-9_-]`，8–64 字符 | 同上 |
 | request_id | `[A-Za-z0-9_-]`，1–64 字符 | 同上 |
 | client_ip（可选） | `null` / `''`（不发送），或 `<= 64` 字符且通过 `FILTER_VALIDATE_IP` 的 IPv4/IPv6 地址（不含端口） | 同上 |
+| intent / intent_hash（可选，二选一） | `intent` 为 1–512 字节合法 UTF-8（不裁剪空白，本地 SHA-256 后发送 `intent_hash`）；`intent_hash` 为 64 位小写十六进制；两者同时非空时本地拦截 | 同上 |
 
 token 来自浏览器，空值、null、数组、非法 UTF-8、超长都只是“用户没通过”，可以直接把 `$_POST['botguard_token'] ?? null` 传给 `verifyToken()`；action、app_key、request_id 由后端决定，格式不对说明代码或配置有误，所以按调用方错误抛出。
 
@@ -119,6 +120,14 @@ $client = new Client($endpoint, $secretId, $secretKey, ['app_key' => 'app_xxx'])
 $result = $client->verifyToken($_POST['botguard_token'] ?? null, 'login');   // 非字符串在本地判为 TOKEN_INVALID
 // 也可附带 request_id 与访客 IP：
 $result = $client->verifyToken($_POST['botguard_token'] ?? null, 'login', null, $clientIp);
+
+// 业务意图预签发（bgi1）与绑定核验（原始敏感字段在本地经 Client::hashIntent 杂凑，不会发往网关）：
+$ticket = $client->signIntent('transfer', "order:{$orderId}:{$amount}", ttlSeconds: 300);
+$result = $client->verifyToken($_POST['botguard_token'] ?? null, 'transfer', [
+    'client_ip' => $clientIp,
+    'intent' => "order:{$orderId}:{$amount}", // 或 'intent_hash' => Client::hashIntent(...)
+]);
+// 意图不匹配时 $result->rejected() === true 且 $result->reason === \BotGuard\Reason::INTENT_MISMATCH
 ```
 
 Laravel 项目请直接用 `botguard/laravel`（见 packages/laravel/README.md）。

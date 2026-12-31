@@ -88,6 +88,7 @@ if not result.passed:
 - **幂等重试重签**：开启 `retries` 后，仅对网络故障或 `5xx` 自动重试（`429` 与 `ProtocolError` 不自动重试），每次重试重新生成时间戳与 nonce 签名，保持 `request_id` 与 JSON 字节不变。
 - **密钥脱敏**：`repr(client)` 与 `str(client)` 中 `secret_key` 始终显示为 `'[REDACTED]'`。
 - **`client_ip` 兼容**：`client_ip` 为 `None` 或 `""` 时从请求 JSON 中完全省略，与 `api/fixtures/hmac-signature-v1.json` 字节级一致。
+- **业务意图绑定（`bgi1` / `intent_hash`）**：支持 `client.sign_intent(action, subject, ttl_seconds=300)` 离线预签发 `bgi1` 意图凭证，以及 `verify_token` / `verify` 的 `intent`（本地 `hash_intent` SHA-256 杂凑，原始 PII 不出业务服）与 `intent_hash` 关键字参数、`Guard(..., resolve_intent=...)` 回调；未传时完全省略 `intent_hash` 字段，意图不符时返回 `REASON_INTENT_MISMATCH`。
 
 ## 测试
 

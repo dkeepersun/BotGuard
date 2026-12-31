@@ -1,13 +1,19 @@
 export const DEFAULT_TIMEOUT_MS: 3000;
 export const MIN_TIMEOUT_MS: 50;
 export const MAX_RESPONSE_BYTES: 65536;
+export const DEFAULT_INTENT_TTL_SECONDS: 300;
+export const MIN_INTENT_TTL_SECONDS: 1;
+export const MAX_INTENT_TTL_SECONDS: 86400;
+export const MAX_INTENT_SUBJECT_BYTES: 512;
 export const DEFAULT_TOKEN_FIELD: 'botguard_token';
 export const TOKEN_HEADER: 'X-BotGuard-Token';
 
 export const APP_KEY_PATTERN: RegExp;
+export const SECRET_ID_PATTERN: RegExp;
 export const ACTION_PATTERN: RegExp;
 export const REQUEST_ID_PATTERN: RegExp;
 export const TOKEN_PATTERN: RegExp;
+export const INTENT_HASH_PATTERN: RegExp;
 
 export const REASON_TOKEN_INVALID: 'TOKEN_INVALID';
 export const REASON_TOKEN_EXPIRED: 'TOKEN_EXPIRED';
@@ -15,6 +21,7 @@ export const REASON_TOKEN_CONSUMED: 'TOKEN_CONSUMED';
 export const REASON_APP_MISMATCH: 'APP_MISMATCH';
 export const REASON_ACTION_MISMATCH: 'ACTION_MISMATCH';
 export const REASON_ORIGIN_NOT_ALLOWED: 'ORIGIN_NOT_ALLOWED';
+export const REASON_INTENT_MISMATCH: 'INTENT_MISMATCH';
 
 export const STEP_UP_FALLBACK: 'STEP_UP_FALLBACK';
 export const STEP_UP_DEGRADED: 'STEP_UP_DEGRADED';
@@ -71,20 +78,31 @@ export function isCallerError(err: unknown): err is CallerError;
 export function isUnknownResultError(err: unknown): err is UnknownResultError;
 export function isProtocolError(err: unknown): err is ProtocolError;
 
+export function hashIntent(subject: string): string;
+
 export class Signer {
   static readonly SCHEME: 'BG1-HMAC-SHA256';
   static readonly VERIFY_PATH: '/v1/verify';
+  static readonly INTENT_SCHEME: 'BG1-INTENT-HMAC-SHA256';
+  static readonly INTENT_PREFIX: 'bgi1';
   static readonly HEADER_SECRET_ID: 'X-BG-Secret-Id';
   static readonly HEADER_TIMESTAMP: 'X-BG-Timestamp';
   static readonly HEADER_NONCE: 'X-BG-Nonce';
   static readonly HEADER_SIGNATURE: 'X-BG-Signature';
 
+  static hashIntent(subject: string): string;
   static canonical(
     method: string,
     path: string,
     timestamp: number,
     nonce: string,
     body: string | Uint8Array,
+  ): string;
+  static intentCanonical(
+    appKey: string,
+    action: string,
+    exp: string | number,
+    intentHash: string,
   ): string;
   static sign(secretKey: string | Uint8Array, canonical: string): string;
   static verify(secretKey: string | Uint8Array, canonical: string, signature: string): boolean;
@@ -129,6 +147,7 @@ export class VerifyResult {
   static readonly APP_MISMATCH: typeof REASON_APP_MISMATCH;
   static readonly ACTION_MISMATCH: typeof REASON_ACTION_MISMATCH;
   static readonly ORIGIN_NOT_ALLOWED: typeof REASON_ORIGIN_NOT_ALLOWED;
+  static readonly INTENT_MISMATCH: typeof REASON_INTENT_MISMATCH;
   static readonly STEP_UP_FALLBACK: typeof STEP_UP_FALLBACK;
   static readonly STEP_UP_DEGRADED: typeof STEP_UP_DEGRADED;
   static readonly STEP_UP_HIGH_RISK: typeof STEP_UP_HIGH_RISK;
@@ -181,12 +200,19 @@ export interface ClientOptions {
   now?: () => number;
 }
 
+export interface SignIntentOptions {
+  ttlSeconds?: number;
+  now?: number | Date;
+}
+
 export interface VerifyRequestInput {
   appKey: string;
   token: unknown;
   action: string;
   requestId: string;
   clientIp?: string | null;
+  intent?: string | null;
+  intentHash?: string | null;
 }
 
 export interface VerifyCallOptions {
@@ -196,9 +222,13 @@ export interface VerifyCallOptions {
 export interface VerifyTokenOptions extends VerifyCallOptions {
   requestId?: string;
   clientIp?: string | null;
+  intent?: string | null;
+  intentHash?: string | null;
 }
 
 export class Client {
+  static hashIntent(subject: string): string;
+
   readonly url: string;
   readonly secretId: string;
   readonly appKey: string | null;
@@ -206,6 +236,7 @@ export class Client {
   readonly retries: number;
 
   constructor(endpoint: string, secretId: string, secretKey: string, options?: ClientOptions);
+  signIntent(action: string, subject: string, options?: SignIntentOptions): string;
   verifyToken(token: unknown, action: string, options?: VerifyTokenOptions): Promise<VerifyResult>;
   verify(request: VerifyRequestInput, options?: VerifyCallOptions): Promise<VerifyResult>;
   toJSON(): {
@@ -245,6 +276,7 @@ export interface GuardOptions<TReq = Request | ExpressLikeRequest, TRes = Expres
   tokenFrom?: (req: TReq) => unknown | Promise<unknown>;
   clientIpFrom?: (req: TReq) => string | null | undefined | Promise<string | null | undefined>;
   requestIdFrom?: (req: TReq) => string | Promise<string>;
+  resolveIntent?: (req: TReq) => string | null | undefined | Promise<string | null | undefined>;
   allowFallback?: boolean;
   allowDegraded?: boolean;
   allowHighRisk?: boolean;

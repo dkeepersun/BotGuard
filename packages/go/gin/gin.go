@@ -24,9 +24,10 @@ const ContextKey = "botguard.result"
 type Option func(*options)
 
 type options struct {
-	onReject func(*gin.Context, *botguard.Result)
-	onError  func(*gin.Context, error)
-	clientIP bool
+	onReject   func(*gin.Context, *botguard.Result)
+	onError    func(*gin.Context, error)
+	intentFrom func(*gin.Context) string
+	clientIP   bool
 }
 
 // OnReject replaces the response for a rejected token (default: 403
@@ -53,6 +54,14 @@ func ClientIP() Option {
 	return func(o *options) { o.clientIP = true }
 }
 
+// WithIntentExtractor extracts the raw UTF-8 business subject (1–512 bytes,
+// e.g. "user:"+c.PostForm("username")) from the Gin context for
+// VerifyRequest.Intent. When omitted or returning "", any
+// botguard.WithIntentExtractor configured on the Guard is still consulted.
+func WithIntentExtractor(f func(*gin.Context) string) Option {
+	return func(o *options) { o.intentFrom = f }
+}
+
 // Protect lets the request through only when its token passes, reading the
 // token, request_id and app key the way the guard was configured.
 func Protect(g *botguard.Guard, opts ...Option) gin.HandlerFunc {
@@ -74,15 +83,15 @@ func Protect(g *botguard.Guard, opts ...Option) gin.HandlerFunc {
 		f(&o)
 	}
 	return func(c *gin.Context) {
-		var (
-			res *botguard.Result
-			err error
-		)
+		ip := ""
 		if o.clientIP {
-			res, err = g.CheckClientIP(c.Request, c.ClientIP())
-		} else {
-			res, err = g.Check(c.Request)
+			ip = c.ClientIP()
 		}
+		intent := ""
+		if o.intentFrom != nil {
+			intent = o.intentFrom(c)
+		}
+		res, err := g.CheckWith(c.Request, ip, intent)
 		switch {
 		case err != nil:
 			o.onError(c, err)
