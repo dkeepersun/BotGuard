@@ -25,18 +25,20 @@ import (
 //
 //	BOTGUARD_ATTACK=1 go test -run SliderAttacks -v ./internal/service/imagegen
 //
-// Both solvers see only what a browser gets (background, piece, piece_y):
+// Both solvers see only what a browser gets (background, piece, piece_y), and
+// are evaluated both when taking 2 candidates (legacy 1-decoy assumption) and
+// when taking slider.Decoys+1 (3) candidates:
 //
-//   - continuity: take the two slot-shaped places on the piece's row that
+//   - continuity: take the k slot-shaped places on the piece's row that
 //     differ most from their surroundings, lighter or darker (the slot and
-//     its decoy), and keep the one whose surroundings continue the piece's
+//     its decoys), and keep the one whose surroundings continue the piece's
 //     own pixels best: right at the edge, or 4 or 7 px either side of
 //     it, past any rim the generator draws;
 //   - library: additionally holds the photo library and is told the exact
 //     crop each picture came from, before warp and colour changes (an upper
 //     bound: a real attacker has to search for it). It divides by the crop to
-//     find the two places changed most, then keeps the one where the picture
-//     is the photo changed most evenly: the decoy's inside is a copy from
+//     find the k places changed most, then keeps the one where the picture
+//     is the photo changed most evenly: each decoy's inside is a copy from
 //     elsewhere.
 func TestSliderAttacks(t *testing.T) {
 	if os.Getenv("BOTGUARD_ATTACK") == "" {
@@ -44,6 +46,10 @@ func TestSliderAttacks(t *testing.T) {
 	}
 	const n = 300
 	lib := photos.Library()
+	type tally struct {
+		cont, cont4, cont7, library, dips int
+	}
+	counts := []int{2, slider.Decoys + 1}
 	for _, c := range []struct {
 		name string
 		src  imagegen.Source
@@ -51,7 +57,8 @@ func TestSliderAttacks(t *testing.T) {
 		{"procedural", imagegen.Source{}},
 		{"photo", imagegen.Source{Photos: lib, Share: 1}},
 	} {
-		var cont, cont4, cont7, library, dips int
+		stats := make([]tally, len(counts))
+		maxK := slider.Decoys + 1
 		for i := range n {
 			var ref *image.RGBA
 			src := imagegen.Traced(c.src, func(plain *image.RGBA) { ref = plain })
@@ -62,34 +69,46 @@ func TestSliderAttacks(t *testing.T) {
 			bg := toRGBA(decodeURL(t, p.Background))
 			piece := toRGBA(decodeURL(t, p.Piece))
 			m := pieceMask(piece)
-			cands := standout(bg, m, p.Y)
-			if near(cands, p.X) {
-				dips++
-			}
-			if pick := bestContinuity(bg, piece, m, p.Y, cands, 1); abs(pick-p.X) <= 4 {
-				cont++
-			}
-			if pick := bestContinuity(bg, piece, m, p.Y, cands, 4); abs(pick-p.X) <= 4 {
-				cont4++
-			}
-			if pick := bestContinuity(bg, piece, m, p.Y, cands, 7); abs(pick-p.X) <= 4 {
-				cont7++
-			}
+			allCands := standout(bg, m, p.Y, maxK)
+			var allLibCands []int
+			var res []float64
 			if ref != nil {
-				res := residual(bg, ref)
+				res = residual(bg, ref)
 				// Slots change the photo by a factor, darker or lighter.
-				lc := darkest(bg, m, p.Y, func(x, y int) float64 { return -math.Abs(math.Log(res[y*bg.Rect.Dx()+x])) })
-				if pick := bestMatch(bg.Rect.Dx(), res, m, p.Y, lc); abs(pick-p.X) <= 4 {
-					library++
+				allLibCands = darkest(bg, m, p.Y, maxK, func(x, y int) float64 { return -math.Abs(math.Log(res[y*bg.Rect.Dx()+x])) })
+			}
+			for ci, k := range counts {
+				cands := allCands[:min(k, len(allCands))]
+				st := &stats[ci]
+				if near(cands, p.X) {
+					st.dips++
+				}
+				if pick := bestContinuity(bg, piece, m, p.Y, cands, 1); abs(pick-p.X) <= 4 {
+					st.cont++
+				}
+				if pick := bestContinuity(bg, piece, m, p.Y, cands, 4); abs(pick-p.X) <= 4 {
+					st.cont4++
+				}
+				if pick := bestContinuity(bg, piece, m, p.Y, cands, 7); abs(pick-p.X) <= 4 {
+					st.cont7++
+				}
+				if ref != nil {
+					lc := allLibCands[:min(k, len(allLibCands))]
+					if pick := bestMatch(bg.Rect.Dx(), res, m, p.Y, lc); abs(pick-p.X) <= 4 {
+						st.library++
+					}
 				}
 			}
 		}
-		libRate := "—"
-		if c.src.Photos != nil {
-			libRate = fmt.Sprintf("%.1f%%", pct(library, n))
+		for ci, k := range counts {
+			st := stats[ci]
+			libRate := "—"
+			if c.src.Photos != nil {
+				libRate = fmt.Sprintf("%.1f%%", pct(st.library, n))
+			}
+			t.Logf("%-10s (%d cands) slot among candidates %5.1f%%  continuity at the edge %5.1f%%  4 px off %5.1f%%  7 px off %5.1f%%  library %s",
+				c.name, k, pct(st.dips, n), pct(st.cont, n), pct(st.cont4, n), pct(st.cont7, n), libRate)
 		}
-		t.Logf("%-10s slot among the two candidates %5.1f%%  continuity at the edge %5.1f%%  4 px off %5.1f%%  7 px off %5.1f%%  library %s",
-			c.name, pct(dips, n), pct(cont, n), pct(cont4, n), pct(cont7, n), libRate)
 	}
 }
 
@@ -149,9 +168,9 @@ func pieceMask(piece *image.RGBA) [][2]int {
 	return m
 }
 
-// darkest returns the two slot positions on row y where v is lowest inside
+// darkest returns the count slot positions on row y where v is lowest inside
 // the piece's shape, at least a piece apart.
-func darkest(bg *image.RGBA, m [][2]int, y int, v func(x, y int) float64, whole ...func(x int) float64) []int {
+func darkest(bg *image.RGBA, m [][2]int, y, count int, v func(x, y int) float64, whole ...func(x int) float64) []int {
 	w := bg.Rect.Dx()
 	score := make([]float64, w-slider.PieceSize)
 	for x := range score {
@@ -166,7 +185,7 @@ func darkest(bg *image.RGBA, m [][2]int, y int, v func(x, y int) float64, whole 
 		score[x] = s / float64(len(m))
 	}
 	var out []int
-	for range 2 {
+	for range count {
 		best := -1
 		for x, s := range score {
 			ok := true
@@ -179,14 +198,17 @@ func darkest(bg *image.RGBA, m [][2]int, y int, v func(x, y int) float64, whole 
 				best = x
 			}
 		}
+		if best < 0 {
+			break
+		}
 		out = append(out, best)
 	}
 	return out
 }
 
-// standout returns the two slot positions on row y, at least a piece apart,
+// standout returns the count slot positions on row y, at least a piece apart,
 // whose inside differs most in mean luma from a ring 3–6 px around it.
-func standout(bg *image.RGBA, m [][2]int, y int) []int {
+func standout(bg *image.RGBA, m [][2]int, y, count int) []int {
 	in := map[[2]int]bool{}
 	for _, p := range m {
 		in[p] = true
@@ -204,7 +226,7 @@ func standout(bg *image.RGBA, m [][2]int, y int) []int {
 		}
 	}
 	w, h := bg.Rect.Dx(), bg.Rect.Dy()
-	return darkest(bg, m, y, func(int, int) float64 { return 0 }, func(x int) float64 {
+	return darkest(bg, m, y, count, func(int, int) float64 { return 0 }, func(x int) float64 {
 		var sin, sout float64
 		var nout int
 		for _, p := range m {

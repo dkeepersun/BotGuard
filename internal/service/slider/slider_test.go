@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/imagegen/photos"
 	"image/jpeg"
 	"image/png"
 	"math"
 	"math/rand/v2"
+	"os"
 	"strings"
 	"testing"
 )
@@ -44,7 +46,7 @@ func TestGenerate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.X < PieceSize+20 || p.X > Width-PieceSize || p.Y < 4 || p.Y > Height-PieceSize-4 {
+		if p.X < minX || p.X >= maxX || p.Y < 4 || p.Y > Height-PieceSize-4 {
 			t.Fatalf("seed %d: answer out of range %d,%d", i, p.X, p.Y)
 		}
 		bg, err := jpeg.Decode(bytes.NewReader(decode(t, p.Background, "data:image/jpeg;base64,")))
@@ -55,6 +57,14 @@ func TestGenerate(t *testing.T) {
 		if err != nil || pc.Bounds().Dx() != PieceSize {
 			t.Fatalf("piece: %v", err)
 		}
+	}
+	if dir := os.Getenv("SLIDER_SAMPLE_DIR"); dir != "" {
+		p1, _ := Generate(seeded(7), imagegen.Source{})
+		_ = os.WriteFile(dir+"/slider_proc_bg.jpg", decode(t, p1.Background, "data:image/jpeg;base64,"), 0o644)
+		_ = os.WriteFile(dir+"/slider_proc_piece.png", decode(t, p1.Piece, "data:image/png;base64,"), 0o644)
+		p2, _ := Generate(seeded(12), imagegen.Source{Photos: photos.Library(), Share: 1})
+		_ = os.WriteFile(dir+"/slider_photo_bg.jpg", decode(t, p2.Background, "data:image/jpeg;base64,"), 0o644)
+		_ = os.WriteFile(dir+"/slider_photo_piece.png", decode(t, p2.Piece, "data:image/png;base64,"), 0o644)
 	}
 }
 
@@ -164,14 +174,24 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// One decoy always fits on the row, inside the answer range and clear of the
-// real slot, wherever that is.
+// Decoys (2) always fit on the row, inside the answer range and pairwise clear
+// of the real slot and each other, wherever the real slot is placed.
 func TestDecoyFits(t *testing.T) {
 	r := seeded(3)
 	for x := minX; x < maxX; x++ {
-		d := decoyX(r, []int{x})
-		if d < minX || d >= maxX || overlaps(d, x) {
-			t.Fatalf("slot at %d: decoy at %d", x, d)
+		taken, ok := placeDecoys(r, x)
+		if !ok || len(taken) != 1+Decoys || taken[0] != x {
+			t.Fatalf("slot at %d: failed to place %d decoys: %v", x, Decoys, taken)
+		}
+		for i, a := range taken {
+			if a < minX || a >= maxX {
+				t.Fatalf("slot at %d: position %d out of [%d, %d)", x, a, minX, maxX)
+			}
+			for j := i + 1; j < len(taken); j++ {
+				if overlaps(a, taken[j]) {
+					t.Fatalf("slot at %d: %d overlaps %d", x, a, taken[j])
+				}
+			}
 		}
 	}
 }
