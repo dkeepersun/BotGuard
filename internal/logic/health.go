@@ -29,6 +29,10 @@ var (
 		Name: "degraded_total", Help: "Image challenges served as PoW for lack of capacity, by cause.", Labels: []string{"cause"}})
 	metricPool = metric.NewGaugeVec(&metric.GaugeVecOpts{Namespace: "botguard", Subsystem: "gateway",
 		Name: "puzzle_pool_ready", Help: "Pre-generated puzzles ready, by kind.", Labels: []string{"kind"}})
+	metricArgon2id = metric.NewCounterVec(&metric.CounterVecOpts{Namespace: "botguard", Subsystem: "gateway",
+		Name: "argon2id_verifications_total", Help: "Argon2id PoW verification checks by outcome.", Labels: []string{"outcome"}})
+	metricArgon2idInFlight = metric.NewGaugeVec(&metric.GaugeVecOpts{Namespace: "botguard", Subsystem: "gateway",
+		Name: "argon2id_in_flight", Help: "Argon2id PoW verification load currently in flight.", Labels: []string{"resource"}})
 )
 
 // Monitor counts what the gateway answers, per minute, for the admin health
@@ -47,13 +51,17 @@ type Monitor struct {
 	// Pool reports the puzzles ready per kind and the per-kind capacity;
 	// nil when the pool is off.
 	Pool func() (ready map[string]int, size int)
-	Now  func() time.Time
+	// Argon2id reports in-flight Argon2id verification slots and KiB; nil disables gauges.
+	Argon2id func() (inFlight, memoryKiB int64)
+	Now      func() time.Time
 
-	mu       sync.Mutex
-	minute   int64
-	requests map[string]int64
-	codes    map[string]int64
-	degraded map[string]int64
+	mu              sync.Mutex
+	minute          int64
+	requests        map[string]int64
+	codes           map[string]int64
+	degraded        map[string]int64
+	argon2Verified  int64
+	argon2Saturated int64
 }
 
 // Request counts one call to route.
@@ -89,6 +97,28 @@ func (m *Monitor) Degraded(cause string) {
 	m.mu.Unlock()
 }
 
+// Argon2idVerified counts one Argon2id PoW verification executed.
+func (m *Monitor) Argon2idVerified() {
+	if m == nil {
+		return
+	}
+	metricArgon2id.Inc("verified")
+	m.mu.Lock()
+	m.argon2Verified++
+	m.mu.Unlock()
+}
+
+// Argon2idSaturated counts one Argon2id PoW verification shed due to concurrency or memory limits.
+func (m *Monitor) Argon2idSaturated() {
+	if m == nil {
+		return
+	}
+	metricArgon2id.Inc("saturated")
+	m.mu.Lock()
+	m.argon2Saturated++
+	m.mu.Unlock()
+}
+
 func (m *Monitor) bump(c *map[string]int64, key string) {
 	if *c == nil {
 		*c = make(map[string]int64)
@@ -99,8 +129,18 @@ func (m *Monitor) bump(c *map[string]int64, key string) {
 // take returns the counts so far and starts a new minute.
 func (m *Monitor) take(at time.Time) repository.HealthMinute {
 	m.mu.Lock()
-	out := repository.HealthMinute{At: at.Unix(), Instance: m.Instance, Version: m.Version, Requests: m.requests, Codes: m.codes, Degraded: m.degraded}
+	out := repository.HealthMinute{
+		At:                at.Unix(),
+		Instance:          m.Instance,
+		Version:           m.Version,
+		Requests:          m.requests,
+		Codes:             m.codes,
+		Degraded:          m.degraded,
+		Argon2idVerified:  m.argon2Verified,
+		Argon2idSaturated: m.argon2Saturated,
+	}
 	m.requests, m.codes, m.degraded = nil, nil, nil
+	m.argon2Verified, m.argon2Saturated = 0, 0
 	m.mu.Unlock()
 	if m.Pool != nil {
 		out.Pool, out.PoolSize = m.Pool()
@@ -118,7 +158,13 @@ func (m *Monitor) anomalies(h repository.HealthMinute) []repository.HealthAnomal
 		out = append(out, repository.HealthAnomaly{At: h.At, Instance: h.Instance, Kind: kind, Detail: detail})
 	}
 	if n := h.Codes["UNAVAILABLE"]; n > 0 {
-		add(repository.AnomalyUnavailable, fmt.Sprintf("返回 503 共 %d 次（Redis / MySQL 故障或过载）", n))
+		detail := fmt.Sprintf("返回 503 共 %d 次（Redis / MySQL 故障或过载）", n)
+		if h.Argon2idSaturated > 0 {
+			detail = fmt.Sprintf("返回 503 共 %d 次（含 Argon2id 校验满载 %d 次）", n, h.Argon2idSaturated)
+		}
+		add(repository.AnomalyUnavailable, detail)
+	} else if h.Argon2idSaturated > 0 {
+		add(repository.AnomalyUnavailable, fmt.Sprintf("Argon2id 校验满载拒绝 %d 次", h.Argon2idSaturated))
 	}
 	if q, s := h.Degraded[DegradeQuota], h.Degraded[DegradeSaturated]; q+s > 0 {
 		add(repository.AnomalyDegraded, fmt.Sprintf("图片题降级为 PoW 共 %d 次：应用超配额 %d 次，生成满载 %d 次", q+s, q, s))
@@ -168,6 +214,11 @@ func (m *Monitor) Run(ctx context.Context) {
 }
 
 func (m *Monitor) refreshPoolGauge() {
+	if m.Argon2id != nil {
+		inFlight, memKiB := m.Argon2id()
+		metricArgon2idInFlight.Set(float64(inFlight), "slots")
+		metricArgon2idInFlight.Set(float64(memKiB), "memory_kib")
+	}
 	if m.Pool == nil {
 		return
 	}
@@ -175,6 +226,13 @@ func (m *Monitor) refreshPoolGauge() {
 	for k, n := range ready {
 		metricPool.Set(float64(n), k)
 	}
+}
+
+// Argon2idLoad reports the current in-flight Argon2id verification count and
+// reserved memory in KiB for the Monitor.
+func (g *Gateway) Argon2idLoad() (inFlight, memoryKiB int64) {
+	l := g.powLimiter()
+	return l.InFlight(), l.MemoryInUseKiB()
 }
 
 // PoolLevels reports the pooled puzzles ready per kind, for the Monitor;

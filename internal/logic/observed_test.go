@@ -730,3 +730,234 @@ func TestWorkerMismatchCounterAndVerifyClientIP(t *testing.T) {
 		}
 	}
 }
+
+func TestArgon2idGatewayPolicyAndLimiter(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+	h.g.Monitor = &Monitor{Instance: "gw-argon:8090"}
+	h.g.PowLimiter = pow.NewVerifierLimiter(1, 64)
+
+	highSig := clean()
+	highSig.Webdriver = true
+	highSig.HeadlessUA = true // score 100 -> LevelHigh
+
+	// Disabled by default: high risk still gets sha256-target-v1.
+	if c := h.issueFor(t, "adaptive", highSig, false); c.Algorithm != pow.AlgSHA256Target {
+		t.Fatalf("argon2id disabled should issue sha256: %s", c.Algorithm)
+	}
+
+	// Enable Argon2id with fast 64 KiB test cost.
+	h.g.Settings.Argon2idEnabled = true
+	h.g.Settings.Argon2idMemoryKiB = 64
+	h.g.Settings.Argon2idIterations = 2
+	h.g.Settings.Argon2idPuzzles = 2
+	h.g.Settings.Argon2idDifficulty = 2
+
+	// Low-risk and medium-risk (NO_SIGNALS=40) stay on sha256-target-v1.
+	if c := h.issueFor(t, "adaptive", clean(), false); c.Algorithm != pow.AlgSHA256Target {
+		t.Fatalf("low risk must stay sha256: %s", c.Algorithm)
+	}
+	if c := h.issueFor(t, "adaptive", nil, false); c.Algorithm != pow.AlgSHA256Target {
+		t.Fatalf("medium risk must stay sha256: %s", c.Algorithm)
+	}
+
+	// High-risk challenge gets argon2id-target-v1.
+	cHigh := h.issueFor(t, "adaptive", highSig, false)
+	if cHigh.Algorithm != pow.AlgArgon2idTarget || cHigh.Params.MemoryKiB != 64 || cHigh.Params.Iterations != 2 || cHigh.Params.Puzzles != 2 {
+		t.Fatalf("high risk argon2id issue: %+v", cHigh)
+	}
+	noncesHigh, err := pow.Solve(cHigh.Algorithm, cHigh.ChallengeID, cHigh.Params)
+	if err != nil {
+		t.Fatalf("pow.Solve argon2id: %v", err)
+	}
+
+	// Saturate the single Argon2id verification slot: Argon2id solve must answer
+	// 503 UNAVAILABLE immediately without burning the challenge, while SHA-256
+	// solves continue unaffected.
+	hold, err := h.g.PowLimiter.Acquire(pow.AlgArgon2idTarget, cHigh.Params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cSHA := h.issueFor(t, "login", clean(), false)
+	shaNonces, _ := pow.Solve(cSHA.Algorithm, cSHA.ChallengeID, cSHA.Params)
+	if _, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: cSHA.Challenge, Nonces: shaNonces, Origin: originA, ClientIP: h.ip}); err != nil {
+		hold()
+		t.Fatalf("sha256 solve must bypass saturated argon2id slots: %v", err)
+	}
+	h.clock = h.clock.Add(2 * time.Second)
+	drag := &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)}
+	if _, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: cHigh.Challenge, Nonces: noncesHigh, Origin: originA, ClientIP: h.ip, Answer: drag, Signals: highSig}); code(err) != "UNAVAILABLE" {
+		hold()
+		t.Fatalf("saturated argon2id solve: got %v, want UNAVAILABLE", err)
+	}
+	hold()
+
+	// Once capacity frees up, the unburned Argon2id challenge verifies and produces a valid token.
+	solHigh, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: cHigh.Challenge, Nonces: noncesHigh, Origin: originA, ClientIP: h.ip, Answer: drag, Signals: highSig})
+	if err != nil {
+		t.Fatalf("argon2id solve after release: %v", err)
+	}
+	if v, err := h.verify(solHigh.Token, "adaptive", "r-argon-high"); err != nil || !v.Success || v.RiskLevel != risk.LevelHigh {
+		t.Fatalf("argon2id verify: %+v %v", v, err)
+	}
+
+	// Wrong Argon2id proof returns 422 PROOF_INVALID and burns the challenge (409 CHALLENGE_USED).
+	cBad := h.issueFor(t, "login", highSig, false)
+	badNonces := []string{"0", "0"}
+	for pow.Verify(cBad.Algorithm, cBad.ChallengeID, cBad.Params, badNonces) == nil {
+		badNonces[0] += "1"
+	}
+	if _, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: cBad.Challenge, Nonces: badNonces, Origin: originA, ClientIP: h.ip}); code(err) != "PROOF_INVALID" {
+		t.Fatalf("wrong argon2id proof: %v", err)
+	}
+	goodForBad, _ := pow.Solve(cBad.Algorithm, cBad.ChallengeID, cBad.Params)
+	if _, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: cBad.Challenge, Nonces: goodForBad, Origin: originA, ClientIP: h.ip}); code(err) != "CHALLENGE_USED" {
+		t.Fatalf("reused argon2id challenge: %v", err)
+	}
+
+	// Under-attack app issues argon2id-target-v1 even for low-risk traffic,
+	// EXCEPT allowlisted IPs which stay on sha256-target-v1 + invisible.
+	h.g.Settings.AttackFailures, h.g.Settings.AttackRatioPercent, h.g.Settings.AttackHold = 2, 50, 10*time.Minute
+	for i := 0; i < 2; i++ {
+		att := netip.AddrFrom4([4]byte{203, 0, byte(10 + i), 9})
+		c, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "slide", Origin: originA, ClientIP: att, Signals: clean()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ns, _ := pow.Solve(c.Algorithm, c.ChallengeID, c.Params)
+		_, _, _ = h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: c.Challenge, Nonces: ns, Origin: originA, ClientIP: att, Answer: &SliderAnswer{X: 10, Trajectory: humanDrag(10)}, Signals: clean()})
+	}
+	cAttacked := h.issueFor(t, "adaptive", clean(), false)
+	if cAttacked.Algorithm != pow.AlgArgon2idTarget {
+		t.Fatalf("under attack should issue argon2id: %s", cAttacked.Algorithm)
+	}
+	allowPrefix, _ := domain.NormalizeCIDR("198.51.100.77")
+	h.apps.apps[appA].IPList = []domain.ListEntry{{Prefix: allowPrefix, Effect: domain.ListAllow}}
+	cAllow, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: netip.MustParseAddr("198.51.100.77"), Signals: highSig})
+	if err != nil || cAllow.Algorithm != pow.AlgSHA256Target || cAllow.Kind != domain.KindInvisible {
+		t.Fatalf("allowlisted under attack must stay sha256 invisible: %+v %v", cAllow, err)
+	}
+
+	hm := h.g.Monitor.take(h.clock)
+	if hm.Argon2idVerified != 2 || hm.Argon2idSaturated != 1 {
+		t.Fatalf("monitor argon2id counters: verified=%d saturated=%d", hm.Argon2idVerified, hm.Argon2idSaturated)
+	}
+}
+
+func TestClickAndGridFittsPathTelemetry(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+
+	// clickTargets: (60,50) -> (220,80) -> (140,160)
+	clicks := [][3]float64{{620, 60, 50}, {1340, 220, 80}, {2190, 140, 160}}
+	moves := []int{6, 12, 11}
+
+	// Build a natural curved, late-decelerating human path vs a laser-collinear path.
+	humanHop := func(a, b [3]float64, arc float64) [][3]float64 {
+		var pts [][3]float64
+		dx, dy := b[1]-a[1], b[2]-a[2]
+		dt := b[0] - a[0]
+		// Strong ease-out (1 - (1-u)^2.4) so the final 25% of distance takes much longer.
+		for k := 1; k <= 12; k++ {
+			u := float64(k) / 13.0
+			s := 1 - math.Pow(1-u, 2.4)
+			nx, ny := -dy/math.Hypot(dx, dy), dx/math.Hypot(dx, dy)
+			curve := math.Sin(math.Pi*s) * arc
+			pts = append(pts, [3]float64{a[0] + u*dt, a[1] + s*dx + nx*curve, a[2] + s*dy + ny*curve})
+		}
+		return pts
+	}
+	var humanPath [][3]float64
+	humanPath = append(humanPath, humanHop(clicks[0], clicks[1], 14)...)
+	humanPath = append(humanPath, humanHop(clicks[1], clicks[2], -11)...)
+
+	var laserPath [][3]float64
+	for i := 1; i < len(clicks); i++ {
+		a, b := clicks[i-1], clicks[i]
+		for k := 1; k <= 6; k++ {
+			u := float64(k) / 7.0
+			laserPath = append(laserPath, [3]float64{a[0] + u*(b[0]-a[0]), a[1] + u*(b[1]-a[1]), a[2] + u*(b[2]-a[2])})
+		}
+	}
+
+	// 1. Oversized answer.path (> 200 points) rejected with 400 INVALID_REQUEST on both click and grid.
+	tooLong := make([][3]float64, 201)
+	cClick := h.issueFor(t, "clicks", clean(), false)
+	if _, err := h.solveWith(cClick, &SliderAnswer{Clicks: clicks, MovesBetween: moves, Path: tooLong}, clean()); code(err) != "INVALID_REQUEST" {
+		t.Fatalf("oversized click path: %v", err)
+	}
+	cGrid := h.issueFor(t, "count", clean(), false)
+	gridClicks := [][3]float64{{650, 53, 33}, {1380, 160, 100}, {2260, 266, 166}}
+	if _, err := h.solveWith(cGrid, &SliderAnswer{Clicks: gridClicks, MovesBetween: moves, Path: tooLong}, clean()); code(err) != "INVALID_REQUEST" {
+		t.Fatalf("oversized grid path: %v", err)
+	}
+
+	// 2. Empty path (older widget) and curved human path pass without CLICK_PATH_SUSPICIOUS.
+	for name, path := range map[string][][3]float64{"empty": nil, "human": humanPath} {
+		c := h.issueFor(t, "clicks", clean(), false)
+		sol, err := h.solveWith(c, &SliderAnswer{Clicks: clicks, MovesBetween: moves, Path: path}, clean())
+		if err != nil {
+			t.Fatalf("%s solve: %v", name, err)
+		}
+		v, err := h.verify(sol.Token, "clicks", "r-path-"+name)
+		if err != nil || !v.Success || slices.Contains(v.RiskReasons, risk.ReasonClickPathSuspicious) {
+			t.Fatalf("%s verify: %+v %v", name, v, err)
+		}
+	}
+
+	// 3. Touch input skips mouse/pen Fitts path check even if path points are collinear.
+	cTouch := h.issueFor(t, "clicks", touch(), false)
+	solTouch, err := h.solveWith(cTouch, &SliderAnswer{Clicks: clicks, MovesBetween: []int{0, 0, 0}, Path: laserPath}, touch())
+	if err != nil {
+		t.Fatalf("touch solve: %v", err)
+	}
+	if v, _ := h.verify(solTouch.Token, "clicks", "r-path-touch"); slices.Contains(v.RiskReasons, risk.ReasonClickPathSuspicious) {
+		t.Fatalf("touch flagged CLICK_PATH_SUSPICIOUS: %+v", v)
+	}
+
+	// 4. Synthetic laser-collinear path on click_shape (+25 weight pushes score 10 -> 35 = medium)
+	// and on grid_count flags CLICK_PATH_SUSPICIOUS and increments solve_reason:CLICK_PATH_SUSPICIOUS.
+	mildSig := clean()
+	mildSig.DesktopNoPlugins = true // weight 10; +25 = 35 -> medium
+	cSusClick := h.issueFor(t, "clicks", mildSig, false)
+	solSusClick, err := h.solveWith(cSusClick, &SliderAnswer{Clicks: clicks, MovesBetween: moves, Path: laserPath}, mildSig)
+	if err != nil {
+		t.Fatalf("suspicious click solve: %v", err)
+	}
+	vSusClick, err := h.verify(solSusClick.Token, "clicks", "r-path-sus-click")
+	if err != nil || !vSusClick.Success || vSusClick.RiskLevel != risk.LevelMedium || !slices.Contains(vSusClick.RiskReasons, risk.ReasonClickPathSuspicious) {
+		t.Fatalf("suspicious click verify: %+v %v", vSusClick, err)
+	}
+
+	var gridLaser [][3]float64
+	for i := 1; i < len(gridClicks); i++ {
+		a, b := gridClicks[i-1], gridClicks[i]
+		for k := 1; k <= 6; k++ {
+			u := float64(k) / 7.0
+			gridLaser = append(gridLaser, [3]float64{a[0] + u*(b[0]-a[0]), a[1] + u*(b[1]-a[1]), a[2] + u*(b[2]-a[2])})
+		}
+	}
+	cSusGrid := h.issueFor(t, "count", clean(), false)
+	solSusGrid, err := h.solveWith(cSusGrid, &SliderAnswer{Clicks: gridClicks, MovesBetween: moves, Path: gridLaser}, clean())
+	if err != nil {
+		t.Fatalf("suspicious grid solve: %v", err)
+	}
+	vSusGrid, err := h.verify(solSusGrid.Token, "count", "r-path-sus-grid")
+	if err != nil || !vSusGrid.Success || !slices.Contains(vSusGrid.RiskReasons, risk.ReasonClickPathSuspicious) {
+		t.Fatalf("suspicious grid verify: %+v %v", vSusGrid, err)
+	}
+
+	hours, err := h.g.Stats.Hours(ctx, 1, h.clock.Add(-time.Hour), h.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var solveReasonCount int64
+	for _, hr := range hours {
+		solveReasonCount += hr.Counts[FieldSolveReason+risk.ReasonClickPathSuspicious]
+	}
+	if solveReasonCount != 2 {
+		t.Fatalf("solve_reason:CLICK_PATH_SUSPICIOUS = %d, want 2", solveReasonCount)
+	}
+}

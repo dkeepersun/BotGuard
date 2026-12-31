@@ -13,9 +13,12 @@ func TestMonitorCountsAndRules(t *testing.T) {
 	none.Request("challenges") // a nil Monitor counts nothing and never panics
 	none.Fail("challenges", "UNAVAILABLE")
 	none.Degraded(DegradeQuota)
+	none.Argon2idVerified()
+	none.Argon2idSaturated()
 
 	m := &Monitor{Instance: "gw:8090", RateLimitedPerMinute: 3,
-		Pool: func() (map[string]int, int) { return map[string]int{"slider": 2}, 64 }}
+		Pool:     func() (map[string]int, int) { return map[string]int{"slider": 2}, 64 },
+		Argon2id: func() (int64, int64) { return 1, 4096 }}
 	for range 5 {
 		m.Request("challenges")
 	}
@@ -27,11 +30,16 @@ func TestMonitorCountsAndRules(t *testing.T) {
 	m.Degraded(DegradeQuota)
 	m.Degraded(DegradeSaturated)
 	m.Degraded(DegradeSaturated)
+	m.Argon2idVerified()
+	m.Argon2idVerified()
+	m.Argon2idSaturated()
+	m.refreshPoolGauge()
 
 	at := time.Unix(1_790_000_040, 0)
 	h := m.take(at)
 	if h.At != at.Unix() || h.Instance != "gw:8090" || h.Requests["challenges"] != 5 || h.Requests["verify"] != 1 ||
 		h.Codes["RATE_LIMITED"] != 3 || h.Codes["UNAVAILABLE"] != 1 || h.Degraded[DegradeSaturated] != 2 ||
+		h.Argon2idVerified != 2 || h.Argon2idSaturated != 1 ||
 		h.Pool["slider"] != 2 || h.PoolSize != 64 || h.Goroutines == 0 {
 		t.Fatalf("minute: %+v", h)
 	}

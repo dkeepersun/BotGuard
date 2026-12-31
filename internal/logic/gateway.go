@@ -27,6 +27,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
+	"github.com/dkeepersun/BotGuard/internal/service/pow"
 	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
 	"github.com/dkeepersun/BotGuard/internal/service/signature"
@@ -113,6 +114,15 @@ type Settings struct {
 	IPHashKey []byte
 	// RotateToleranceDegrees is how far off the rotate answer may be.
 	RotateToleranceDegrees int
+
+	// Argon2id memory-hard PoW policy for high-risk and under-attack challenges.
+	Argon2idEnabled       bool
+	Argon2idMemoryKiB     int
+	Argon2idIterations    int
+	Argon2idPuzzles       int
+	Argon2idDifficulty    uint64
+	Argon2idMaxConcurrent int
+	Argon2idMaxMemoryMB   int
 }
 
 type Gateway struct {
@@ -140,6 +150,11 @@ type Gateway struct {
 	// Backgrounds picks each app's picture source; nil draws procedural
 	// pictures only.
 	Backgrounds *Backgrounds
+	// PowLimiter bounds concurrent Argon2id PoW verifications and scratch RAM;
+	// nil initializes a default limiter lazily from Settings.
+	PowLimiter     *pow.VerifierLimiter
+	defaultLimiter *pow.VerifierLimiter
+	limiterOnce    sync.Once
 }
 
 func (g *Gateway) limit(ctx context.Context, dim, subject string, quota int) error {

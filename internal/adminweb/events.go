@@ -50,7 +50,7 @@ var historyReasons = []string{risk.ReasonWebdriver, risk.ReasonHeadlessUA, risk.
 	risk.ReasonUAPlatformMismatch, risk.ReasonNoLanguages, risk.ReasonDesktopNoPlugins, risk.ReasonClickWithoutMove, risk.ReasonFastClick,
 	risk.ReasonNoInteraction, risk.ReasonDesktopTouch, risk.ReasonUAHeaderMismatch, risk.ReasonNoSignals, risk.ReasonIPRecentFailures,
 	risk.ReasonPrefixFailures, risk.ReasonIPHighRate, risk.ReasonIPChanged, risk.ReasonSolveTooFast, risk.ReasonPointerMismatch,
-	risk.ReasonTrajectorySmooth, risk.ReasonKeyboardInput, risk.ReasonTouchInput, risk.ReasonFallbackChosen,
+	risk.ReasonTrajectorySmooth, risk.ReasonClickPathSuspicious, risk.ReasonKeyboardInput, risk.ReasonTouchInput, risk.ReasonFallbackChosen,
 	risk.ReasonCapacityDegraded, risk.ReasonAppUnderAttack, risk.ReasonIPAllowlisted}
 
 // historyResults are the result codes offered besides pass / fail.
@@ -200,7 +200,7 @@ var (
 		risk.ReasonNoInteraction, risk.ReasonDesktopTouch, risk.ReasonUAHeaderMismatch}
 	// solveSignals are added while answering; TRAJECTORY_SMOOTH is judged
 	// on drag kinds only and gets that denominator.
-	solveSignals = []string{risk.ReasonTrajectorySmooth, risk.ReasonSolveTooFast, risk.ReasonIPChanged,
+	solveSignals = []string{risk.ReasonTrajectorySmooth, risk.ReasonClickPathSuspicious, risk.ReasonSolveTooFast, risk.ReasonIPChanged,
 		risk.ReasonPointerMismatch, risk.ReasonKeyboardInput, risk.ReasonTouchInput, risk.ReasonUntrustedEvent}
 )
 

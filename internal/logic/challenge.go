@@ -53,9 +53,21 @@ const (
 	// minHumanSolve is the least time between issuing an image challenge and
 	// its answer that a person needs to see the picture and act on it.
 	minHumanSolve = 800 * time.Millisecond
+	// maxClickPathPoints bounds downsampled pointer path samples on click/grid answers.
+	maxClickPathPoints = 200
 )
 
 var errIPForbidden = errx.New(http.StatusForbidden, "IP_FORBIDDEN", "当前网络已被限制访问")
+
+func (g *Gateway) powLimiter() *pow.VerifierLimiter {
+	if g.PowLimiter != nil {
+		return g.PowLimiter
+	}
+	g.limiterOnce.Do(func() {
+		g.defaultLimiter = pow.NewVerifierLimiter(g.Settings.Argon2idMaxConcurrent, int64(g.Settings.Argon2idMaxMemoryMB)*1024)
+	})
+	return g.defaultLimiter
+}
 
 func (g *Gateway) riskThresholds(app *domain.App) (medium, high int) {
 	if app != nil && app.RiskMedium > 0 && app.RiskHigh > app.RiskMedium {
@@ -601,15 +613,41 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 	}
 	st.kind, st.level, st.reasons = kind, level, assessment.Reasons
 
-	difficulty := min(policy.Difficulty*factor, g.Settings.MaxDifficulty)
-	if degraded {
-		// A multiple of a small action difficulty is still nearly free for
-		// native code; the degraded path gets an absolute floor as well.
-		difficulty = min(max(difficulty, g.Settings.DegradedMinDifficulty), g.Settings.MaxDifficulty)
+	alg := pow.AlgSHA256Target
+	var params pow.Params
+	if g.Settings.Argon2idEnabled && ipEffect != domain.ListAllow && (level == risk.LevelHigh || attacked) {
+		alg = pow.AlgArgon2idTarget
+		aPuzzles := g.Settings.Argon2idPuzzles
+		if aPuzzles <= 0 {
+			aPuzzles = 4
+		}
+		aDiff := g.Settings.Argon2idDifficulty
+		if aDiff == 0 {
+			aDiff = 4
+		}
+		if g.Settings.MaxDifficulty > 0 {
+			aDiff = min(aDiff, g.Settings.MaxDifficulty)
+		}
+		aMem := g.Settings.Argon2idMemoryKiB
+		if aMem <= 0 {
+			aMem = 4096
+		}
+		aIter := g.Settings.Argon2idIterations
+		if aIter <= 0 {
+			aIter = 2
+		}
+		params, err = pow.NewArgon2idParams(aPuzzles, aDiff, aMem, aIter)
+	} else {
+		difficulty := min(policy.Difficulty*factor, g.Settings.MaxDifficulty)
+		if degraded {
+			// A multiple of a small action difficulty is still nearly free for
+			// native code; the degraded path gets an absolute floor as well.
+			difficulty = min(max(difficulty, g.Settings.DegradedMinDifficulty), g.Settings.MaxDifficulty)
+		}
+		params, err = pow.NewParams(policy.Puzzles, difficulty)
 	}
-	params, err := pow.NewParams(policy.Puzzles, difficulty)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("app %d action %s has invalid pow policy", app.ID, in.Action)
+		logx.WithContext(ctx).Errorf("app %d action %s has invalid pow policy: %v", app.ID, in.Action, err)
 		return nil, origin, errx.ErrUnavailable
 	}
 	id, err := challenge.NewID()
@@ -663,7 +701,7 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		AppKey:        app.AppKey,
 		Action:        in.Action,
 		Origin:        origin,
-		Algorithm:     pow.AlgSHA256Target,
+		Algorithm:     alg,
 		Params:        params,
 		PolicyVersion: app.PolicyVersion,
 		IssuedAt:      now.Unix(),
@@ -690,6 +728,9 @@ type SliderAnswer struct {
 	Trajectory   [][3]float64 `json:"trajectory"`
 	Clicks       [][3]float64 `json:"clicks"`
 	MovesBetween []int        `json:"moves_between"`
+	// Path carries optional downsampled pointer movements ([ms, x, y]) on click
+	// and grid challenges for Fitts's Law and synthetic path analysis.
+	Path [][3]float64 `json:"path,omitempty"`
 	// Swap is the jigsaw answer: the dragged tile and the one it was dropped
 	// on; Trajectory then holds the drag in image coordinates.
 	Swap []int `json:"swap"`
@@ -871,7 +912,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if policy, ok := app.Actions[p.Action]; !ok || !policy.Enabled {
 		return nil, origin, errx.ErrActionForbidden
 	}
-	if p.Algorithm != pow.AlgSHA256Target {
+	if p.Algorithm != pow.AlgSHA256Target && p.Algorithm != pow.AlgArgon2idTarget {
 		return nil, origin, errx.ErrChallengeInvalid
 	}
 	if err := pow.CheckNonces(p.Params, in.Nonces); err != nil {
@@ -881,14 +922,14 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	isClick := domain.ClickKind(p.Kind)
 	isJigsaw := p.Kind == domain.KindJigsaw
 	isGrid := domain.GridKind(p.Kind)
-	if isGrid && (in.Answer == nil || len(in.Answer.Clicks) > grid.MaxClicks || len(in.Answer.MovesBetween) > grid.MaxClicks) {
-		return nil, origin, errx.InvalidRequest("选格题需要 answer.clicks，且不超过 24 次点击")
+	if isGrid && (in.Answer == nil || len(in.Answer.Clicks) > grid.MaxClicks || len(in.Answer.MovesBetween) > grid.MaxClicks || len(in.Answer.Path) > maxClickPathPoints) {
+		return nil, origin, errx.InvalidRequest("选格题需要 answer.clicks，不超过 24 次点击且轨迹不超过 200 个点")
 	}
 	if isJigsaw && (in.Answer == nil || len(in.Answer.Swap) != 2 || len(in.Answer.Trajectory) > jigsaw.MaxPoints) {
 		return nil, origin, errx.InvalidRequest("拼图题需要 answer.swap，且轨迹不超过 400 个点")
 	}
-	if isClick && (in.Answer == nil || len(in.Answer.Clicks) > click.MaxClicks || len(in.Answer.MovesBetween) > click.MaxClicks) {
-		return nil, origin, errx.InvalidRequest("点选题需要 answer.clicks，且不超过 8 次点击")
+	if isClick && (in.Answer == nil || len(in.Answer.Clicks) > click.MaxClicks || len(in.Answer.MovesBetween) > click.MaxClicks || len(in.Answer.Path) > maxClickPathPoints) {
+		return nil, origin, errx.InvalidRequest("点选题需要 answer.clicks，不超过 8 次点击且轨迹不超过 200 个点")
 	}
 	if domain.DragKind(p.Kind) {
 		if in.Answer == nil || len(in.Answer.Trajectory) > slider.MaxPoints {
@@ -898,6 +939,16 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 			points = append(points, slider.Point{T: t[0], X: t[1], Y: t[2]})
 		}
 	}
+	releasePow, err := g.powLimiter().Acquire(p.Algorithm, p.Params)
+	if errors.Is(err, pow.ErrVerifySaturated) {
+		g.Monitor.Argon2idSaturated()
+		return nil, origin, errx.ErrUnavailable
+	}
+	if err != nil {
+		return nil, origin, errx.ErrChallengeInvalid
+	}
+	defer releasePow()
+
 	// Another replica's clock may run up to skew behind ours and still accept
 	// the challenge through the whole of its own second exp+skew, so the mark
 	// lives until that second is over: one more than the two margins.
@@ -924,11 +975,19 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		}
 		return g.fail(ctx, in.ClientIP, e)
 	}
-	if err := pow.Verify(p.Algorithm, p.ChallengeID, p.Params, in.Nonces); err != nil {
-		if errors.Is(err, pow.ErrProofInvalid) {
+	verifyErr := pow.Verify(p.Algorithm, p.ChallengeID, p.Params, in.Nonces)
+	releasePow()
+	if verifyErr != nil {
+		if errors.Is(verifyErr, pow.ErrProofInvalid) {
+			if p.Algorithm == pow.AlgArgon2idTarget {
+				g.Monitor.Argon2idVerified()
+			}
 			return nil, origin, fail(errx.ErrProofInvalid)
 		}
 		return nil, origin, errx.ErrChallengeInvalid
+	}
+	if p.Algorithm == pow.AlgArgon2idTarget {
+		g.Monitor.Argon2idVerified()
 	}
 	sealedOK := false
 	if in.SignalsSealed != "" {
@@ -1033,6 +1092,11 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		}
 		if isJigsaw && slider.Smooth(trajectoryPoints(in.Answer.Trajectory)) {
 			observed = append(observed, risk.ReasonTrajectorySmooth)
+		}
+	}
+	if (isClick || isGrid) && input != risk.PointerKeyboard && input != risk.PointerTouch {
+		if click.FittsSuspicious(in.Answer.Clicks, in.Answer.Path, input) {
+			observed = append(observed, risk.ReasonClickPathSuspicious)
 		}
 	}
 	if state.Prefix != "" && clientip.Prefix(in.ClientIP) != state.Prefix {

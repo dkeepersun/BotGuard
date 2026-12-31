@@ -574,6 +574,7 @@ func TestReasonTextLabels(t *testing.T) {
 		"VERIFY_IP_CHANGED":     "核验网段变化",
 		"IP_ALLOWLISTED":        "IP 白名单放行",
 		"IP_FORBIDDEN":          "IP 已被封禁",
+		"CLICK_PATH_SUSPICIOUS": "点击轨迹异常",
 	} {
 		if got := reasonText(code); got != want {
 			t.Errorf("reasonText(%q) = %q, want %q", code, got, want)

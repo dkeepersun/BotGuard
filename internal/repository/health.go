@@ -17,14 +17,16 @@ type HealthMinute struct {
 	Instance string `json:"instance"`
 	// Version is the gateway's version.String(), so the console can show
 	// instances left on another release.
-	Version    string           `json:"version,omitempty"`
-	Requests   map[string]int64 `json:"requests,omitempty"` // by route
-	Codes      map[string]int64 `json:"codes,omitempty"`
-	Degraded   map[string]int64 `json:"degraded,omitempty"`
-	Pool       map[string]int   `json:"pool,omitempty"` // puzzles ready, by kind
-	PoolSize   int              `json:"pool_size,omitempty"`
-	Goroutines int              `json:"goroutines"`
-	HeapMB     int              `json:"heap_mb"`
+	Version           string           `json:"version,omitempty"`
+	Requests          map[string]int64 `json:"requests,omitempty"` // by route
+	Codes             map[string]int64 `json:"codes,omitempty"`
+	Degraded          map[string]int64 `json:"degraded,omitempty"`
+	Pool              map[string]int   `json:"pool,omitempty"` // puzzles ready, by kind
+	PoolSize          int              `json:"pool_size,omitempty"`
+	Argon2idVerified  int64            `json:"argon2id_verified,omitempty"`
+	Argon2idSaturated int64            `json:"argon2id_saturated,omitempty"`
+	Goroutines        int              `json:"goroutines"`
+	HeapMB            int              `json:"heap_mb"`
 }
 
 // HealthAnomaly is a minute that crossed a rule (docs/deploy.md 运行监控).

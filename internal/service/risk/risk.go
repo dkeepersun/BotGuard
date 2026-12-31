@@ -151,6 +151,9 @@ const (
 	// ReasonIPAllowlisted: the client matched an app IP/CIDR allow entry and
 	// bypassed interactive escalation while still completing verified PoW.
 	ReasonIPAllowlisted = "IP_ALLOWLISTED"
+	// ReasonClickPathSuspicious: pointer path telemetry on a click or grid
+	// challenge violated Fitts's Law or showed synthetic collinearity.
+	ReasonClickPathSuspicious = "CLICK_PATH_SUSPICIOUS"
 )
 
 // Pointer types the widget reports. Anything else is treated as a mouse, the
@@ -200,16 +203,17 @@ var Weights = map[string]int{
 	ReasonSolveTooFast:        25,
 	ReasonPointerMismatch:     15,
 	// Also an open DevTools window: a puzzle for the developer, not a block.
-	ReasonCDP:              25,
-	ReasonNativeTampered:   40,
-	ReasonTrajectorySmooth: 15,
-	ReasonUnsealedSignals:  0, // dynamic: configured via Risk.UnsealedSignalsScore
-	ReasonVerifyIPChanged:  0, // informational: step-up / Guard.RejectIPChange
-	ReasonAppUnderAttack:   0, // informational: the level is raised instead
-	ReasonFallbackChosen:   0, // informational: the business server decides
-	ReasonTouchInput:       0, // informational
-	ReasonCapacityDegraded: 0, // informational
-	ReasonIPAllowlisted:    0, // informational: matched app IP allowlist
+	ReasonCDP:                 25,
+	ReasonNativeTampered:      40,
+	ReasonClickPathSuspicious: 25,
+	ReasonTrajectorySmooth:    15,
+	ReasonUnsealedSignals:     0, // dynamic: configured via Risk.UnsealedSignalsScore
+	ReasonVerifyIPChanged:     0, // informational: step-up / Guard.RejectIPChange
+	ReasonAppUnderAttack:      0, // informational: the level is raised instead
+	ReasonFallbackChosen:      0, // informational: the business server decides
+	ReasonTouchInput:          0, // informational
+	ReasonCapacityDegraded:    0, // informational
+	ReasonIPAllowlisted:       0, // informational: matched app IP allowlist
 }
 
 const (
