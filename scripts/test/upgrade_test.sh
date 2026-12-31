@@ -203,7 +203,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
   said "没有全部替换"
   run 0 "$BG" upgrade v1.0.0
   run 0 "$BG" upgrade v1.0.1
-  rm -r "$APP"/backups/*-v1.0.1-auto "$APP/backups/$(basename "$b")"
+  rm -r "$APP"/backups/*-v1.0.1*-auto "$APP/backups/$(basename "$b")"
   old="$(pids)"
 fi
 
