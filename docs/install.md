@@ -67,7 +67,7 @@ curl -fsSL https://raw.githubusercontent.com/dkeepersun/BotGuard/main/scripts/in
 | 方式 | 适合 | 升级命令 |
 |---|---|---|
 | `package`：deb / rpm 包 | 有 apt 或 dnf 的服务器，和系统软件一起管理 | `sudo apt upgrade` / `sudo dnf upgrade` |
-| `binary`：发布包 | 任意 Linux，包括没有软件源的环境；macOS 的默认方式 | `sudo botguard upgrade`（macOS 不加 sudo） |
+| `binary`：发布包 | 任意 Linux，包括没有软件源的环境；macOS 的默认方式 | `sudo botguard upgrade`（macOS 不加 sudo；配置 `/etc/botguard/release-pubkey` 或 `BOTGUARD_RELEASE_PUBKEY` 后自动用 `botguard-ctl verify-release` 校验 Ed25519 发布签名） |
 | `docker`：Docker Compose | 已在用 Docker 的环境；手动部署时也能在 macOS、Windows 上运行 | 重新执行安装命令 |
 | `source`：源码编译 | 需要运行未发布代码的测试环境 | `sudo botguard update` |
 
@@ -145,6 +145,7 @@ docker compose exec admin-web botguard-ctl admin create -username admin
 | `BOTGUARD_LISTEN` | `0.0.0.0` | gateway 端口绑定的宿主机地址 |
 | `BOTGUARD_PORT` | `8090` | gateway 对外端口 |
 | `BOTGUARD_ADMIN_PORT` | `8091` | 管理后台端口（只绑定 127.0.0.1） |
+| `BOTGUARD_REDIS_PASSWORD` | 空（`install.sh` 自动生成） | 内置 Redis 容器的 `requirepass` 密码 |
 | `BOTGUARD_TRUSTED_PROXIES` | 空 | 反向代理的地址或网段，逗号分隔，见下 |
 | `BOTGUARD_HTTPS_PROXY`、`BOTGUARD_NO_PROXY` | 空 | 管理后台访问外网（发送告警、检查更新）用的代理，以及不走代理的地址 |
 

@@ -12,6 +12,7 @@
 | `/usr/local/bin/botguard`（deb/rpm 包为 `/usr/bin/botguard`） | 指向 `scripts/botguard.sh` 的链接，下文的 `botguard` 命令 |
 | `/etc/botguard/gateway.yaml`、`admin-web.yaml` | 服务配置 |
 | `/etc/botguard/botguard.env` | 密钥和数据库连接，权限 0600，格式见 `deploy/botguard.env.example` |
+| `/etc/botguard/release-pubkey`（可选） | `botguard upgrade` 校验发布包 `checksums.txt.sig` 用的 Ed25519 公钥（`id:base64`，支持逗号或换行分隔多把公钥轮换；也可写在 `botguard.env` 的 `BOTGUARD_RELEASE_PUBKEY`） |
 | `/var/lib/botguard/botguard.db` | SQLite 数据库，只有 `botguard` 用户可读写 |
 | `/etc/systemd/system/botguard-gateway.service`、`botguard-admin-web.service` | systemd 服务，由 `deploy/systemd/botguard.service.tmpl` 生成 |
 | `/etc/systemd/system/botguard-update.path`、`botguard-update.service` | 管理后台一键升级（deb/rpm 和发布包安装），见 [admin.md](admin.md)「一键升级」 |
@@ -35,6 +36,8 @@
 | 使用其他机器上的 Redis | 两个 yaml 的 `Redis.Host` |
 | Redis 设了密码（`requirepass`） | `botguard.env` 的 `BOTGUARD_REDIS_PASSWORD`。Docker 部署由安装脚本自动生成；本机安装用的是系统自带的 Redis，脚本不改它的配置，和其他程序或其他用户共用时建议自己设上 |
 | 使用 MySQL | `botguard.env` 的 `BOTGUARD_DB_DRIVER='mysql'`、`BOTGUARD_DB_DSN='user:pass@tcp(host:3306)/botguard'`，再执行 `sudo botguard migrate` |
+| 开启高风险内存困难 PoW 或未封装信号加分 | `gateway.yaml` 的 `Challenge.Argon2id`（高风险与被刷模式签发 `argon2id-target-v1`）、`Risk.UnsealedSignalsScore`（页面引用 `/sdk/v1/` 时对未封装明文信号加分） |
+| 允许告警 Webhook 发往内网地址 | `admin-web.yaml` 的 `Alert.AllowPrivateWebhook: true`（默认 `false` 拦截私网/回环地址防 SSRF） |
 | 调整限流、验证难度、数据保留天数 | `gateway.yaml` 的 `RateLimit`、`Risk`，`admin-web.yaml` 的 `Cleanup`，每一项都有注释 |
 
 `botguard init` 只会创建缺少的文件，已有的文件只修改参数里指定的项，密钥不会被重新生成。
@@ -214,6 +217,15 @@ v0.8.0（事件入库、风险信号页、收紧验证规则）升级后：
 1. **迁移 0011**：新增告警渠道表 `botguard_alert_channel`。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
 2. **告警通知要自己添加渠道**，升级后不会自动发送任何消息，见下文「告警通知」。配置不用改。
 
+### v0.9.0 之后的行为变化
+
+1. **迁移 0012（按应用 IP/CIDR 名单与独立风险阈值）**：新增 `botguard_list_entry` 表以及 `botguard_app` 的 `risk_medium`、`risk_high` 列。可在管理后台应用详情页或用 `botguard ctl list` / `botguard ctl app set-risk` 为单个应用配置精确 IP / CIDR 封禁或白名单（支持过期时间，重叠网段封禁优先）与自定义中/高风险阈值（默认 `0` 沿用 `gateway.yaml` 全局阈值）。SQLite 启动时自动迁移，MySQL 由升级命令先执行 `migrate up`。
+2. **高风险内存困难 PoW（`Challenge.Argon2id`）**：默认关闭（`Enabled: false`），旧配置无需改动；开启后仅对高风险请求和处于被刷模式的应用签发 `argon2id-target-v1`（白名单 IP 保持 `sha256-target-v1`），服务端由 `MaxConcurrent` 与 `MaxMemoryMB` 做非阻塞并发和内存上限保护（超限直接返回 503，不排队）。通过 npm 静态打包 `@botguard/browser` 的站点请先升级前端包再开启；直接引用 gateway `/sdk/v1/` 脚本的站点随服务端自动升级。
+3. **信号轮换封装与未封装加分（`Risk.UnsealedSignalsScore`）**：gateway 托管的 `/sdk/v1/signals.js` 会按小时派生轮换密钥对浏览器信号加密认证（`signals_sealed`）。`Risk.UnsealedSignalsScore` 默认 `0`（兼容 npm 静态打包的明文 `signals`）；当业务页统一加载 `/sdk/v1/` 脚本时可设为 `30`，使直接发明文 JSON 信号的脚本命中 `UNSEALED_SIGNALS`。
+4. **告警 Webhook 默认拦截内网地址（`Alert.AllowPrivateWebhook`）**：通用 Webhook 渠道默认拒绝发往回环、私网（RFC1918 / IPv6 ULA）与 CGNAT 地址以防止 SSRF；如果告警接收服务部署在公司内网，请在 `admin-web.yaml` 中显式设置 `Alert.AllowPrivateWebhook: true`（链路本地与云元数据网段 `169.254.0.0/16`、`fe80::/10` 始终禁止）。
+5. **新的抗 AI 与网络原因码**：`WORKER_MISMATCH`、`CLIENT_HINTS_MISMATCH`、`TLS_UA_MISMATCH`（需可信代理透传 `X-BG-TLS-Fingerprint`，见下文「前置 nginx」）、`UNSEALED_SIGNALS`、`CLICK_PATH_SUSPICIOUS`、`IP_ALLOWLISTED`，以及核验请求传入 `client_ip` 且与解题网段不同时的 `VERIFY_IP_CHANGED`。
+6. **新增 Node.js 与 Python 官方服务端 SDK 及发布包 Ed25519 验签**：新增 `@botguard/node`、`botguard`（Python），后台「接入代码」页同步提供全部后端语言示例；`botguard upgrade` 支持通过 `/etc/botguard/release-pubkey` 或 `BOTGUARD_RELEASE_PUBKEY` 调用 `botguard-ctl verify-release` 校验绑定版本号的 `checksums.txt.sig`。
+
 ### 更换 KEK
 
 1. 生成新值：`echo "k1:$(openssl rand -base64 32)"`（`k1` 换成新的编号，例如 `k2`）。
@@ -259,6 +271,7 @@ gateway 自己统计接口请求、错误码（限流 429、服务不可用 503 
 - 主动下线一台 gateway 时会收到一次失联告警，24 小时后不再提醒。
 - 部署了多个管理后台时只有一个负责发送；它停止后，其他的约 90 秒后接手。Redis 故障期间无法协调，每个管理后台都会发，可能收到重复消息；这期间重启管理后台，会忘记已经发过的告警，可能重复通知或缺少恢复通知。如果 Redis 的数据丢失，丢失前约 30 秒内刚发出的告警也可能没有恢复通知。
 - 管理后台要能访问机器人的地址；需要代理时，在 `botguard.env` 设 `HTTPS_PROXY`；Docker 部署在 `.env` 设 `BOTGUARD_HTTPS_PROXY`（需要新版 `compose.yml`）。
+- **通用 Webhook 默认禁止内网地址（防 SSRF）**：默认拒绝回环、私网（RFC1918 / IPv6 ULA）和 CGNAT 地址（DNS 解析结果同样校验，且不跟随 HTTP 重定向）。若 Webhook 接收端在内网，请在 `admin-web.yaml` 中设 `Alert.AllowPrivateWebhook: true`；链路本地与云元数据地址（`169.254.0.0/16`、`fe80::/10`）始终禁止访问。
 - 渠道地址和签名密钥用 `BOTGUARD_SECRET_KEK` 加密保存在数据库里，保存后不再显示。
 - 消息里有实例名、应用名称和 app_key、gateway 地址，没有访客的 IP 和验证内容。
 
@@ -318,6 +331,9 @@ location / {
     proxy_set_header Connection "";
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $remote_addr;   # 前面还有 CDN 时改用 $proxy_add_x_forwarded_for，并把 CDN 网段加进 TrustedProxies
+    # 若边缘代理/模块支持提取客户端 TLS 指纹（如 JA4），可通过此头传给 gateway 识别伪造浏览器 UA 的脚本（TLS_UA_MISMATCH）；
+    # 没有采集能力时清空该请求头，避免信任链上游残留伪造值（非 TrustedProxies 直连来源发送的此头会被 gateway 自动忽略）：
+    proxy_set_header X-BG-TLS-Fingerprint "";
     proxy_connect_timeout 2s;
     proxy_read_timeout    10s;
 }
@@ -350,7 +366,7 @@ sudo botguard ctl admin create -username admin
 
 源码部署时，第 1 步改为 `sudo git clone https://github.com/dkeepersun/BotGuard.git /opt/botguard && sudo /opt/botguard/scripts/botguard.sh build`（需要 Go），之后用 `sudo botguard update` 升级。
 
-想确认下载的包确实由本仓库的发布工作流构建，可以执行 `gh attestation verify botguard_0.3.0_linux_amd64.tar.gz -R dkeepersun/BotGuard`。
+想确认下载的包确实由本仓库的发布工作流构建，可以执行 `gh attestation verify botguard_0.3.0_linux_amd64.tar.gz -R dkeepersun/BotGuard`，或下载同目录下的 `checksums.txt.sig` 后用 `botguard-ctl verify-release -version v0.3.0 -file checksums.txt -sig checksums.txt.sig -pubkey "<发布公钥>"` 离线校验 Ed25519 签名（配置 `/etc/botguard/release-pubkey` 或 `BOTGUARD_RELEASE_PUBKEY` 后，后续执行 `sudo botguard upgrade` 会自动验签）。
 
 `install-systemd` 的参数：
 
