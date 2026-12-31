@@ -368,4 +368,86 @@ func TestVerifyToken(t *testing.T) {
 	if err != nil || !res.Passed || len(res.RequestID) != 36 {
 		t.Fatalf("%+v %v", res, err)
 	}
+	if strings.Contains(g.calls[0].body, "client_ip") {
+		t.Fatalf("empty client_ip must be omitted: %s", g.calls[0].body)
+	}
+}
+
+func TestClientIPAndIPChanged(t *testing.T) {
+	for _, ip := range []string{"203.0.113.5", "2001:db8::1", "::ffff:203.0.113.5"} {
+		var gotIP string
+		g := newGateway(t, func(_ int, b map[string]string) (int, http.Header, string) {
+			gotIP = b["client_ip"]
+			return 200, nil, `{"code":"OK","data":{"success":true,"app_key":"` + b["app_key"] + `","action":"login","verified_at":1,"risk_level":"low","risk_reasons":["VERIFY_IP_CHANGED"]}}`
+		})
+		res, err := newClient(t, g).VerifyTokenWithIP(context.Background(), "tok", "login", ip)
+		if err != nil || !res.Passed || gotIP != ip || !g.calls[0].signed {
+			t.Fatalf("%s: res=%+v err=%v gotIP=%q call=%+v", ip, res, err, gotIP, g.calls[0])
+		}
+		if !res.IPChanged() || res.StepUp() != "" {
+			t.Fatalf("%s: IPChanged=%v StepUp=%q", ip, res.IPChanged(), res.StepUp())
+		}
+	}
+
+	// Empty ClientIP on VerifyTokenWithIP and Verify omits "client_ip" completely.
+	g := newGateway(t, func(_ int, b map[string]string) (int, http.Header, string) { return 200, nil, pass(b) })
+	if _, err := newClient(t, g).VerifyTokenWithIP(context.Background(), "tok", "login", ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(g.calls[0].body, "client_ip") {
+		t.Fatalf("empty client_ip must be omitted: %s", g.calls[0].body)
+	}
+
+	// VerifyTokenWithIP without WithAppKey returns NOT_CONFIGURED.
+	noApp, _ := New("https://x.example", "id", "k")
+	if _, err := noApp.VerifyTokenWithIP(context.Background(), "tok", "login", "203.0.113.5"); !IsCallerError(err) {
+		t.Fatalf("VerifyTokenWithIP without app key: %v", err)
+	}
+
+	// Malformed non-empty ClientIP fails locally as CallerError (INVALID_REQUEST) before sending.
+	g = newGateway(t, fixed(200, `{}`))
+	c := newClient(t, g)
+	for _, badIP := range []string{
+		"not-an-ip",
+		"203.0.113.5:8080",
+		"[2001:db8::1]",
+		"[2001:db8::1]:443",
+		"203.0.113.0/24",
+		" 203.0.113.5",
+		"203.0.113.5 ",
+		"fe80::1%en0",
+		strings.Repeat("1", 65),
+	} {
+		r := req("bad token too")
+		r.ClientIP = badIP
+		_, err := c.Verify(context.Background(), r)
+		var ce *CallerError
+		if !errors.As(err, &ce) || ce.Status != 0 || ce.Code != "INVALID_REQUEST" || ce.RequestID != "r-1" {
+			t.Fatalf("bad client_ip %q: %v", badIP, err)
+		}
+	}
+	if g.count() != 0 {
+		t.Fatalf("malformed client_ip sent %d requests", g.count())
+	}
+
+	// Result.IPChanged checks both VERIFY_IP_CHANGED and IP_CHANGED on passed results only,
+	// without altering the 3-rule StepUp behavior.
+	cases := []struct {
+		res         Result
+		wantChanged bool
+		wantStepUp  string
+	}{
+		{Result{Passed: true, RiskReasons: []string{ReasonVerifyIPChanged}}, true, ""},
+		{Result{Passed: true, RiskReasons: []string{ReasonIPChanged}}, true, ""},
+		{Result{Passed: true, RiskReasons: []string{"NO_SIGNALS", ReasonVerifyIPChanged}}, true, ""},
+		{Result{Passed: true, RiskReasons: []string{"NO_SIGNALS"}}, false, ""},
+		{Result{Passed: true}, false, ""},
+		{Result{Passed: false, Reason: ReasonTokenExpired, RiskReasons: []string{ReasonVerifyIPChanged}}, false, ""},
+		{Result{Passed: true, RiskLevel: RiskHigh, RiskReasons: []string{ReasonVerifyIPChanged}}, true, ReasonStepUpHighRisk},
+	}
+	for i, tc := range cases {
+		if tc.res.IPChanged() != tc.wantChanged || tc.res.StepUp() != tc.wantStepUp {
+			t.Errorf("case %d: IPChanged=%v (want %v), StepUp=%q (want %q)", i, tc.res.IPChanged(), tc.wantChanged, tc.res.StepUp(), tc.wantStepUp)
+		}
+	}
 }

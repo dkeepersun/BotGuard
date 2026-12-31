@@ -84,7 +84,7 @@ interactive 模式每次从列表随机选题；adaptive 模式中风险随机�
 
 ## GET /sdk/v1/{file}（浏览器组件脚本）
 
-gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`，对应易盾的 `load.min.js`）、`botguard.js`、`signals.js`、`solver.js`、`worker.js`。这些是公开文件，返回 `Access-Control-Allow-Origin: *`，因为模块脚本和跨域 Worker 导入都要求 CORS；`Cache-Control: public, max-age=300`。不兼容的改动发布到新的路径版本（`/sdk/v2/`）。
+gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`，对应易盾的 `load.min.js`）、`botguard.js`、`signals.js`、`solver.js`、`worker.js`。这些是公开文件，返回 `Access-Control-Allow-Origin: *`，因为模块脚本和跨域 Worker 导入都要求 CORS；`Cache-Control: public, max-age=300`。托管版 `signals.js` 会在响应中动态注入按小时轮换的单向派生封装密钥（`HKDF-SHA256`，不泄露 challenge 签名密钥），组件据此在 `/v1/challenges` 与 `/v1/solutions` 发送绑定 `(app_key, action)` 的 `signals_sealed`（替代明文 `signals`；npm 离线包或不支持 WebCrypto 的环境仍发 `signals`）。不兼容的改动发布到新的路径版本（`/sdk/v2/`）。
 
 ## GET /v1/ui?app_key=…（浏览器）
 
@@ -94,7 +94,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 
 ## POST /v1/challenges（浏览器）
 
-请求：`app_key`、`action`，可选 `signals`（风险信号对象，字段见 `docs/challenge-types.md` §5，缺失计为 `NO_SIGNALS`）、`fallback`（布尔，选择无障碍备用路径），以及 `kinds`（字符串数组）或 `levels`（字符串数组的数组），见上文“前端指定题型”，`widget`（字符串，浏览器组件的版本号，0.3.0 起由组件自动带上）、`lang`（页面语言，BCP 47 标签，0.4.0 起由组件带上）。`signals.activation` 为 `auto` 时（组件 0.5.0 起，嵌入式 `mode="inline"`），表示没有点击就开始了验证：不计点击相关的两条风险规则，但不会出无感，低风险也出交互题。`lang` 决定 `click` / `grid` 的 `prompt` 用哪种语言：简体中文（缺省、`zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、繁体中文（`zh-TW`、`zh-HK`、`zh-MO`、`zh-Hant`）、英文（其他一切）。非中文页面不出文字点选 `click_text` 和语序点选 `click_order`（要认读汉字），从 action 的其余题型中出；只剩这两种时出滑块。`widget` 只用于管理后台统计仍在使用的旧版组件（早于 0.3.0 的组件不能显示 `clock`、`mirror`、`grid_count`），不影响出题：脚本省略它和旧组件一样容易，所以 gateway 不会因为缺少它就换题型。服务端从请求读取 Origin，按应用的允许来源校验；缺失/`null` Origin 默认拒绝。允许来源有三种写法：精确来源 `https://shop.example.com`（协议、域名、端口都要一致）；子域名通配 `https://*.example.com`，匹配任意层子域名，协议和端口要一致，不含 `example.com` 本身，`*.com` 这类只有一级的写法会被拒绝；全部允许 `*`，任何来源都通过（包括 `app://`），等于放弃来源校验，任何网站都能用这个 app_key 拿到 token（例如把验证组件嵌到别的网站、诱导访客代做验证），只在域名多且经常变化时使用，并由业务端核对 verify 返回的 `origin`。原生 App（包括 uni-app App 端从逻辑层发出的请求）没有 Origin，可改用请求头 `X-BotGuard-Origin: app://包名`，白名单里登记同样的 `app://包名`；只有请求不带 Origin 时才读这个头，所以浏览器里的网页（POST 一定带 Origin，`null` 也算）无法冒充 App。App 来源的响应不带 CORS 头。和 Origin 一样，这个头能被脚本伪造，只用于区分应用的使用场景，不构成身份。仅为允许来源返回 CORS，`Vary: Origin`，不用跨站 cookie。预检请求不带 body、无法得知应用，因此对任何 Origin 都返回允许（`Access-Control-Max-Age: 600`）；真正的请求仍按应用白名单校验，且只对允许来源返回 CORS 头。
+请求：`app_key`、`action`，可选 `signals`（风险信号对象，字段见 `docs/challenge-types.md` §5，缺失计为 `NO_SIGNALS`）或托管组件生成的 `signals_sealed`（配置 `Risk.UnsealedSignalsScore > 0` 时，未携带有效 `signals_sealed` 的明文 `signals` 会计入 `UNSEALED_SIGNALS`；`signals_sealed` 损坏且无明文 `signals` 时按 `NO_SIGNALS` 处理）、`fallback`（布尔，选择无障碍备用路径），以及 `kinds`（字符串数组）或 `levels`（字符串数组的数组），见上文“前端指定题型”，`widget`（字符串，浏览器组件的版本号，0.3.0 起由组件自动带上）、`lang`（页面语言，BCP 47 标签，0.4.0 起由组件带上）。组件同时在 Web Worker 中交叉核验 `navigator` 环境（不一致或暴露无头标记时置 `worker_mismatch: true`，计入 `WORKER_MISMATCH`）；服务端还会比对浏览器 `Sec-CH-UA*` / `Sec-Fetch-Mode` 请求头与 `User-Agent`（明显矛盾计入 `CLIENT_HINTS_MISMATCH`），以及受信任反向代理传入的 `X-BG-TLS-Fingerprint`（JA4 或代理分类标记与浏览器 `User-Agent` 矛盾时计入 `TLS_UA_MISMATCH`；非受信任来源的该请求头会被忽略）。`signals.activation` 为 `auto` 时（组件 0.5.0 起，嵌入式 `mode="inline"`），表示没有点击就开始了验证：不计点击相关的两条风险规则，但不会出无感，低风险也出交互题。`lang` 决定 `click` / `grid` 的 `prompt` 用哪种语言：简体中文（缺省、`zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、繁体中文（`zh-TW`、`zh-HK`、`zh-MO`、`zh-Hant`）、英文（其他一切）。非中文页面不出文字点选 `click_text` 和语序点选 `click_order`（要认读汉字），从 action 的其余题型中出；只剩这两种时出滑块。`widget` 只用于管理后台统计仍在使用的旧版组件（早于 0.3.0 的组件不能显示 `clock`、`mirror`、`grid_count`），不影响出题：脚本省略它和旧组件一样容易，所以 gateway 不会因为缺少它就换题型。服务端从请求读取 Origin，按应用的允许来源校验；缺失/`null` Origin 默认拒绝。允许来源有三种写法：精确来源 `https://shop.example.com`（协议、域名、端口都要一致）；子域名通配 `https://*.example.com`，匹配任意层子域名，协议和端口要一致，不含 `example.com` 本身，`*.com` 这类只有一级的写法会被拒绝；全部允许 `*`，任何来源都通过（包括 `app://`），等于放弃来源校验，任何网站都能用这个 app_key 拿到 token（例如把验证组件嵌到别的网站、诱导访客代做验证），只在域名多且经常变化时使用，并由业务端核对 verify 返回的 `origin`。原生 App（包括 uni-app App 端从逻辑层发出的请求）没有 Origin，可改用请求头 `X-BotGuard-Origin: app://包名`，白名单里登记同样的 `app://包名`；只有请求不带 Origin 时才读这个头，所以浏览器里的网页（POST 一定带 Origin，`null` 也算）无法冒充 App。App 来源的响应不带 CORS 头。和 Origin 一样，这个头能被脚本伪造，只用于区分应用的使用场景，不构成身份。仅为允许来源返回 CORS，`Vary: Origin`，不用跨站 cookie。预检请求不带 body、无法得知应用，因此对任何 Origin 都返回允许（`Access-Control-Max-Age: 600`）；真正的请求仍按应用白名单校验，且只对允许来源返回 CORS 头。
 
 签发前校验应用/action 启用并完成签发限流。签发是无状态的：不写入任何 per-challenge 的 Redis 记录，只更新有界的限流计数。
 
@@ -192,6 +192,14 @@ signature = hex(HMAC-SHA256(key = secret_key 的 UTF-8 字节, canonical))
 {"app_key":"app_xxx","token":"opaque_token","action":"login","request_id":"caller-generated-uuid"}
 ```
 
+可选带访客 IP（`client_ip`，合法 IPv4 或 IPv6 地址字符串，不含端口，最长 64 字符），用于检测打码平台或代理中继（跨网段提交 token）：
+```json
+{"app_key":"app_xxx","token":"opaque_token","action":"login","request_id":"caller-generated-uuid","client_ip":"203.0.113.5"}
+```
+
+- **签名兼容要求**：当调用方未提供 `client_ip`（为空字符串或 `null`）时，SDK **必须完全省略** `"client_ip"` 字段（输出原有的 4 字段 JSON），确保与 `api/fixtures/hmac-signature-v1.json` 及旧版网关完全兼容。
+- **格式校验**：`client_ip` 非空但不是合法 IPv4/IPv6 地址（含带端口号、方括号、CIDR、区域后缀或超过 64 字符）时，服务端返回 400 `INVALID_REQUEST`，各语言服务端 SDK 也在发请求前于本地按 `CallerError`（`INVALID_REQUEST`）拦截。`client_ip` 应取自业务服务器已配置可信代理后的真实访客地址，切勿原样转发不可信的 `X-Forwarded-For`。
+
 应用必须同时匹配密钥对、token、请求的 app_key。action 必须由业务处理器写死或由可信路由配置选择，不能直接信任浏览器请求值。核验 token 内的签发 origin 是否仍在应用许可范围内。若需要绑定某一业务表单/操作 ID，需 P1 扩展服务端预签发 intent，不能让客户端自报可信业务身份。
 
 ### verify 结果语义
@@ -205,7 +213,9 @@ HTTP 状态码只描述“这次调用是否被正确处理”，`data.success` 
  "origin":"https://shop.example.com"},"request_id":"..."}
 ```
 
-`challenge_kind`（invisible / slider / click_text / click_shape / fallback）、`risk_level`（low / medium / high）、`risk_reasons` 是新增字段，告诉业务方这个 token 是怎么拿到的，便于对高风险、fallback 或 `CAPACITY_DEGRADED`（容量不足降级）追加验证。`origin` 是 token 签发时页面的来源（已规范化），应用使用通配或 `*` 时，业务端可以用它核对自己的域名清单。它们不改变通过与否；旧版 SDK 忽略即可。
+`challenge_kind`（invisible / slider / click_text / click_shape / fallback 等）、`risk_level`（low / medium / high）、`risk_reasons` 是新增字段，告诉业务方这个 token 是怎么拿到的，便于对高风险、fallback 或 `CAPACITY_DEGRADED`（容量不足降级）追加验证。常见风险与抗自动化原因码包括：`NO_SIGNALS`、`UNSEALED_SIGNALS`（未用托管动态密钥封装信号）、`WORKER_MISMATCH`（Worker 与主线程环境不一致或暴露自动化特征）、`CLIENT_HINTS_MISMATCH`（`Sec-CH-UA*` / `Sec-Fetch-Mode` 与 UA 矛盾）、`TLS_UA_MISMATCH`（受信任代理传入的 TLS/JA4 指纹与浏览器 UA 不符）、`IP_CHANGED`（签发到解题之间切换了 IPv4 `/24` 或 IPv6 `/48` 网段）、`VERIFY_IP_CHANGED`（核验传入的 `client_ip` 与解题网段不一致）。`origin` 是 token 签发时页面的来源（已规范化），应用使用通配或 `*` 时，业务端可以用它核对自己的域名清单。它们不改变通过与否；旧版 SDK 忽略即可。
+
+**跨网段检测（`IP_CHANGED` / `VERIFY_IP_CHANGED`）**：移动网络用户在 Wi-Fi 与蜂窝网络之间切换时网段也可能变化，因此这两项**默认不计入下方自动拦下的三类 step-up**，避免误拦正常移动访客。对代答中继敏感的接口可通过 SDK 的 `res.IPChanged()` / `$result->ipChanged()` 自行判断，或开启中间件/适配器的显式开关（Go `botguard.RejectIPChange()`、Laravel `reject_ip_change => true`）。
 
 **需要再验一次（step-up）**：下面三类 token 虽然返回通过，机器人拿到它们的成本却很低。业务方必须用另一种方式再验一次（例如短信验证码），不能只凭 `success: true` 放行；也不要直接拒绝，看不了图的用户只能走 fallback。
 
@@ -231,12 +241,12 @@ Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go
 | token 属于其它应用 | 200 | `APP_MISMATCH` | Rejected | 同上 |
 | token 的 action 与请求不符 | 200 | `ACTION_MISMATCH` | Rejected | 同上 |
 | 签发 Origin 已不在允许列表 | 200 | `ORIGIN_NOT_ALLOWED` | Rejected | 同上 |
-| app_key/action/request_id 缺失或格式错误、畸形 JSON、body 超限 | 400 | `INVALID_REQUEST` | CallerError | 不重试，告警修代码 |
+| app_key/action/request_id 缺失或格式错误、非空 client_ip 格式错误、畸形 JSON、body 超限 | 400 | `INVALID_REQUEST` | CallerError | 不重试，告警修代码 |
 | secret_id 未知、已吊销或过期，签名错误，签名头缺失或格式错误 | 401 | `UNAUTHORIZED` | CallerError | 不重试，告警修配置 |
 | 时间戳超出 ±300 秒 | 401 | `TIMESTAMP_EXPIRED` | CallerError | 检查业务服务器时钟（NTP） |
 | nonce 已用过（同一签名请求被重放） | 401 | `NONCE_REUSED` | CallerError | 检查重试逻辑：重试必须重新签名 |
 | 密钥对与 app_key 不属于同一应用、应用已停用 | 403 | `APP_FORBIDDEN` | CallerError | 不重试，告警 |
-| 同 request_id 但请求体不同 | 409 | `IDEMPOTENCY_CONFLICT` | CallerError | 不重试，修复 request_id 生成 |
+| 同 request_id 但请求体（含 client_ip 所属网段）不同 | 409 | `IDEMPOTENCY_CONFLICT` | CallerError | 不重试，修复 request_id 生成 |
 | 限流（每个密钥对的配额，或该 IP 验签失败过多） | 429 | `RATE_LIMITED` | Unknown | 按 Retry-After 用原 request_id 重试 |
 | 依赖不可用、内部错误 | 503/5xx | `UNAVAILABLE` | Unknown | 用原 request_id 重试或提示稍后再试 |
 | 网络错误、超时、响应体畸形、缺 `success`，或 `success: true` 但 app_key/action 与请求不符 | — | — | Unknown | 同上 |

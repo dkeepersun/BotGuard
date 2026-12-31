@@ -36,12 +36,30 @@ final class BotGuardServiceProvider extends ServiceProvider
                 'retries' => max(0, (int) ($c['retries'] ?? 0)),
             ]);
         });
-        $this->app->scoped(BotGuard::class, fn ($app) => new BotGuard(
-            static fn (): Client => $app->make(Client::class),
-            self::logger($app),
-            self::accept($app['config']['botguard.accept'] ?? []),
-            array_values(array_filter((array) ($app['config']['botguard.origins'] ?? []), 'is_string')),
-        ));
+        $this->app->scoped(BotGuard::class, function ($app) {
+            $sendIp = filter_var($app['config']['botguard.send_client_ip'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $rejectIp = filter_var($app['config']['botguard.reject_ip_change'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $ipResolver = $sendIp ? static function () use ($app): ?string {
+                if (!$app->bound('request')) {
+                    return null;
+                }
+                $req = $app->make('request');
+                if (!is_object($req) || !method_exists($req, 'ip')) {
+                    return null;
+                }
+                $ip = $req->ip();
+                return is_string($ip) ? $ip : null;
+            } : null;
+
+            return new BotGuard(
+                static fn (): Client => $app->make(Client::class),
+                self::logger($app),
+                self::accept($app['config']['botguard.accept'] ?? []),
+                array_values(array_filter((array) ($app['config']['botguard.origins'] ?? []), 'is_string')),
+                $ipResolver,
+                $rejectIp,
+            );
+        });
     }
 
     public function boot(): void

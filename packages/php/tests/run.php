@@ -128,6 +128,41 @@ foreach ([
 }
 check(VerifyResult::ofReject('TOKEN_EXPIRED', 'req-1')->stepUp() === null, 'step-up: rejected');
 
+// Optional client_ip and ipChanged(): omitted when null or empty, validated and signed when set.
+check((new VerifyRequest('app_demo', 'tok', 'login', 'req-1'))->toJson() === '{"app_key":"app_demo","token":"tok","action":"login","request_id":"req-1"}', 'client_ip null omitted');
+check((new VerifyRequest('app_demo', 'tok', 'login', 'req-1', ''))->toJson() === '{"app_key":"app_demo","token":"tok","action":"login","request_id":"req-1"}', 'client_ip empty omitted');
+foreach (['IPv4' => '203.0.113.5', 'IPv6' => '2001:db8::1', 'mapped IPv6' => '::ffff:203.0.113.5'] as $label => $ip) {
+    $tIp = new FakeTransport([ok(['success' => true, 'app_key' => 'app_demo', 'action' => 'login', 'verified_at' => 1,
+        'risk_level' => 'medium', 'risk_reasons' => [VerifyResult::VERIFY_IP_CHANGED]])]);
+    $cIp = new Client('http://gw', 'sid_demo1234', 'key', ['transport' => $tIp, 'app_key' => 'app_demo']);
+    $resIp = $cIp->verifyToken('tok', 'login', 'req-ip-1', $ip);
+    $callIp = $tIp->calls[0];
+    $hIp = $callIp['headers'];
+    $expectedSig = Signer::sign('key', Signer::canonical('POST', '/v1/verify', (int) $hIp['X-BG-Timestamp'], $hIp['X-BG-Nonce'], $callIp['body']));
+    check($resIp->passed() && $resIp->ipChanged() && $resIp->stepUp() === null, "client_ip $label: ipChanged without stepUp");
+    check(json_decode($callIp['body'], true) === ['app_key' => 'app_demo', 'token' => 'tok', 'action' => 'login', 'request_id' => 'req-ip-1', 'client_ip' => $ip], "client_ip $label: body");
+    check($hIp['X-BG-Signature'] === $expectedSig, "client_ip $label: signed");
+}
+check(VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', 'slider', 'low', [VerifyResult::IP_CHANGED])->ipChanged() === true, 'ipChanged: IP_CHANGED');
+check(VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', 'slider', 'low', ['NO_SIGNALS'])->ipChanged() === false, 'ipChanged: none');
+check(VerifyResult::ofReject('TOKEN_EXPIRED', 'req-1')->ipChanged() === false, 'ipChanged: rejected');
+
+foreach ([
+    'hostname' => 'not-an-ip',
+    'IPv4 with port' => '203.0.113.5:8080',
+    'bracketed IPv6' => '[2001:db8::1]',
+    'IPv6 with port' => '[2001:db8::1]:443',
+    'CIDR' => '203.0.113.0/24',
+    'leading space' => ' 203.0.113.5',
+    'IPv6 zone' => 'fe80::1%eth0',
+    'bad UTF-8' => "\xff\xfe",
+    'over 64 chars' => str_repeat('1', 65),
+] as $label => $badIp) {
+    [$tBad, $cBad] = $mk([ok(['success' => true, 'app_key' => 'app_demo', 'action' => 'login', 'verified_at' => 1])]);
+    $eBad = thrown(fn() => $cBad->verify(new VerifyRequest('app_demo', "\xff", 'login', 'req-1', $badIp)));
+    check($eBad instanceof CallerErrorException && $eBad->errorCode === 'INVALID_REQUEST' && $eBad->httpStatus === 0 && $eBad->requestId === 'req-1' && $tBad->calls === [], "bad client_ip: $label");
+}
+
 // Rejected, including reasons this SDK has never heard of.
 [, $c] = $mk([ok(['success' => false, 'reason' => 'TOKEN_CONSUMED'])]);
 $res = $c->verify($req);

@@ -77,12 +77,18 @@ final class Client
      * well-formed token string (null, an array, bad UTF-8, oversized) is a
      * local TOKEN_INVALID rejection and no request is sent.
      */
-    public function verifyToken(mixed $token, string $action, ?string $requestId = null): VerifyResult
+    public function verifyToken(mixed $token, string $action, ?string $requestId = null, ?string $clientIp = null): VerifyResult
     {
         if ($this->appKey === null) {
             throw new \LogicException('verifyToken 需要在构造 Client 时传入 app_key 选项');
         }
-        return $this->verify(new VerifyRequest($this->appKey, is_string($token) ? $token : '', $action, $requestId ?? VerifyRequest::newRequestId()));
+        return $this->verify(new VerifyRequest(
+            $this->appKey,
+            is_string($token) ? $token : '',
+            $action,
+            $requestId ?? VerifyRequest::newRequestId(),
+            $clientIp,
+        ));
     }
 
     /**
@@ -130,6 +136,9 @@ final class Client
             preg_match(self::APP_KEY_PATTERN, $request->appKey) !== 1 => 'app_key 格式错误：应为 [A-Za-z0-9_-]，8–64 个字符',
             preg_match(self::ACTION_PATTERN, $request->action) !== 1 => 'action 格式错误：应为 [a-z0-9_]，1–32 个字符，并由后端写死',
             preg_match(self::REQUEST_ID_PATTERN, $request->requestId) !== 1 => 'request_id 格式错误：应为 [A-Za-z0-9_-]，1–64 个字符',
+            $request->clientIp !== null && $request->clientIp !== ''
+                && (strlen($request->clientIp) > 64 || filter_var($request->clientIp, FILTER_VALIDATE_IP) === false)
+                => 'client_ip 格式错误：应为合法的 IPv4 或 IPv6 地址（不含端口）',
             default => null,
         };
         if ($bad !== null) {

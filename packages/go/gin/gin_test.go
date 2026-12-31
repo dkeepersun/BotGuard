@@ -1,6 +1,7 @@
 package botguardgin
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -135,5 +136,59 @@ func TestProtectStepUp(t *testing.T) {
 		if allow != ran || (!allow && (w.Code != 403 || !strings.Contains(w.Body.String(), "BOTGUARD_STEP_UP"))) {
 			t.Errorf("allow=%v: ran=%v %d %s", allow, ran, w.Code, w.Body)
 		}
+	}
+}
+
+func TestProtectClientIPAndRejectIPChange(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var sent map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &sent)
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"code":"OK","data":{"success":true,"app_key":"app_test_1","action":"login","verified_at":1,"risk_level":"low","risk_reasons":["VERIFY_IP_CHANGED"]}}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := botguard.New(srv.URL, "key_test_1", "secret", botguard.WithAppKey("app_test_1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ClientIP() forwards Gin's trusted-proxy-resolved c.ClientIP(); without RejectIPChange it passes.
+	r := gin.New()
+	_ = r.SetTrustedProxies([]string{"10.0.0.0/8"})
+	r.POST("/login", Protect(botguard.NewGuard(c, "login"), ClientIP()), func(c *gin.Context) {
+		res, _ := Result(c)
+		if !res.IPChanged() {
+			c.String(500, "expected IPChanged")
+			return
+		}
+		c.String(200, "ok")
+	})
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("botguard_token=tok"))
+	req.RemoteAddr = "10.1.2.3:4321"
+	req.Header.Set("X-Forwarded-For", "198.51.100.42")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 200 || sent["client_ip"] != "198.51.100.42" {
+		t.Fatalf("gin ClientIP pass: %d %s sent=%+v", w.Code, w.Body, sent)
+	}
+
+	// With RejectIPChange() on the Guard, Gin rejects with 403 VERIFY_IP_CHANGED.
+	ran := false
+	r2 := gin.New()
+	_ = r2.SetTrustedProxies([]string{"10.0.0.0/8"})
+	r2.POST("/login", Protect(botguard.NewGuard(c, "login", botguard.RejectIPChange()), ClientIP()), func(c *gin.Context) {
+		ran = true
+	})
+	req2 := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("botguard_token=tok"))
+	req2.RemoteAddr = "10.1.2.3:4321"
+	req2.Header.Set("X-Forwarded-For", "198.51.100.42")
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w2 := httptest.NewRecorder()
+	r2.ServeHTTP(w2, req2)
+	if ran || w2.Code != 403 || !strings.Contains(w2.Body.String(), `"reason":"VERIFY_IP_CHANGED"`) || !strings.Contains(w2.Body.String(), `"code":"BOTGUARD_REJECTED"`) {
+		t.Fatalf("gin RejectIPChange: ran=%v %d %s", ran, w2.Code, w2.Body)
 	}
 }

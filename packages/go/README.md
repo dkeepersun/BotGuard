@@ -36,11 +36,12 @@ case res.StepUp() != "":
 // 通过：继续执行登录 / 注册等业务
 ```
 
-需要在结果未知时重试，请自己固定 request_id（由**服务端生成**并和当前用户绑定的值，例如已入库的订单号），用 `Verify`：
+需要在结果未知时重试，请自己固定 request_id（由**服务端生成**并和当前用户绑定的值，例如已入库的订单号），用 `Verify`；若要同时检测跨网段提交（打码中继），可传入业务服务端解析好的访客 IP（`ClientIP`，或用一行式的 `VerifyTokenWithIP`）：
 
 ```go
 res, err := client.Verify(ctx, botguard.VerifyRequest{
 	AppKey: "app_xxx", Token: token, Action: "login", RequestID: orderID,
+	ClientIP: clientIP, // 可选：为空时完全省略该字段
 })
 ```
 
@@ -143,6 +144,21 @@ guard := botguard.NewGuard(client, "login",
 通配只匹配子域名，不含 `example.com` 本身，规则与 gateway 的允许来源一致。名单外的来源、以及旧版 gateway 不返回 `origin` 的 token，按 `ORIGIN_NOT_ALLOWED` 拒绝（403 `BOTGUARD_REJECTED`）。格式不是 `scheme://host[:port]` 或 `scheme://*.host[:port]` 时 `NewGuard` 直接 panic。gin、go-zero 适配同样生效。需要核心包 v0.3.0 及以上。
 - `NewGuard` 在 app_key 缺失或 action 格式不对时直接 panic：这是启动时就该发现的配置错误。
 
+### 跨网段中继检测（`WithClientIP` / `RejectIPChange`）
+
+把业务服务器（在校验过可信代理之后）解析出的访客 IP 传给网关，网关会核对它与解题时的网段（IPv4 `/24`、IPv6 `/48`），不一致时在 `RiskReasons` 中标记 `VERIFY_IP_CHANGED`（签发与解题网段不一致为 `IP_CHANGED`）：
+
+```go
+guard := botguard.NewGuard(client, "login",
+	botguard.WithClientIP(func(r *http.Request) string { return r.RemoteAddr }),
+	botguard.RejectIPChange(), // 可选：将跨网段的通过结果按 VERIFY_IP_CHANGED 拦截（403 BOTGUARD_REJECTED）
+)
+```
+
+- `WithClientIP` 会自动剥离 `host:port`（如 `r.RemoteAddr`）中的端口；返回空字符串或无法解析的内容时安全省略 `client_ip`，不会因脏请求头触发 `CallerError` 500。**切勿直接返回未经可信代理过滤的 `X-Forwarded-For`**。
+- gin 适配包提供 `botguardgin.ClientIP()`，直接把按 `Engine.SetTrustedProxies` 解析出的 `c.ClientIP()` 传给 `Guard`：`botguardgin.Protect(guard, botguardgin.ClientIP())`。
+- 移动用户可能在 Wi-Fi 与蜂窝网络之间切换，所以跨网段**默认不加入 `StepUp()`**；不开启 `RejectIPChange()` 时，处理器里也可以通过 `res.IPChanged()` 自行判断。
+
 ## 本地校验
 
 发请求前 SDK 先在本地检查格式（与网关规则一致），不合格的不发网络请求：
@@ -153,6 +169,7 @@ guard := botguard.NewGuard(client, "login",
 | action | `[a-z0-9_]`，1–32 字符 | `*CallerError`，`Code` 为 `INVALID_REQUEST`，`Status` 为 0 |
 | app_key | `[A-Za-z0-9_-]`，8–64 字符 | 同上 |
 | request_id | `[A-Za-z0-9_-]`，1–64 字符 | 同上 |
+| client_ip（可选） | 为空（不发送），或不含端口的合法 IPv4 / IPv6 地址（≤ 64 字符） | 同上 |
 
 ## 错误分类与重试
 
@@ -176,8 +193,9 @@ guard := botguard.NewGuard(client, "login",
 ```go
 res.ChallengeKind // invisible / slider / click_text / click_shape / fallback ...（旧版 gateway 为空）
 res.RiskLevel     // low / medium / high
-res.RiskReasons   // 例如 [NO_SIGNALS IP_RECENT_FAILURES]
+res.RiskReasons   // 例如 [NO_SIGNALS WORKER_MISMATCH CLIENT_HINTS_MISMATCH TLS_UA_MISMATCH UNSEALED_SIGNALS VERIFY_IP_CHANGED]
 res.Origin        // 签发 token 的页面来源，如 https://shop.example.com；应用允许来源用了通配或 * 时，在这里核对自己的域名（旧版 gateway 为空）
+res.IPChanged()   // Passed 且 RiskReasons 含 VERIFY_IP_CHANGED 或 IP_CHANGED 时为 true
 ```
 
 这些字段不改变“通过”这一结论，只供业务方二次决策，例如高风险时追加短信验证。
