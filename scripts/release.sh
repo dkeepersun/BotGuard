@@ -67,7 +67,7 @@ sha256() {
 
 # 包里的文件属主统一为 root，不带打包机器上的用户名。
 pack() {
-  if tar --version 2>/dev/null | grep -q GNU; then
+  if [[ "$(tar --version 2>/dev/null || true)" == *GNU* ]]; then
     tar --owner=0 --group=0 --numeric-owner -czf "$@"
   else
     COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --no-xattrs --no-mac-metadata -czf "$@"

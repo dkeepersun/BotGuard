@@ -1,0 +1,489 @@
+{
+  "version": "v1",
+  "request": {
+    "app_key": "app_fixture1",
+    "action": "login",
+    "token": "bgt1.app_fixture1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "request_id": "req_fixture_1"
+  },
+  "cases": [
+    {
+      "name": "passed: low risk invisible",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000030,\"challenge_kind\":\"invisible\",\"risk_level\":\"low\",\"risk_reasons\":[],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_1\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000030,
+        "challenge_kind": "invisible",
+        "risk_level": "low",
+        "risk_reasons": [],
+        "origin": "https://shop.example.com",
+        "step_up": null,
+        "ip_changed": false
+      }
+    },
+    {
+      "name": "passed: step_up fallback",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000031,\"challenge_kind\":\"fallback\",\"risk_level\":\"low\",\"risk_reasons\":[\"FALLBACK_CHOSEN\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_2\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000031,
+        "challenge_kind": "fallback",
+        "risk_level": "low",
+        "risk_reasons": ["FALLBACK_CHOSEN"],
+        "origin": "https://shop.example.com",
+        "step_up": "STEP_UP_FALLBACK",
+        "ip_changed": false
+      }
+    },
+    {
+      "name": "passed: step_up degraded",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000032,\"challenge_kind\":\"invisible\",\"risk_level\":\"medium\",\"risk_reasons\":[\"CAPACITY_DEGRADED\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_3\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000032,
+        "challenge_kind": "invisible",
+        "risk_level": "medium",
+        "risk_reasons": ["CAPACITY_DEGRADED"],
+        "origin": "https://shop.example.com",
+        "step_up": "STEP_UP_DEGRADED",
+        "ip_changed": false
+      }
+    },
+    {
+      "name": "passed: step_up high_risk",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000033,\"challenge_kind\":\"spatial\",\"risk_level\":\"high\",\"risk_reasons\":[\"WORKER_MISMATCH\",\"CLIENT_HINTS_MISMATCH\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_4\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000033,
+        "challenge_kind": "spatial",
+        "risk_level": "high",
+        "risk_reasons": ["WORKER_MISMATCH", "CLIENT_HINTS_MISMATCH"],
+        "origin": "https://shop.example.com",
+        "step_up": "STEP_UP_HIGH_RISK",
+        "ip_changed": false
+      }
+    },
+    {
+      "name": "passed: step_up precedence fallback over high_risk",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000034,\"challenge_kind\":\"fallback\",\"risk_level\":\"high\",\"risk_reasons\":[\"FALLBACK_CHOSEN\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_5\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000034,
+        "challenge_kind": "fallback",
+        "risk_level": "high",
+        "risk_reasons": ["FALLBACK_CHOSEN"],
+        "origin": "https://shop.example.com",
+        "step_up": "STEP_UP_FALLBACK",
+        "ip_changed": false
+      }
+    },
+    {
+      "name": "passed: step_up precedence degraded over high_risk",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000035,\"challenge_kind\":\"invisible\",\"risk_level\":\"high\",\"risk_reasons\":[\"CAPACITY_DEGRADED\",\"WEBDRIVER\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_6\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000035,
+        "challenge_kind": "invisible",
+        "risk_level": "high",
+        "risk_reasons": ["CAPACITY_DEGRADED", "WEBDRIVER"],
+        "origin": "https://shop.example.com",
+        "step_up": "STEP_UP_DEGRADED",
+        "ip_changed": false
+      }
+    },
+    {
+      "name": "passed: verify_ip_changed without step_up",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000036,\"challenge_kind\":\"slider\",\"risk_level\":\"medium\",\"risk_reasons\":[\"VERIFY_IP_CHANGED\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_7\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000036,
+        "challenge_kind": "slider",
+        "risk_level": "medium",
+        "risk_reasons": ["VERIFY_IP_CHANGED"],
+        "origin": "https://shop.example.com",
+        "step_up": null,
+        "ip_changed": true
+      }
+    },
+    {
+      "name": "passed: ip_changed without step_up",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000037,\"challenge_kind\":\"slider\",\"risk_level\":\"low\",\"risk_reasons\":[\"IP_CHANGED\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_8\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000037,
+        "challenge_kind": "slider",
+        "risk_level": "low",
+        "risk_reasons": ["IP_CHANGED"],
+        "origin": "https://shop.example.com",
+        "step_up": null,
+        "ip_changed": true
+      }
+    },
+    {
+      "name": "passed: older gateway without optional risk or origin fields",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000038},\"request_id\":\"gw_9\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000038,
+        "challenge_kind": null,
+        "risk_level": null,
+        "risk_reasons": [],
+        "origin": null,
+        "step_up": null,
+        "ip_changed": false
+      }
+    },
+    {
+      "name": "rejected: TOKEN_INVALID",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"TOKEN_INVALID\"},\"request_id\":\"gw_10\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "TOKEN_INVALID"
+      }
+    },
+    {
+      "name": "rejected: TOKEN_EXPIRED",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"TOKEN_EXPIRED\"},\"request_id\":\"gw_11\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "TOKEN_EXPIRED"
+      }
+    },
+    {
+      "name": "rejected: TOKEN_CONSUMED",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"TOKEN_CONSUMED\"},\"request_id\":\"gw_12\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "TOKEN_CONSUMED"
+      }
+    },
+    {
+      "name": "rejected: APP_MISMATCH",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"APP_MISMATCH\"},\"request_id\":\"gw_13\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "APP_MISMATCH"
+      }
+    },
+    {
+      "name": "rejected: ACTION_MISMATCH",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"ACTION_MISMATCH\"},\"request_id\":\"gw_14\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "ACTION_MISMATCH"
+      }
+    },
+    {
+      "name": "rejected: ORIGIN_NOT_ALLOWED",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"ORIGIN_NOT_ALLOWED\"},\"request_id\":\"gw_15\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "ORIGIN_NOT_ALLOWED"
+      }
+    },
+    {
+      "name": "rejected: unknown future reason FUTURE_REASON_V9",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"FUTURE_REASON_V9\"},\"request_id\":\"gw_16\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "FUTURE_REASON_V9"
+      }
+    },
+    {
+      "name": "caller_error: 400 INVALID_REQUEST",
+      "response": {
+        "status": 400,
+        "headers": {},
+        "body": "{\"code\":\"INVALID_REQUEST\",\"message\":\"参数错误\",\"request_id\":\"req_fixture_1\"}"
+      },
+      "expect": {
+        "outcome": "caller_error",
+        "status": 400,
+        "code": "INVALID_REQUEST"
+      }
+    },
+    {
+      "name": "caller_error: 401 UNAUTHORIZED",
+      "response": {
+        "status": 401,
+        "headers": {},
+        "body": "{\"code\":\"UNAUTHORIZED\",\"message\":\"签名校验失败\",\"request_id\":\"req_fixture_1\"}"
+      },
+      "expect": {
+        "outcome": "caller_error",
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      }
+    },
+    {
+      "name": "caller_error: 401 TIMESTAMP_EXPIRED",
+      "response": {
+        "status": 401,
+        "headers": {},
+        "body": "{\"code\":\"TIMESTAMP_EXPIRED\",\"message\":\"请求时间戳超出允许窗口\",\"request_id\":\"req_fixture_1\"}"
+      },
+      "expect": {
+        "outcome": "caller_error",
+        "status": 401,
+        "code": "TIMESTAMP_EXPIRED"
+      }
+    },
+    {
+      "name": "caller_error: 401 NONCE_REUSED",
+      "response": {
+        "status": 401,
+        "headers": {},
+        "body": "{\"code\":\"NONCE_REUSED\",\"message\":\"随机串已被使用\",\"request_id\":\"req_fixture_1\"}"
+      },
+      "expect": {
+        "outcome": "caller_error",
+        "status": 401,
+        "code": "NONCE_REUSED"
+      }
+    },
+    {
+      "name": "caller_error: 403 APP_FORBIDDEN",
+      "response": {
+        "status": 403,
+        "headers": {},
+        "body": "{\"code\":\"APP_FORBIDDEN\",\"message\":\"应用不存在或已停用\",\"request_id\":\"req_fixture_1\"}"
+      },
+      "expect": {
+        "outcome": "caller_error",
+        "status": 403,
+        "code": "APP_FORBIDDEN"
+      }
+    },
+    {
+      "name": "caller_error: 409 IDEMPOTENCY_CONFLICT",
+      "response": {
+        "status": 409,
+        "headers": {},
+        "body": "{\"code\":\"IDEMPOTENCY_CONFLICT\",\"message\":\"同一 request_id 的请求参数不一致\",\"request_id\":\"req_fixture_1\"}"
+      },
+      "expect": {
+        "outcome": "caller_error",
+        "status": 409,
+        "code": "IDEMPOTENCY_CONFLICT"
+      }
+    },
+    {
+      "name": "caller_error: 302 redirect",
+      "response": {
+        "status": 302,
+        "headers": {
+          "Location": "/redirect-trap"
+        },
+        "body": ""
+      },
+      "expect": {
+        "outcome": "caller_error",
+        "status": 302,
+        "code": null
+      }
+    },
+    {
+      "name": "caller_error: 404 non-JSON HTML",
+      "response": {
+        "status": 404,
+        "headers": {
+          "Content-Type": "text/html; charset=utf-8"
+        },
+        "body": "<html><body>404 Not Found</body></html>"
+      },
+      "expect": {
+        "outcome": "caller_error",
+        "status": 404,
+        "code": null
+      }
+    },
+    {
+      "name": "unknown: 429 RATE_LIMITED with Retry-After",
+      "response": {
+        "status": 429,
+        "headers": {
+          "Retry-After": "7"
+        },
+        "body": "{\"code\":\"RATE_LIMITED\",\"message\":\"请求过于频繁\",\"request_id\":\"req_fixture_1\"}"
+      },
+      "expect": {
+        "outcome": "unknown",
+        "status": 429,
+        "code": "RATE_LIMITED",
+        "protocol": false,
+        "retry_after_seconds": 7
+      }
+    },
+    {
+      "name": "unknown: 503 UNAVAILABLE",
+      "response": {
+        "status": 503,
+        "headers": {},
+        "body": "{\"code\":\"UNAVAILABLE\",\"message\":\"服务暂不可用\",\"request_id\":\"req_fixture_1\"}"
+      },
+      "expect": {
+        "outcome": "unknown",
+        "status": 503,
+        "code": "UNAVAILABLE",
+        "protocol": false,
+        "retry_after_seconds": null
+      }
+    },
+    {
+      "name": "unknown: 502 plain text",
+      "response": {
+        "status": 502,
+        "headers": {
+          "Content-Type": "text/plain"
+        },
+        "body": "502 Bad Gateway"
+      },
+      "expect": {
+        "outcome": "unknown",
+        "status": 502,
+        "code": null,
+        "protocol": false,
+        "retry_after_seconds": null
+      }
+    },
+    {
+      "name": "unknown: 200 malformed JSON",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{not-valid-json"
+      },
+      "expect": {
+        "outcome": "unknown",
+        "status": 200,
+        "code": null,
+        "protocol": true,
+        "retry_after_seconds": null
+      }
+    },
+    {
+      "name": "unknown: 200 code OK missing success",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"app_key\":\"app_fixture1\",\"action\":\"login\"},\"request_id\":\"gw_bad_1\"}"
+      },
+      "expect": {
+        "outcome": "unknown",
+        "status": 200,
+        "code": null,
+        "protocol": true,
+        "retry_after_seconds": null
+      }
+    },
+    {
+      "name": "unknown: 200 success false with empty reason",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"\"},\"request_id\":\"gw_bad_2\"}"
+      },
+      "expect": {
+        "outcome": "unknown",
+        "status": 200,
+        "code": null,
+        "protocol": true,
+        "retry_after_seconds": null
+      }
+    },
+    {
+      "name": "unknown: 200 success true with mismatched app_key",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_other999\",\"action\":\"login\",\"verified_at\":1790000030},\"request_id\":\"gw_bad_3\"}"
+      },
+      "expect": {
+        "outcome": "unknown",
+        "status": 200,
+        "code": null,
+        "protocol": true,
+        "retry_after_seconds": null
+      }
+    },
+    {
+      "name": "unknown: 200 success true with mismatched action",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"register\",\"verified_at\":1790000030},\"request_id\":\"gw_bad_4\"}"
+      },
+      "expect": {
+        "outcome": "unknown",
+        "status": 200,
+        "code": null,
+        "protocol": true,
+        "retry_after_seconds": null
+      }
+    }
+  ]
+}
