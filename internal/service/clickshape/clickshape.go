@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"math"
 	"math/rand/v2"
+	"strings"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -294,12 +295,37 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 		if err != nil {
 			return click.Puzzle{}, err
 		}
-		t := prompt.Text{
+		t := shapePrompt(r.IntN(4), words)
+		return click.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t, Width: Width, Height: Height, Targets: targets}, nil
+	}
+	return click.Puzzle{}, fmt.Errorf("clickshape: no valid layout after 50 attempts")
+}
+
+func shapePrompt(variant int, words map[string][]string) prompt.Text {
+	switch variant % 4 {
+	case 1:
+		return prompt.Text{
+			prompt.ZhCN: "按顺序依次点选：" + strings.Join(words[prompt.ZhCN], " → "),
+			prompt.ZhTW: "按順序依次點選：" + strings.Join(words[prompt.ZhTW], " → "),
+			prompt.En:   "Select one after another: " + strings.Join(words[prompt.En], " -> "),
+		}
+	case 2:
+		return prompt.Text{
+			prompt.ZhCN: "请按下列先后顺序点击图形：" + prompt.Join(prompt.ZhCN, words[prompt.ZhCN]),
+			prompt.ZhTW: "請按下列先後順序點擊圖形：" + prompt.Join(prompt.ZhTW, words[prompt.ZhTW]),
+			prompt.En:   "Tap the shapes in this exact sequence: " + prompt.Join(prompt.En, words[prompt.En]),
+		}
+	case 3:
+		return prompt.Text{
+			prompt.ZhCN: "依次找出图中的 " + prompt.Join(prompt.ZhCN, words[prompt.ZhCN]) + " 并点击",
+			prompt.ZhTW: "依次找出圖中的 " + prompt.Join(prompt.ZhTW, words[prompt.ZhTW]) + " 並點擊",
+			prompt.En:   "Find and click from first to last: " + prompt.Join(prompt.En, words[prompt.En]),
+		}
+	default:
+		return prompt.Text{
 			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, words[prompt.ZhCN]),
 			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, words[prompt.ZhTW]),
 			prompt.En:   "Click in order: " + prompt.Join(prompt.En, words[prompt.En]),
 		}
-		return click.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t, Width: Width, Height: Height, Targets: targets}, nil
 	}
-	return click.Puzzle{}, fmt.Errorf("clickshape: no valid layout after 50 attempts")
 }

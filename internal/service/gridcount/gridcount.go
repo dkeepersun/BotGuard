@@ -195,20 +195,49 @@ func generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, [][]item, error) 
 		if err != nil {
 			return grid.Puzzle{}, nil, err
 		}
-		name := names[shapes[target].name]
-		plural := name.en + "s"
-		if n == 1 {
-			plural = name.en
-		}
-		t := prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请选出所有恰好有 %d 个%s的格子", n, shapes[target].name),
-			prompt.ZhTW: fmt.Sprintf("請選出所有恰好有 %d 個%s的格子", n, name.tw),
-			prompt.En:   fmt.Sprintf("Select every cell with exactly %d %s", n, plural),
-		}
+		t := gridCountPrompt(r.IntN(4), n, shapes[target].name)
 		return grid.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t,
 			Width: Width, Height: Height, Rows: Rows, Cols: Cols, Answer: answer}, cells, nil
 	}
 	return grid.Puzzle{}, nil, fmt.Errorf("gridcount: no layout after 50 attempts")
+}
+
+func gridCountPrompt(variant, n int, cnShape string) prompt.Text {
+	name := names[cnShape]
+	plural := name.en + "s"
+	if n == 1 {
+		plural = name.en
+	}
+	switch variant % 4 {
+	case 1:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("找出刚好含 %d 个%s的全部方格", n, cnShape),
+			prompt.ZhTW: fmt.Sprintf("找出剛好含 %d 個%s的全部方格", n, name.tw),
+			prompt.En:   fmt.Sprintf("Find all grid squares containing precisely %d %s", n, plural),
+		}
+	case 2:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("把正好有 %d 个%s的格子都选出来", n, cnShape),
+			prompt.ZhTW: fmt.Sprintf("把正好有 %d 個%s的格子都選出來", n, name.tw),
+			prompt.En:   fmt.Sprintf("Pick all the tiles that have an exact count of %d %s", n, plural),
+		}
+	case 3:
+		en := fmt.Sprintf("Mark every square where %s appear %d times in total", plural, n)
+		if n == 1 {
+			en = fmt.Sprintf("Mark every square where a %s appears 1 time in total", name.en)
+		}
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("请勾选图中%s数量恰好为 %d 的所有方格", cnShape, n),
+			prompt.ZhTW: fmt.Sprintf("請勾選圖中%s數量恰好為 %d 的所有方格", name.tw, n),
+			prompt.En:   en,
+		}
+	default:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("请选出所有恰好有 %d 个%s的格子", n, cnShape),
+			prompt.ZhTW: fmt.Sprintf("請選出所有恰好有 %d 個%s的格子", n, name.tw),
+			prompt.En:   fmt.Sprintf("Select every cell with exactly %d %s", n, plural),
+		}
+	}
 }
 
 func draw(img *image.RGBA, it item) {

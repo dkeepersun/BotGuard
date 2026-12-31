@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"github.com/dkeepersun/BotGuard/internal/service/click"
+	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"image/jpeg"
 	"math/rand/v2"
 	"strings"
 	"testing"
-
-	"github.com/dkeepersun/BotGuard/internal/service/click"
-	"github.com/dkeepersun/BotGuard/internal/service/grid"
+	"unicode"
 )
 
 func seeded(n uint64) *rand.Rand {
@@ -30,6 +31,7 @@ func TestGenerate(t *testing.T) {
 		t.Fatal("same seed must give the same puzzle")
 	}
 	nearMiss := 0
+	variants := map[string]bool{}
 	for i := uint64(0); i < 300; i++ {
 		p, cells, err := generate(seeded(i), imagegen.Source{})
 		if err != nil {
@@ -41,10 +43,32 @@ func TestGenerate(t *testing.T) {
 		if k := len(p.Answer); k < 2 || k > 4 {
 			t.Fatalf("seed %d: %d answer cells", i, k)
 		}
+		for _, lang := range prompt.Langs {
+			if p.Prompts[lang] == "" {
+				t.Fatalf("seed %d: empty %s prompt", i, lang)
+			}
+		}
+		for _, c := range p.Prompts[prompt.En] {
+			if unicode.Is(unicode.Han, c) {
+				t.Fatalf("seed %d: English prompt %q contains Han", i, p.Prompts[prompt.En])
+			}
+		}
+		switch {
+		case strings.HasPrefix(p.Prompt, "请选出所有恰好有 "):
+			variants["v0"] = true
+		case strings.HasPrefix(p.Prompt, "找出刚好含 "):
+			variants["v1"] = true
+		case strings.HasPrefix(p.Prompt, "把正好有 "):
+			variants["v2"] = true
+		case strings.HasPrefix(p.Prompt, "请勾选图中"):
+			variants["v3"] = true
+		default:
+			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
+		}
 		var n, target int
 		var name string
 		for s := range shapes {
-			if strings.HasSuffix(p.Prompt, "个"+shapes[s].name+"的格子") {
+			if strings.Contains(p.Prompt, shapes[s].name) {
 				target, name = s, shapes[s].name
 			}
 		}
@@ -84,6 +108,9 @@ func TestGenerate(t *testing.T) {
 			t.Fatalf("seed %d: answer %v, counted %v", i, p.Answer, want)
 		}
 	}
+	if len(variants) != 4 {
+		t.Fatalf("expected all 4 gridcount prompt variants, got %v", variants)
+	}
 	// Most wrong cells are one off, so estimating is not enough.
 	if nearMiss < 300*3 {
 		t.Fatalf("only %d near-miss cells in 300 puzzles", nearMiss)
@@ -103,8 +130,12 @@ func BenchmarkGenerate(b *testing.B) {
 	}
 }
 
-// fmtSscan reads the count from "请选出所有恰好有 4 个…".
-func fmtSscan(prompt string, n *int) (int, error) {
-	_, rest, _ := strings.Cut(prompt, "恰好有 ")
-	return fmt.Sscan(rest, n)
+// fmtSscan reads the first ASCII integer count from a gridcount prompt.
+func fmtSscan(p string, n *int) (int, error) {
+	for i := 0; i < len(p); i++ {
+		if p[i] >= '0' && p[i] <= '9' {
+			return fmt.Sscan(p[i:], n)
+		}
+	}
+	return 0, fmt.Errorf("no digit in %q", p)
 }
