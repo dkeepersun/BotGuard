@@ -28,14 +28,14 @@ var reasonNames = map[string]string{
 	"TRAJECTORY_SMOOTH": "拖动速度过于平滑", "APP_UNDER_ATTACK": "应用处于被刷模式",
 	"WORKER_MISMATCH": "Worker 环境不一致", "CLIENT_HINTS_MISMATCH": "请求头特征矛盾",
 	"TLS_UA_MISMATCH": "TLS 指纹与浏览器不符", "UNSEALED_SIGNALS": "信号未封装",
-	"VERIFY_IP_CHANGED": "核验网段变化",
+	"VERIFY_IP_CHANGED": "核验网段变化", "IP_ALLOWLISTED": "IP 白名单放行",
 	// Verify rejections.
 	"TOKEN_INVALID": "token 无效", "TOKEN_EXPIRED": "token 过期", "TOKEN_CONSUMED": "token 已被使用",
 	"ACTION_MISMATCH": "action 不符", "ORIGIN_NOT_ALLOWED": "来源不允许", "APP_MISMATCH": "应用不符",
 	// Browser-side errors.
 	"PROOF_INVALID": "PoW 证明错误", "ANSWER_INVALID": "答案或轨迹未通过", "CHALLENGE_USED": "challenge 重复提交",
 	"CHALLENGE_EXPIRED": "challenge 过期", "CHALLENGE_INVALID": "challenge 无效", "RATE_LIMITED": "触发限流",
-	"INVALID_REQUEST": "请求格式错误", "ACTION_FORBIDDEN": "action 未启用", "APP_FORBIDDEN": "应用已停用",
+	"INVALID_REQUEST": "请求格式错误", "ACTION_FORBIDDEN": "action 未启用", "APP_FORBIDDEN": "应用已停用", "IP_FORBIDDEN": "IP 已被封禁",
 	"UNAVAILABLE": "服务不可用", "UNAUTHORIZED": "签名无效", "TIMESTAMP_EXPIRED": "时间戳过期",
 	"NONCE_REUSED": "请求重放", "IDEMPOTENCY_CONFLICT": "request_id 冲突", "pass": "通过",
 }
@@ -252,12 +252,13 @@ type DetailItem struct{ Label, Value string }
 
 var detailLabels = map[string]string{
 	"action": "action", "enabled": "状态", "mode": "出题方式", "kinds": "题型", "client_select": "页面指定题型", "puzzles": "PoW 子题数", "difficulty": "每题难度",
-	"origin": "来源", "name": "名称", "remark": "备注", "role": "角色", "username": "用户名", "new_secret_id": "新密钥对",
+	"origin": "来源", "cidr": "IP / 网段", "effect": "动作", "risk_medium": "中风险阈值", "risk_high": "高风险阈值",
+	"name": "名称", "remark": "备注", "role": "角色", "username": "用户名", "new_secret_id": "新密钥对",
 	"grace": "宽限期", "expires_at": "过期时间", "totp": "动态码", "mfa": "动态码", "reason": "原因", "display_name": "显示名称", "app_key": "应用",
 	"kind": "渠道类型", "host": "发送到", "address_changed": "更换地址",
 }
 
-var detailOrder = []string{"username", "name", "action", "origin", "enabled", "mode", "kinds", "client_select", "puzzles", "difficulty", "role",
+var detailOrder = []string{"username", "name", "action", "origin", "cidr", "effect", "risk_medium", "risk_high", "enabled", "mode", "kinds", "client_select", "puzzles", "difficulty", "role",
 	"display_name", "remark", "app_key", "new_secret_id", "grace", "expires_at", "totp", "mfa", "reason"}
 
 var detailReasons = map[string]string{"unknown_user": "用户不存在", "bad_password": "密码错误", "disabled": "账号已停用",
@@ -310,7 +311,11 @@ func auditDetail(raw string) []DetailItem {
 				val = map[bool]string{true: "已验证", false: "未使用"}[v]
 			}
 		case float64:
-			val = formatNum(v)
+			if (k == "risk_medium" || k == "risk_high") && v == 0 {
+				val = "默认"
+			} else {
+				val = formatNum(v)
+			}
 		case []any:
 			var parts []string
 			for _, x := range v {
@@ -326,6 +331,13 @@ func auditDetail(raw string) []DetailItem {
 		default:
 			val = fmt.Sprint(v)
 			switch k {
+			case "effect":
+				switch val {
+				case domain.ListBlock:
+					val = "封禁"
+				case domain.ListAllow:
+					val = "放行"
+				}
 			case "kind":
 				if n, ok := alertKinds[val]; ok {
 					val = n

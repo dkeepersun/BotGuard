@@ -173,6 +173,18 @@ type GatewayConfig struct {
 		Keys          []ChallengeKeyConf
 		TTLSeconds    int    `json:",default=120"`
 		MaxDifficulty uint64 `json:",default=1000000"`
+		// Argon2id enables RFC 9106 memory-hard PoW (argon2id-target-v1) for
+		// high-risk challenges and apps under attack, bounded by a non-blocking
+		// global verification concurrency and memory cap.
+		Argon2id struct {
+			Enabled       bool   `json:",default=false"`
+			MemoryKiB     int    `json:",default=4096"`
+			Iterations    int    `json:",default=2"`
+			Puzzles       int    `json:",default=4"`
+			Difficulty    uint64 `json:",default=4"`
+			MaxConcurrent int    `json:",default=0"`
+			MaxMemoryMB   int    `json:",default=256"`
+		}
 	}
 	// SecretKEK seals app secret keys at rest: "id:base64(32 bytes)", from env.
 	SecretKEK string
@@ -309,8 +321,32 @@ func (c GatewayConfig) Validate() error {
 		// 0 would make every challenge fail with 503 and blame the app policy.
 		maxDifficulty = fmt.Errorf("Challenge.MaxDifficulty must be within [1, %d]", uint64(1)<<32)
 	}
+	var argon2Err error
+	if a := c.Challenge.Argon2id; a.Enabled || a.MemoryKiB != 0 || a.Iterations != 0 || a.Puzzles != 0 || a.Difficulty != 0 || a.MaxConcurrent != 0 || a.MaxMemoryMB != 0 {
+		var aDiffErr, aMemAlignErr, aCapErr error
+		if a.Difficulty < 1 || a.Difficulty > 1<<32 {
+			aDiffErr = fmt.Errorf("Challenge.Argon2id.Difficulty must be within [1, %d]", uint64(1)<<32)
+		}
+		if a.MemoryKiB%4 != 0 {
+			aMemAlignErr = errors.New("Challenge.Argon2id.MemoryKiB must be a multiple of 4")
+		}
+		if a.MaxMemoryMB*1024 < a.MemoryKiB {
+			aCapErr = errors.New("Challenge.Argon2id.MaxMemoryMB must be at least MemoryKiB")
+		}
+		argon2Err = errors.Join(
+			inRange("Challenge.Argon2id.MemoryKiB", a.MemoryKiB, 64, 65536),
+			aMemAlignErr,
+			inRange("Challenge.Argon2id.Iterations", a.Iterations, 1, 16),
+			inRange("Challenge.Argon2id.Puzzles", a.Puzzles, 1, 32),
+			aDiffErr,
+			inRange("Challenge.Argon2id.MaxConcurrent", a.MaxConcurrent, 0, 1024),
+			inRange("Challenge.Argon2id.MaxMemoryMB", a.MaxMemoryMB, 1, 65536),
+			aCapErr,
+		)
+	}
 	return errors.Join(
 		maxDifficulty,
+		argon2Err,
 		inRange("Challenge.TTLSeconds", c.Challenge.TTLSeconds, 10, 600),
 		inRange("TokenTTLSeconds", c.TokenTTLSeconds, 10, 600),
 		inRange("VerifyResultTTLSeconds", c.VerifyResultTTLSeconds, 60, 3600),

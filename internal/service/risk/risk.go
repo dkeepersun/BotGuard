@@ -148,6 +148,9 @@ const (
 	// ReasonAppUnderAttack: the app's failure rate spiked, so every risk
 	// level is raised one step for a while (informational, no weight).
 	ReasonAppUnderAttack = "APP_UNDER_ATTACK"
+	// ReasonIPAllowlisted: the client matched an app IP/CIDR allow entry and
+	// bypassed interactive escalation while still completing verified PoW.
+	ReasonIPAllowlisted = "IP_ALLOWLISTED"
 )
 
 // Pointer types the widget reports. Anything else is treated as a mouse, the
@@ -206,6 +209,7 @@ var Weights = map[string]int{
 	ReasonFallbackChosen:   0, // informational: the business server decides
 	ReasonTouchInput:       0, // informational
 	ReasonCapacityDegraded: 0, // informational
+	ReasonIPAllowlisted:    0, // informational: matched app IP allowlist
 }
 
 const (

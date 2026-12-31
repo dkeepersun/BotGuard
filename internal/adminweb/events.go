@@ -51,7 +51,7 @@ var historyReasons = []string{risk.ReasonWebdriver, risk.ReasonHeadlessUA, risk.
 	risk.ReasonNoInteraction, risk.ReasonDesktopTouch, risk.ReasonUAHeaderMismatch, risk.ReasonNoSignals, risk.ReasonIPRecentFailures,
 	risk.ReasonPrefixFailures, risk.ReasonIPHighRate, risk.ReasonIPChanged, risk.ReasonSolveTooFast, risk.ReasonPointerMismatch,
 	risk.ReasonTrajectorySmooth, risk.ReasonKeyboardInput, risk.ReasonTouchInput, risk.ReasonFallbackChosen,
-	risk.ReasonCapacityDegraded, risk.ReasonAppUnderAttack}
+	risk.ReasonCapacityDegraded, risk.ReasonAppUnderAttack, risk.ReasonIPAllowlisted}
 
 // historyResults are the result codes offered besides pass / fail.
 var historyResults = []string{"ANSWER_INVALID", "PROOF_INVALID", "CHALLENGE_INVALID", "TOKEN_INVALID", "TOKEN_EXPIRED", "TOKEN_CONSUMED",

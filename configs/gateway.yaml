@@ -53,6 +53,19 @@ Challenge:
       Active: true
   TTLSeconds: 120
   MaxDifficulty: 1000000
+  # Optional RFC 9106 Argon2id memory-hard PoW (argon2id-target-v1) issued only
+  # for high-risk challenges and apps in under-attack mode (allowlisted IPs stay
+  # on sha256-target-v1). Server verification enforces a non-blocking global
+  # concurrency and memory cap (MaxConcurrent 0 = NumCPU) and returns 503 when
+  # saturated rather than queueing.
+  Argon2id:
+    Enabled: false
+    MemoryKiB: 4096
+    Iterations: 2
+    Puzzles: 4
+    Difficulty: 4
+    MaxConcurrent: 0
+    MaxMemoryMB: 256
 
 # Seals app secret keys in the database. Format id:base64(32 bytes); generate with
 #   echo "k1:$(openssl rand -base64 32)"

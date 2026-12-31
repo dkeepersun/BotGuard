@@ -71,6 +71,7 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 		return nil, err
 	}
 	sqlApps := repository.NewSQLApps(db, seal)
+	sqlApps.Now = time.Now
 	apps, err := repository.NewCachedApps(sqlApps, config.Seconds(c.AppCache.TTLSeconds), c.AppCache.Limit)
 	if err != nil {
 		return nil, err

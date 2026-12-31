@@ -55,8 +55,13 @@ const usage = `用法：botguard-ctl <命令> [参数]
   app show    -app app_key                          查看应用的来源、action 和密钥对
   app enable  -app app_key                          启用应用
   app disable -app app_key                          停用应用
+  app risk    -app app_key [-medium 0] [-high 0]    设置应用自定义风险阈值（1 ≤ medium < high ≤ 101；均 0 用网关默认）
   origin add    -app app_key -origin URL            添加允许来源，如 https://example.com；子域名通配 https://*.example.com；全部允许 *；App 用 app://包名
   origin remove -app app_key -origin URL            移除允许来源
+  list add    -app app_key -ip IP|CIDR -effect block|allow [-ttl 24h] [-remark 备注]
+                                                    添加应用 IP/网段黑白名单（封禁优先于放行；0 或不填 ttl 为永久）
+  list remove -app app_key -ip IP|CIDR              移除应用 IP/网段黑白名单规则
+  list show   -app app_key                          查看应用的 IP/网段黑白名单
   action set -app app_key -action 名称 [-mode adaptive] [-kinds slider,rotate,click_text,click_shape] [-client-kinds=false]
              [-enabled=true] [-puzzles 8] [-difficulty 2000]
                                                     新增或修改 action；只修改显式给出的参数。
@@ -137,7 +142,7 @@ func describe(err error) string {
 	case errors.Is(err, logic.ErrInvalid):
 		return strings.TrimPrefix(err.Error(), logic.ErrInvalid.Error()+": ")
 	case errors.Is(err, domain.ErrNotFound):
-		return "未找到指定的应用、来源或密钥对"
+		return "未找到指定的应用、来源、名单规则或密钥对"
 	case errors.Is(err, domain.ErrDuplicate):
 		return "记录已存在"
 	case errors.Is(err, domain.ErrInvalidState):
@@ -228,8 +233,16 @@ func (a *App) run(ctx context.Context, args []string) error {
 		return a.appShow(ctx, rest)
 	case "app enable", "app disable":
 		return a.appEnable(ctx, args[1] == "enable", rest)
+	case "app risk":
+		return a.appRisk(ctx, rest)
 	case "origin add", "origin remove":
 		return a.origin(ctx, args[1] == "add", rest)
+	case "list add":
+		return a.listAdd(ctx, rest)
+	case "list remove":
+		return a.listRemove(ctx, rest)
+	case "list show":
+		return a.listShow(ctx, rest)
 	case "action set":
 		return a.actionSet(ctx, rest)
 	case "secret create":
@@ -399,7 +412,11 @@ func (a *App) appShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Out, "应用：%s（%s）\napp_key：%s\n策略版本：%d\n\n允许来源：\n", d.Name, enabledText(d.Enabled), d.AppKey, d.PolicyVersion)
+	riskText := "网关默认"
+	if d.RiskMedium > 0 && d.RiskHigh > d.RiskMedium {
+		riskText = fmt.Sprintf("medium=%d, high=%d", d.RiskMedium, d.RiskHigh)
+	}
+	fmt.Fprintf(a.Out, "应用：%s（%s）\napp_key：%s\n策略版本：%d\n风险阈值：%s\n\n允许来源：\n", d.Name, enabledText(d.Enabled), d.AppKey, d.PolicyVersion, riskText)
 	if len(d.Origins) == 0 {
 		fmt.Fprintln(a.Out, "  （无，浏览器请求会全部被拒绝）")
 	}
@@ -460,6 +477,128 @@ func (a *App) appEnable(ctx context.Context, enable bool, args []string) error {
 	}
 	fmt.Fprintf(a.Out, "应用 %s 已%s\n", *app, enabledText(enable))
 	return nil
+}
+
+func (a *App) appRisk(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("app risk", flag.ContinueOnError)
+	app := fs.String("app", "", "")
+	medium := fs.Int("medium", 0, "")
+	high := fs.Int("high", 0, "")
+	if err := parse(fs, args, "app"); err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	adm, err := a.admin(ctx)
+	if err != nil {
+		return err
+	}
+	med, hi := *medium, *high
+	if set["medium"] != set["high"] {
+		d, err := adm.AppDetail(ctx, *app)
+		if err != nil {
+			return err
+		}
+		if !set["medium"] {
+			med = d.RiskMedium
+		}
+		if !set["high"] {
+			hi = d.RiskHigh
+		}
+	}
+	if err := adm.SetAppRisk(ctx, *app, med, hi); err != nil {
+		return err
+	}
+	if med == 0 && hi == 0 {
+		fmt.Fprintf(a.Out, "应用 %s 风险阈值：使用网关默认配置\n", *app)
+		return nil
+	}
+	fmt.Fprintf(a.Out, "应用 %s 风险阈值：medium=%d，high=%d\n", *app, med, hi)
+	return nil
+}
+
+func (a *App) listAdd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("list add", flag.ContinueOnError)
+	app := fs.String("app", "", "")
+	ip := fs.String("ip", "", "")
+	effect := fs.String("effect", "", "")
+	ttl := fs.Duration("ttl", 0, "")
+	remark := fs.String("remark", "", "")
+	if err := parse(fs, args, "app", "ip", "effect"); err != nil {
+		return err
+	}
+	adm, err := a.admin(ctx)
+	if err != nil {
+		return err
+	}
+	cidr, exp, err := adm.AddListEntry(ctx, *app, *ip, *effect, *remark, *ttl)
+	if err != nil {
+		return err
+	}
+	if exp != nil {
+		fmt.Fprintf(a.Out, "已添加名单规则 %s（%s，过期时间 %s）\n", cidr, strings.ToLower(strings.TrimSpace(*effect)), exp.Format(time.RFC3339))
+	} else {
+		fmt.Fprintf(a.Out, "已添加名单规则 %s（%s，永久生效）\n", cidr, strings.ToLower(strings.TrimSpace(*effect)))
+	}
+	return nil
+}
+
+func (a *App) listRemove(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("list remove", flag.ContinueOnError)
+	app := fs.String("app", "", "")
+	ip := fs.String("ip", "", "")
+	if err := parse(fs, args, "app", "ip"); err != nil {
+		return err
+	}
+	adm, err := a.admin(ctx)
+	if err != nil {
+		return err
+	}
+	cidr, err := adm.RemoveListEntry(ctx, *app, *ip)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Out, "已移除名单规则 %s\n", cidr)
+	return nil
+}
+
+func (a *App) listShow(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("list show", flag.ContinueOnError)
+	app := fs.String("app", "", "")
+	if err := parse(fs, args, "app"); err != nil {
+		return err
+	}
+	adm, err := a.admin(ctx)
+	if err != nil {
+		return err
+	}
+	d, err := adm.AppDetail(ctx, *app)
+	if err != nil {
+		return err
+	}
+	if len(d.ListEntries) == 0 {
+		fmt.Fprintln(a.Out, "（无名单规则）")
+		return nil
+	}
+	w := tabwriter.NewWriter(a.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "IP/网段\t动作\t状态\t过期时间\t创建时间\t备注")
+	now := a.Now()
+	for _, e := range d.ListEntries {
+		state := "生效"
+		exp := "永不"
+		if e.ExpiresAt.Valid {
+			exp = e.ExpiresAt.Time.UTC().Format(time.RFC3339)
+			if !e.ExpiresAt.Time.After(now) {
+				state = "已过期"
+			}
+		}
+		rem := "-"
+		if e.Remark != "" {
+			rem = e.Remark
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.CIDR, e.Effect, state, exp, e.CreatedAt.UTC().Format(time.RFC3339), rem)
+	}
+	return w.Flush()
 }
 
 func (a *App) origin(ctx context.Context, add bool, args []string) error {
@@ -823,7 +962,7 @@ func (a *App) dataPurge(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Out, "已删除审计日志 %d 条、失效密钥对 %d 个、事件 %d 条\n", p.AuditLog, p.Secrets, p.Events)
+	fmt.Fprintf(a.Out, "已删除审计日志 %d 条、失效密钥对 %d 个、事件 %d 条、过期名单 %d 条\n", p.AuditLog, p.Secrets, p.Events, p.ListEntries)
 	return nil
 }
 

@@ -81,3 +81,40 @@ func TestRetentionPurgesOnlyExpiredRows(t *testing.T) {
 		t.Fatalf("disabled retention: %+v %v", p, err)
 	}
 }
+
+func TestRetentionPurgesOldExpiredListEntries(t *testing.T) {
+	_, db := testdb.Open(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	day := 24 * time.Hour
+
+	repo := repository.NewAppAdmin(db)
+	if err := repo.CreateApp(ctx, "app_list_r", "r", ""); err != nil {
+		t.Fatal(err)
+	}
+	oldExp := now.Add(-10 * day)
+	recentExp := now.Add(-2 * day)
+	futureExp := now.Add(2 * day)
+	for _, e := range []repository.NewListEntry{
+		{CIDR: "203.0.113.1/32", Effect: "block", ExpiresAt: &oldExp},
+		{CIDR: "203.0.113.2/32", Effect: "block", ExpiresAt: &recentExp},
+		{CIDR: "203.0.113.3/32", Effect: "allow", ExpiresAt: &futureExp},
+		{CIDR: "203.0.113.4/32", Effect: "allow", ExpiresAt: nil},
+	} {
+		if err := repo.AddListEntry(ctx, "app_list_r", e, now.Add(-20*day)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	p, err := repository.NewRetention(db, 180*day, 30*day, 30*day).Purge(ctx, now)
+	if err != nil || p.ListEntries != 1 {
+		t.Fatalf("purged list entries: %+v %v", p, err)
+	}
+	detail, err := repo.AppDetail(ctx, "app_list_r")
+	if err != nil || len(detail.ListEntries) != 3 {
+		t.Fatalf("remaining entries: %+v %v", detail, err)
+	}
+	if detail.ListEntries[0].CIDR != "203.0.113.2/32" {
+		t.Fatalf("unexpected first remaining entry: %+v", detail.ListEntries)
+	}
+}

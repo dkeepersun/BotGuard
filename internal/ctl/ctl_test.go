@@ -66,6 +66,10 @@ func TestUsageErrorsNeedNoDatabase(t *testing.T) {
 	r.run(2, "app", "explode")
 	r.run(2, "app", "create")
 	r.run(2, "origin", "add", "-app", "pk_x")
+	r.run(2, "list", "add", "-app", "pk_x", "-ip", "203.0.113.5")
+	r.run(2, "list", "remove", "-app", "pk_x")
+	r.run(2, "list", "show")
+	r.run(2, "app", "risk")
 	r.run(2, "app", "list", "extra")
 	r.run(2, "action", "set", "-app", "pk_x", "-action", "login", "-mode", "slider", "-kinds", "click_text")
 	if out := r.run(1, "app", "list"); !strings.Contains(out, DriverEnv) {
@@ -272,5 +276,60 @@ func TestBackupAndRestoreCommands(t *testing.T) {
 	my := newRunner(t, store.Config{Driver: "mysql", DataSource: "u:p@tcp(127.0.0.1:1)/x"})
 	if out := my.run(3, "data", "backup", "-out", filepath.Join(dir, "x.db")); !strings.Contains(out, "mysqldump") {
 		t.Fatal(out)
+	}
+}
+
+func TestListAndRiskCommands(t *testing.T) {
+	dsn, _ := testdb.Open(t)
+	r := newRunner(t, dsn)
+	clock := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	r.app.Now = func() time.Time { return clock }
+
+	app := field(t, r.run(0, "app", "create", "-name", "风控测试"), "app_key")
+
+	if out := r.run(0, "list", "show", "-app", app); !strings.Contains(out, "无名单规则") {
+		t.Fatalf("empty list show: %s", out)
+	}
+	if out := r.run(0, "list", "add", "-app", app, "-ip", "203.0.113.5", "-effect", "block", "-ttl", "24h", "-remark", "scanner"); !strings.Contains(out, "203.0.113.5/32") || !strings.Contains(out, "2027-01-01T10:00:00Z") {
+		t.Fatalf("list add ip: %s", out)
+	}
+	if out := r.run(0, "list", "add", "-app", app, "-ip", "2001:DB8::7/48", "-effect", "allow", "-remark", "corp-v6"); !strings.Contains(out, "2001:db8::/48") || !strings.Contains(out, "永久生效") {
+		t.Fatalf("list add v6: %s", out)
+	}
+	r.run(1, "list", "add", "-app", app, "-ip", "203.0.113.5/32", "-effect", "block")
+	r.run(1, "list", "add", "-app", app, "-ip", "not-an-ip", "-effect", "block")
+	r.run(1, "list", "add", "-app", app, "-ip", "192.0.2.1", "-effect", "invalid")
+
+	shown := strings.Join(strings.Fields(r.run(0, "list", "show", "-app", app)), " ")
+	for _, want := range []string{"203.0.113.5/32 block 生效 2027-01-01T10:00:00Z", "scanner", "2001:db8::/48 allow 生效 永不", "corp-v6"} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("list show missing %q: %s", want, shown)
+		}
+	}
+
+	// Advance past expiry: list show marks it expired, and remove by bare IP deletes /32.
+	clock = clock.Add(25 * time.Hour)
+	if out := strings.Join(strings.Fields(r.run(0, "list", "show", "-app", app)), " "); !strings.Contains(out, "203.0.113.5/32 block 已过期") {
+		t.Fatalf("expired list show: %s", out)
+	}
+	if out := r.run(0, "list", "remove", "-app", app, "-ip", "203.0.113.5"); !strings.Contains(out, "203.0.113.5/32") {
+		t.Fatalf("list remove: %s", out)
+	}
+	r.run(1, "list", "remove", "-app", app, "-ip", "203.0.113.5")
+
+	// Per-app risk threshold overrides via CLI.
+	r.run(1, "app", "risk", "-app", app, "-medium", "70", "-high", "30")
+	r.run(1, "app", "risk", "-app", app, "-medium", "30")
+	if out := r.run(0, "app", "risk", "-app", app, "-medium", "25", "-high", "65"); !strings.Contains(out, "medium=25，high=65") {
+		t.Fatalf("app risk set: %s", out)
+	}
+	if out := r.run(0, "app", "risk", "-app", app, "-high", "80"); !strings.Contains(out, "medium=25，high=80") {
+		t.Fatalf("app risk partial update: %s", out)
+	}
+	if out := r.run(0, "app", "show", "-app", app); !strings.Contains(out, "风险阈值：medium=25, high=80") {
+		t.Fatalf("app show risk: %s", out)
+	}
+	if out := r.run(0, "app", "risk", "-app", app, "-medium", "0", "-high", "0"); !strings.Contains(out, "使用网关默认配置") {
+		t.Fatalf("app risk reset: %s", out)
 	}
 }

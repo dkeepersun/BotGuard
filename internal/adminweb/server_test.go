@@ -327,9 +327,42 @@ func TestConsoleEndToEnd(t *testing.T) {
 		t.Fatal("dropped events not shown")
 	}
 
+	// Policy tab: custom risk thresholds and IP/CIDR allow/block list management.
+	token = b.csrf("/apps/" + key + "?tab=policy")
+	if resp, _ := b.post("/apps/"+key+"/risk", url.Values{"_csrf": {token}, "risk_medium": {"80"}, "risk_high": {"40"}}); resp.Header.Get("Location") != "/apps/"+key+"?tab=policy" {
+		t.Fatalf("invalid risk redirect: %s", resp.Header.Get("Location"))
+	}
+	if resp, _ := b.post("/apps/"+key+"/risk", url.Values{"_csrf": {token}, "risk_medium": {"25"}, "risk_high": {"65"}}); resp.Header.Get("Location") != "/apps/"+key+"?tab=policy" {
+		t.Fatalf("save risk redirect: %s", resp.Header.Get("Location"))
+	}
+	if resp, _ := b.post("/apps/"+key+"/lists/add", url.Values{"_csrf": {token}, "ip": {"203.0.113.9"}, "effect": {"block"}, "ttl_hours": {"24"}, "remark": {"恶意节点"}}); resp.Header.Get("Location") != "/apps/"+key+"?tab=policy" {
+		t.Fatalf("add list redirect: %s", resp.Header.Get("Location"))
+	}
+	if resp, _ := b.post("/apps/"+key+"/lists/add", url.Values{"_csrf": {token}, "ip": {"198.51.100.7/24"}, "effect": {"allow"}, "remark": {"办公网"}}); resp.Header.Get("Location") != "/apps/"+key+"?tab=policy" {
+		t.Fatalf("add allow list redirect: %s", resp.Header.Get("Location"))
+	}
+	// Missing CSRF on policy routes must be refused with 403.
+	if resp, _ := b.post("/apps/"+key+"/lists/add", url.Values{"ip": {"192.0.2.1"}, "effect": {"block"}}); resp.StatusCode != 403 {
+		t.Fatalf("list add without csrf: %d", resp.StatusCode)
+	}
+	if resp, _ := b.post("/apps/"+key+"/risk", url.Values{"risk_medium": {"20"}, "risk_high": {"60"}}); resp.StatusCode != 403 {
+		t.Fatalf("risk save without csrf: %d", resp.StatusCode)
+	}
+	_, policyBody := b.get("/apps/" + key + "?tab=policy")
+	for _, want := range []string{"名单与风控", `value="25"`, `value="65"`, "203.0.113.9/32", "198.51.100.0/24", "恶意节点", "办公网"} {
+		if !strings.Contains(policyBody, want) {
+			t.Fatalf("policy tab missing %q", want)
+		}
+	}
+	b.post("/apps/"+key+"/lists/remove", url.Values{"_csrf": {token}, "cidr": {"203.0.113.9/32"}})
+	_, policyBody = b.get("/apps/" + key + "?tab=policy")
+	if !strings.Contains(policyBody, "已移除名单规则 203.0.113.9/32") || strings.Contains(policyBody, `value="203.0.113.9/32"`) {
+		t.Fatal("removed cidr still shown in policy table")
+	}
+
 	// The audit log has the whole story, and no secret.
 	_, body = b.get("/audit")
-	for _, want := range []string{"创建应用", "添加来源", "保存策略", "创建密钥对", "修改密码", "登录失败"} {
+	for _, want := range []string{"创建应用", "添加来源", "保存策略", "修改风险阈值", "添加名单规则", "移除名单规则", "创建密钥对", "修改密码", "登录失败"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("audit missing %s", want)
 		}
@@ -363,6 +396,15 @@ func TestConsoleEndToEnd(t *testing.T) {
 	vt = v.csrf("/profile")
 	if resp, _ := v.post("/apps/"+key+"/secrets/create", url.Values{"_csrf": {vt}}); resp.StatusCode != 403 {
 		t.Fatalf("viewer secret create: %d", resp.StatusCode)
+	}
+	if resp, _ := v.post("/apps/"+key+"/risk", url.Values{"_csrf": {vt}, "risk_medium": {"20"}, "risk_high": {"60"}}); resp.StatusCode != 403 {
+		t.Fatalf("viewer risk save: %d", resp.StatusCode)
+	}
+	if resp, _ := v.post("/apps/"+key+"/lists/add", url.Values{"_csrf": {vt}, "ip": {"203.0.113.1"}, "effect": {"block"}}); resp.StatusCode != 403 {
+		t.Fatalf("viewer list add: %d", resp.StatusCode)
+	}
+	if resp, _ := v.post("/apps/"+key+"/lists/remove", url.Values{"_csrf": {vt}, "cidr": {"198.51.100.0/24"}}); resp.StatusCode != 403 {
+		t.Fatalf("viewer list remove: %d", resp.StatusCode)
 	}
 	if _, body := v.get("/menus"); strings.Contains(body, "/admins") || strings.Contains(body, "/audit") {
 		t.Fatal("viewer menu shows admin pages")
@@ -473,6 +515,9 @@ func TestMustChangePasswordBlocksWriteActions(t *testing.T) {
 	}{
 		{"/apps/create", url.Values{"_csrf": {token}, "name": {"绕过应用"}}},
 		{"/apps/" + appKey + "/update", url.Values{"_csrf": {token}, "name": {"篡改"}}},
+		{"/apps/" + appKey + "/risk", url.Values{"_csrf": {token}, "risk_medium": {"20"}, "risk_high": {"60"}}},
+		{"/apps/" + appKey + "/lists/add", url.Values{"_csrf": {token}, "ip": {"203.0.113.1"}, "effect": {"block"}}},
+		{"/apps/" + appKey + "/lists/remove", url.Values{"_csrf": {token}, "cidr": {"203.0.113.1/32"}}},
 		{"/apps/" + appKey + "/secrets/create", url.Values{"_csrf": {token}, "ttl_days": {"0"}}},
 		{"/admins/create", url.Values{"_csrf": {token}, "username": {"rogue"}, "role": {"owner"}}},
 		{"/alerts/save", url.Values{"_csrf": {token}, "name": {"告警"}, "kind": {"webhook"}, "url": {"https://hook.example/x"}, "rules": alert.Rules}},
@@ -527,6 +572,8 @@ func TestReasonTextLabels(t *testing.T) {
 		"TLS_UA_MISMATCH":       "TLS 指纹与浏览器不符",
 		"UNSEALED_SIGNALS":      "信号未封装",
 		"VERIFY_IP_CHANGED":     "核验网段变化",
+		"IP_ALLOWLISTED":        "IP 白名单放行",
+		"IP_FORBIDDEN":          "IP 已被封禁",
 	} {
 		if got := reasonText(code); got != want {
 			t.Errorf("reasonText(%q) = %q, want %q", code, got, want)

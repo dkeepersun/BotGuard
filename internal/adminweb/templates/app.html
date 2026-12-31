@@ -24,6 +24,7 @@
     <button data-tab="integrate" role="tab">接入代码</button>
     <button data-tab="origins" role="tab">允许来源<span class="count">{{len $a.Origins}}</span></button>
     <button data-tab="actions" role="tab">验证策略<span class="count">{{len $d.Actions}}</span></button>
+    <button data-tab="policy" role="tab">名单与风控<span class="count">{{$d.ActiveLists}}</span></button>
     <button data-tab="secrets" role="tab">密钥对<span class="count">{{len $d.Secrets}}</span></button>
     <button data-tab="backgrounds" role="tab">背景图<span class="count">{{len $a.Backgrounds}}</span></button>
     <button data-tab="ui" role="tab">外观与文案</button>
@@ -147,6 +148,34 @@ $request-&gt;validate(['botguard_token' =&gt; 'botguard:login']);</pre></div></d
       <span class="muted">无感——只在后台算 PoW；交互——每次从可出题型中随机选一种；自适应（推荐）——低风险无感，中风险随机出题，高风险出列表中最难的题型并把 PoW 提高 4 倍。难度从低到高：滑块拼图、旋转对齐、推理拼图、文字点选、语序点选、图标点选、镜像辨别、图形点选、时钟读数、九宫格计数、空间推理。勾选「允许页面指定题型」后，前端可以用 kinds / levels 在可出题型范围内指定题型或难度阶梯（高风险时仍出最难的题型）；不勾选时忽略前端的指定。</span></div></div>
   </section>
 
+  <section id="tab-policy" role="tabpanel">
+    <div class="card"><div class="card-head"><h2>风险阈值<span class="hint">按应用覆盖网关全局默认阈值，约 10 秒内对新签发的验证生效</span></h2></div><div class="card-body">
+      <form method="post" action="/apps/{{$a.AppKey}}/risk">{{template "csrf" .CSRF}}<fieldset {{if not $manage}}disabled{{end}} style="border:0;padding:0;margin:0">
+        <div class="grid g-2">
+          <div class="form-row"><label for="risk-medium">中风险阈值（risk_medium）</label>
+            <input class="input" id="risk-medium" name="risk_medium" type="number" min="0" max="100" value="{{if gt $a.RiskMedium 0}}{{$a.RiskMedium}}{{end}}" placeholder="留空或 0 使用网关默认值（默认 30）">
+            <div class="help">自适应模式下，风险分 ≥ 中风险阈值时随机出交互题</div></div>
+          <div class="form-row"><label for="risk-high">高风险阈值（risk_high）</label>
+            <input class="input" id="risk-high" name="risk_high" type="number" min="0" max="101" value="{{if gt $a.RiskHigh 0}}{{$a.RiskHigh}}{{end}}" placeholder="留空或 0 使用网关默认值（默认 70）">
+            <div class="help">风险分 ≥ 高风险阈值时出最难题型并提高 PoW 难度；须满足 1 ≤ 中风险 &lt; 高风险 ≤ 101</div></div>
+        </div>
+        {{if $manage}}<button class="btn primary">保存阈值</button>{{end}}
+      </fieldset></form></div></div>
+
+    <div class="card mt"><div class="card-head"><h2>IP / 网段名单<span class="hint">最多 {{$d.MaxListEntries}} 条生效规则；重叠网段封禁优先于放行，放行仍签发一次性 token 走服务端核验</span></h2>
+      {{if $manage}}<button class="btn primary sm" data-open="dlg-list">＋ 添加规则</button>{{end}}</div>
+      <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>IP / 网段</th><th>动作</th><th>状态</th><th>过期时间</th><th>备注</th><th>创建时间</th><th class="actions">操作</th></tr></thead><tbody>
+      {{range $d.Lists}}<tr><td class="mono">{{.CIDR}}</td>
+        <td>{{if eq .Effect "block"}}<span class="badge bad">封禁</span>{{else}}<span class="badge ok">放行</span>{{end}}</td>
+        <td>{{if .Expired}}<span class="badge">已过期</span>{{else if .ExpiresAt.Valid}}<span class="badge warn">临时生效</span>{{else}}<span class="badge ok plain">永久</span>{{end}}</td>
+        <td class="nowrap">{{if .ExpiresAt.Valid}}{{time .ExpiresAt.Time}}{{else}}<span class="muted">永不</span>{{end}}</td>
+        <td>{{if .Remark}}{{.Remark}}{{else}}<span class="muted">—</span>{{end}}</td>
+        <td class="nowrap cell-sub">{{time .CreatedAt}}</td>
+        <td class="actions">{{if $manage}}<form method="post" action="/apps/{{$a.AppKey}}/lists/remove" data-confirm="确定移除名单规则 {{.CIDR}}？" data-danger data-ok-text="移除">{{template "csrf" $.CSRF}}<input type="hidden" name="cidr" value="{{.CIDR}}"><button class="btn sm danger">移除</button></form>{{end}}</td></tr>
+      {{else}}<tr><td colspan="7"><div class="empty">还没有 IP / 网段名单规则</div></td></tr>{{end}}
+      </tbody></table></div></div>
+  </section>
+
   <section id="tab-secrets" role="tabpanel">
     <div class="card"><div class="card-head"><h2>密钥对<span class="hint">secret_key 只在创建时显示一次，数据库只保存 KEK 加密后的密文</span></h2>
       {{if $secrets}}<button class="btn primary sm" data-open="dlg-secret">＋ 创建密钥对</button>{{end}}</div>
@@ -215,6 +244,21 @@ $request-&gt;validate(['botguard_token' =&gt; 'botguard:login']);</pre></div></d
   <div class="m-head"><h3>添加允许来源</h3><button type="button" class="x" data-close aria-label="关闭">×</button></div>
   <div class="m-body"><div class="form-row" style="margin-bottom:0"><label for="origin">来源</label><input class="input mono" id="origin" name="origin" required placeholder="https://www.example.com">
     <div class="help">协议 + 域名 + 端口，如 https://shop.example.com、http://localhost:8080；子域名通配 https://*.example.com 匹配任意层子域名（不含 example.com 本身，需要时另加一条）；App（如 uni-app 的 App 端）填 app:// 加包名，如 app://com.example.shop。填 * 允许所有来源：任何网站都能用这个 app_key 获取验证，只在域名多且经常变化时使用，并在业务端核对 verify 返回的 origin。</div></div></div>
+  <div class="m-foot"><button type="button" class="btn" data-close>取消</button><button class="btn primary">添加</button></div></form></dialog>
+
+<dialog class="modal" id="dlg-list"><form method="post" action="/apps/{{$a.AppKey}}/lists/add">{{template "csrf" .CSRF}}
+  <div class="m-head"><h3>添加 IP / 网段规则</h3><button type="button" class="x" data-close aria-label="关闭">×</button></div>
+  <div class="m-body">
+    <div class="form-row"><label for="list-ip">IP 或 CIDR 网段</label><input class="input mono" id="list-ip" name="ip" required placeholder="203.0.113.5 或 198.51.100.0/24 或 2001:db8::/48">
+      <div class="help">支持单个 IPv4 / IPv6 地址（自动转为 /32 或 /128）或 CIDR 网段</div></div>
+    <div class="form-row"><span class="label">动作</span><div class="radio-cards">
+      <label class="radio-card"><input type="radio" name="effect" value="block" checked><b>封禁（block）</b><span>签发与提交均拒绝（403 IP_FORBIDDEN），优先于放行</span></label>
+      <label class="radio-card"><input type="radio" name="effect" value="allow"><b>放行（allow）</b><span>免除交互题与风险升级，仍签发无感一次性 token 并标记 IP_ALLOWLISTED</span></label></div></div>
+    <div class="grid g-2">
+      <div class="form-row"><label for="list-ttl">有效期（小时）</label><input class="input" id="list-ttl" name="ttl_hours" type="number" min="0" max="87600" placeholder="留空或 0 为永久生效"></div>
+      <div class="form-row"><label for="list-remark">备注</label><input class="input" id="list-remark" name="remark" maxlength="255" placeholder="例如：办公网出口 / 恶意爬虫段"></div>
+    </div>
+  </div>
   <div class="m-foot"><button type="button" class="btn" data-close>取消</button><button class="btn primary">添加</button></div></form></dialog>
 
 <dialog class="modal" id="dlg-edit"><form method="post" action="/apps/{{$a.AppKey}}/update">{{template "csrf" .CSRF}}

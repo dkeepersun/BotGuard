@@ -171,12 +171,18 @@ type secretRow struct {
 	State string // active, expiring, expired, revoked
 }
 
+type listRow struct {
+	repository.ListEntryDetail
+	Expired bool
+}
+
 type appDetailView struct {
 	App      *repository.AppDetail
 	Counts   Counts
 	Trend    Trend
 	Actions  []actionRow
 	Secrets  []secretRow
+	Lists    []listRow
 	Endpoint string
 	Tab      string
 	Kinds    []Ranked
@@ -186,6 +192,7 @@ type appDetailView struct {
 	Reveal *secretOnceView
 	// BuiltinPhotos and MaxBackgrounds describe the backgrounds tab.
 	BuiltinPhotos, MaxBackgrounds int
+	ActiveLists, MaxListEntries   int
 	// The appearance tab's choices and texts.
 	UILangs, UIThemes []option
 	UITexts           []uiText
@@ -248,7 +255,7 @@ func (s *Server) loadAppDetail(ctx context.Context, key string) (appDetailView, 
 		return appDetailView{}, err
 	}
 	v := appDetailView{App: d, Counts: perApp[d.ID], Trend: trend, Endpoint: s.PublicEndpoint, Apps: apps,
-		BuiltinPhotos: s.Photos.Len(), MaxBackgrounds: domain.MaxBackgroundUploads,
+		BuiltinPhotos: s.Photos.Len(), MaxBackgrounds: domain.MaxBackgroundUploads, MaxListEntries: domain.MaxListEntries,
 		UILangs:  []option{{"", "简体中文（默认）"}, {"zh-TW", "繁體中文"}, {"en", "English"}, {"auto", "跟随浏览器"}},
 		UIThemes: []option{{"", "浅色（默认）"}, {"dark", "深色"}, {"auto", "跟随系统"}}}
 	for _, k := range domain.UITextKeys {
@@ -275,6 +282,13 @@ func (s *Server) loadAppDetail(ctx context.Context, key string) (appDetailView, 
 			row.State = "expiring"
 		}
 		v.Secrets = append(v.Secrets, row)
+	}
+	for _, le := range d.ListEntries {
+		expired := le.ExpiresAt.Valid && !le.ExpiresAt.Time.After(now)
+		if !expired {
+			v.ActiveLists++
+		}
+		v.Lists = append(v.Lists, listRow{ListEntryDetail: le, Expired: expired})
 	}
 	return v, nil
 }
@@ -315,6 +329,91 @@ func (s *Server) originRemove(w http.ResponseWriter, r *http.Request, p *logic.P
 	}
 	s.setFlash(w, "ok", "已移除来源 "+o+"，该来源签发的 challenge 和 token 随之失效")
 	return "", errRedirect{appBack(key, "origins")}
+}
+
+func (s *Server) appRiskSave(w http.ResponseWriter, r *http.Request, p *logic.Principal) (string, error) {
+	key := pathvar.Vars(r)["key"]
+	parseThreshold := func(raw string) (int, error) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return 0, nil
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0, fmt.Errorf("%w: 风险阈值须为整数", logic.ErrInvalid)
+		}
+		return n, nil
+	}
+	med, err := parseThreshold(r.PostFormValue("risk_medium"))
+	if err != nil {
+		return "", err
+	}
+	high, err := parseThreshold(r.PostFormValue("risk_high"))
+	if err != nil {
+		return "", err
+	}
+	if err := s.Apps.SetAppRisk(s.actor(r, p), key, med, high); err != nil {
+		return "", err
+	}
+	if med == 0 && high == 0 {
+		s.setFlash(w, "ok", "风险阈值已恢复为网关默认配置，约 10 秒内对新签发的验证生效")
+	} else {
+		s.setFlash(w, "ok", fmt.Sprintf("风险阈值已保存（中风险 %d / 高风险 %d），约 10 秒内生效", med, high))
+	}
+	return "", errRedirect{appBack(key, "policy")}
+}
+
+func (s *Server) listAdd(w http.ResponseWriter, r *http.Request, p *logic.Principal) (string, error) {
+	key := pathvar.Vars(r)["key"]
+	rawIP := strings.TrimSpace(r.PostFormValue("ip"))
+	if rawIP == "" {
+		rawIP = strings.TrimSpace(r.PostFormValue("cidr"))
+	}
+	var ttl time.Duration
+	switch {
+	case strings.TrimSpace(r.PostFormValue("ttl")) != "":
+		d, err := time.ParseDuration(strings.TrimSpace(r.PostFormValue("ttl")))
+		if err != nil {
+			return "", fmt.Errorf("%w: 有效期格式错误", logic.ErrInvalid)
+		}
+		ttl = d
+	case strings.TrimSpace(r.PostFormValue("ttl_hours")) != "":
+		h, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("ttl_hours")))
+		if err != nil || h < 0 {
+			return "", fmt.Errorf("%w: 有效期小时数须为非负整数", logic.ErrInvalid)
+		}
+		unit := time.Hour
+		if r.PostFormValue("ttl_unit") == "d" {
+			unit = 24 * time.Hour
+		}
+		ttl = time.Duration(h) * unit
+	case strings.TrimSpace(r.PostFormValue("ttl_days")) != "":
+		d, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("ttl_days")))
+		if err != nil || d < 0 {
+			return "", fmt.Errorf("%w: 有效期天数须为非负整数", logic.ErrInvalid)
+		}
+		ttl = time.Duration(d) * 24 * time.Hour
+	}
+	cidr, _, err := s.Apps.AddListEntry(s.actor(r, p), key, rawIP, r.PostFormValue("effect"), r.PostFormValue("remark"), ttl)
+	if err != nil {
+		return "", err
+	}
+	s.setFlash(w, "ok", "已添加名单规则 "+cidr+"，约 10 秒内生效")
+	return "", errRedirect{appBack(key, "policy")}
+}
+
+func (s *Server) listRemove(w http.ResponseWriter, r *http.Request, p *logic.Principal) (string, error) {
+	key := pathvar.Vars(r)["key"]
+	rawIP := strings.TrimSpace(r.PostFormValue("cidr"))
+	if rawIP == "" {
+		rawIP = strings.TrimSpace(r.PostFormValue("ip"))
+	}
+	cidr, err := s.Apps.RemoveListEntry(s.actor(r, p), key, rawIP)
+	if err != nil {
+		return "", err
+	}
+	s.setFlash(w, "ok", "已移除名单规则 "+cidr+"，约 10 秒内生效")
+	return "", errRedirect{appBack(key, "policy")}
 }
 
 func (s *Server) actionSave(w http.ResponseWriter, r *http.Request, p *logic.Principal) (string, error) {

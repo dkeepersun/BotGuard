@@ -111,6 +111,16 @@ func TestShippedGatewayConfigValidates(t *testing.T) {
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "MaxDifficulty") {
 		t.Fatalf("MaxDifficulty 0: %v", err)
 	}
+	c.Challenge.MaxDifficulty = 1000000
+	if c.Challenge.Argon2id.Enabled || c.Challenge.Argon2id.MemoryKiB != 4096 || c.Challenge.Argon2id.Iterations != 2 ||
+		c.Challenge.Argon2id.Puzzles != 4 || c.Challenge.Argon2id.Difficulty != 4 || c.Challenge.Argon2id.MaxMemoryMB != 256 {
+		t.Fatalf("unexpected Argon2id defaults: %+v", c.Challenge.Argon2id)
+	}
+	badArgon := c
+	badArgon.Challenge.Argon2id.MemoryKiB = 66
+	if err := badArgon.Validate(); err == nil || !strings.Contains(err.Error(), "Argon2id.MemoryKiB") {
+		t.Fatalf("unaligned Argon2id.MemoryKiB accepted: %v", err)
+	}
 }
 
 // Old deployments set only BOTGUARD_MYSQL_DSN and must stay on MySQL; new

@@ -41,6 +41,7 @@
 | `GET /login`、`POST /login`、`POST /logout` | 登录、退出 | 无 / 已登录 |
 | `GET /`、`/console`、`/apps`、`/apps/:key`、`/apps/:key/backgrounds/:id`、`/stats`、`/signals`、`/events`、`/events/history`、`/preview`、`/system` | 查看页面（`backgrounds/:id` 是上传的背景图） | view（所有角色） |
 | `POST /apps/create`、`/apps/:key/update`、`/apps/:key/status`、`/apps/:key/origins/*`、`/apps/:key/actions/*` | 应用、来源、策略 | apps.manage |
+| `POST /apps/:key/risk`、`/apps/:key/lists/add`、`/apps/:key/lists/remove` | 应用自定义风险阈值、IP/网段黑白名单 | apps.manage |
 | `POST /apps/:key/backgrounds/mode`、`/upload`、`/delete` | 背景来源、上传和删除背景图 | apps.manage |
 | `POST /apps/:key/ui` | 外观与文案 | apps.manage |
 | `POST /apps/:key/secrets/create`、`/rotate`、`/revoke` | 密钥对 | secrets.manage |
@@ -54,7 +55,7 @@
 | 页面 | 内容 |
 |---|---|
 | 控制台 | 今日与近 24 小时的签发量、通过率、拦截量、verify 通过/拒绝；按题型、风险等级、原因码的分布；按小时的趋势图；各应用排行；gateway 与存储状态 |
-| 应用管理 | 应用列表（搜索、状态）、新建、改名、启用/停用；详情页的标签：概览与接入代码、允许来源、action 策略（模式、题型多选、PoW 难度和预估耗时）、密钥对（创建时弹窗只显示一次 secret_key、轮换、吊销）、背景图、外观与文案（见下文） |
+| 应用管理 | 应用列表（搜索、状态）、新建、改名、启用/停用；详情页的标签：概览与接入代码、允许来源、action 策略（模式、题型多选、PoW 难度和预估耗时）、名单与风控（按应用覆盖风险阈值、IP/CIDR 黑白名单）、密钥对（创建时弹窗只显示一次 secret_key、轮换、吊销）、背景图、外观与文案（见下文） |
 | 数据统计 | 选择应用、时间范围（24 小时 / 7 天 / 30 天），看趋势与分布 |
 | 风险信号 | 浏览器组件上报的各项信号的命中率、一台真实浏览器不该同时出现的“矛盾组合”、作答时发现的信号、输入方式，以及按应用的对比（见下文「风险信号」） |
 | 事件 | 「实时」：最近的 solve 与 verify 事件（每个应用最近 2000 条，在 Redis 中），自动刷新；「检索」：数据库里保存的事件（默认 30 天），按时间、应用、阶段、结果或具体原因码、风险等级、风险原因、题型、action、客户端（IP 哈希）、request_id 查找（见下文「事件检索」）。两者都只有时间、action、题型、结果、原因码、风险等级、IP 摘要，没有 token 和请求内容 |
@@ -83,7 +84,7 @@
   | `CLEAN_NO_INTERACTION` | 环境信号全部正常，却没有任何交互记录 | 手工拼出的信号报告 |
 
   矛盾组合只用于统计，不加风险分：组合里的单个信号本来就各自计分。
-- **作答时发现的信号**：通过的提交里，作答阶段新增的原因（拖动轨迹过于平滑、作答过快、换了网段等）占多少。轨迹平滑只对滑块、旋转和推理拼图判断，分母也只算这几种题型，可以用来校准 `TRAJECTORY_SMOOTH` 的阈值。
+- **作答时发现的信号**：通过的提交里，作答阶段新增的原因（拖动轨迹过于平滑 `TRAJECTORY_SMOOTH`、点击轨迹异常 `CLICK_PATH_SUSPICIOUS`、作答过快、换了网段等）占多少。轨迹平滑只对滑块、旋转和推理拼图判断，分母也只算这几种题型；`CLICK_PATH_SUSPICIOUS` 对点选与选格题的鼠标/触控笔轨迹做 Fitts 定律与多段轨迹共线性检查。
 - **按应用**：各应用的环境信号命中率、几个关键信号的占比和矛盾组合，矛盾组合多的在前。
 
 矛盾组合持续上升、又集中在少数客户端（到「事件 → 检索」按风险原因和 IP 哈希查）时，再考虑 sdk-hardening.md §6 第 3 步。矛盾组合、输入方式和作答新增原因从 v0.8.0 开始统计，查询范围包含升级前的时段时占比会偏低。
@@ -97,6 +98,18 @@
 - 写库失败（例如 MySQL 还没执行 `botguard-ctl migrate up`）时，这批事件放回队列，下次再写。
 - 结果按时间倒序，每页 50 条，用“更早的事件”翻页；不统计总数，免得在大表上全表扫描。默认查最近 24 小时，点 IP 哈希可以查这个客户端在保留期内的全部事件。
 - 保留天数由 `Cleanup.EventDays` 控制（默认 30），见下文「数据清理」。按每天 10 万次验证估算，每天约 20 万行、40 MB 左右。
+
+### 名单与风控
+
+应用详情页的「名单与风控」标签（`/apps/:key?tab=policy`）提供应用级风险阈值覆盖和 IP/网段黑白名单，约 10 秒内随应用缓存同步到所有 gateway 实例：
+
+| 设置 | 说明 |
+|---|---|
+| 风险阈值（`risk_medium` / `risk_high`） | 留空或填 `0` 使用网关全局 `Risk.MediumThreshold`（默认 30）与 `Risk.HighThreshold`（默认 70）；自定义时须同时填写并满足 `1 ≤ risk_medium < risk_high ≤ 101` |
+| IP / 网段名单 | 支持单个 IPv4/IPv6 地址（自动规范化为 `/32` 或 `/128`）或 CIDR 网段（如 `198.51.100.0/24`、`2001:db8::/48`）、可选有效期（小时）与备注；每个应用最多 200 条生效中的规则 |
+
+- **优先级与语义**：重叠网段同时匹配时，**封禁（`block`）始终优先于放行（`allow`）**。`block` 在签发和提交时直接拒绝（403 `IP_FORBIDDEN`）；`allow` 免除交互题与风险升级（固定无感基础 PoW、`risk_level: low`），仍签发真实的一次性 token 供业务服务端 `/v1/verify` 核验，并在 `risk_reasons` 带上 `IP_ALLOWLISTED`。
+- **审计与命令行**：所有变更与审计同事务写入（`app.risk`、`list.add`、`list.remove`，审计筛选分组「黑白名单」）。命令行对应 `botguard-ctl app risk -app <key> [-medium N -high M]` 与 `botguard-ctl list add|remove|show`。
 
 ### 背景图
 
@@ -181,6 +194,7 @@ gateway 在签发、solve、verify 时更新 Redis 计数，写入失败不影�
 | 审计日志 | 180 天 | `Cleanup.AuditLogDays` |
 | 宽限期已结束或已吊销的密钥对 | 30 天 | `Cleanup.RetiredSecretDays` |
 | solve 与 verify 事件 | 30 天 | `Cleanup.EventDays` |
+| 已过期的 IP/网段名单规则 | 过期后 7 天 | 随任意启用清理项自动执行 |
 
 - 天数为 0 表示永久保留；`Cleanup.Enabled: false` 关闭清理。
 - 每次最多删除 1000 行，分批进行，不会长时间锁住 SQLite。删除后执行 `PRAGMA incremental_vacuum` 归还空间，并截断 WAL 文件。

@@ -24,19 +24,29 @@ type Retention struct {
 	RetiredSecrets time.Duration
 	// Events is how long solve and verify events are kept.
 	Events time.Duration
+	// ListEntries is how long expired IP/CIDR list entries stay before
+	// deletion; defaults to 7 days when any retention is active.
+	ListEntries time.Duration
 }
 
+const defaultExpiredListRetention = 7 * 24 * time.Hour
+
 func NewRetention(db *store.DB, auditLog, retiredSecrets, events time.Duration) *Retention {
-	return &Retention{db: db, AuditLog: auditLog, RetiredSecrets: retiredSecrets, Events: events}
+	var listEntries time.Duration
+	if auditLog > 0 || retiredSecrets > 0 || events > 0 {
+		listEntries = defaultExpiredListRetention
+	}
+	return &Retention{db: db, AuditLog: auditLog, RetiredSecrets: retiredSecrets, Events: events, ListEntries: listEntries}
 }
 
 type Purged struct {
-	AuditLog int64
-	Secrets  int64
-	Events   int64
+	AuditLog    int64
+	Secrets     int64
+	Events      int64
+	ListEntries int64
 }
 
-func (p Purged) total() int64 { return p.AuditLog + p.Secrets + p.Events }
+func (p Purged) total() int64 { return p.AuditLog + p.Secrets + p.Events + p.ListEntries }
 
 // purgeBatch bounds each DELETE, so the console and SQLite readers are never
 // blocked for long behind one huge statement.
@@ -87,6 +97,18 @@ func (r *Retention) Purge(ctx context.Context, now time.Time) (Purged, error) {
 		p.Events = n
 		if err != nil {
 			return p, err
+		}
+	}
+	if r.ListEntries > 0 {
+		before := cutoff(now.Add(-r.ListEntries))
+		res, err := r.db.ExecCtx(ctx,
+			"DELETE FROM botguard_list_entry WHERE expires_at IS NOT NULL AND expires_at < ?",
+			before)
+		if err != nil && !r.db.IsMissingTable(err) {
+			return p, err
+		}
+		if res != nil {
+			p.ListEntries, _ = res.RowsAffected()
 		}
 	}
 	if r.db.Driver == store.SQLite {
@@ -146,7 +168,7 @@ func (r *Retention) Run(ctx context.Context, every time.Duration, now func() tim
 		case err != nil:
 			logx.WithContext(ctx).Errorf("data cleanup failed: %v", err)
 		case p.total() > 0:
-			logx.WithContext(ctx).Infof("data cleanup: deleted %d audit rows, %d retired secret pairs, %d events", p.AuditLog, p.Secrets, p.Events)
+			logx.WithContext(ctx).Infof("data cleanup: deleted %d audit rows, %d retired secret pairs, %d events, %d expired list entries", p.AuditLog, p.Secrets, p.Events, p.ListEntries)
 		}
 		select {
 		case <-ctx.Done():
