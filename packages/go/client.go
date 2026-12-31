@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -44,9 +45,11 @@ const (
 
 // Local format checks, mirroring the gateway (internal/domain).
 var (
-	appKeyPattern    = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
-	actionPattern    = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
-	requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	appKeyPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	secretIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	actionPattern     = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	requestIDPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	intentHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// Tokens are opaque to callers, but every token the gateway issues is
 	// base64url text joined by dots and at most 256 bytes; anything else is
 	// TOKEN_INVALID on the gateway too, so it is rejected without a request.
@@ -146,12 +149,68 @@ func (c *Client) GoString() string { return c.String() }
 // AppKey is the default app set with WithAppKey.
 func (c *Client) AppKey() string { return c.appKey }
 
+// SignIntent pre-signs an offline bgi1 business intent ticket for action and
+// subject using the client's configured appKey, secretID and secretKey, valid
+// for ttl (1s <= ttl <= 24h, whole seconds; see DefaultIntentTTL). The browser
+// passes the returned ticket to <botguard-widget intent="...">, and the server
+// later verifies the resulting token with VerifyRequest.Intent (or IntentHash).
+func (c *Client) SignIntent(action, subject string, ttl time.Duration) (string, error) {
+	return c.SignIntentAt(action, subject, ttl, c.now())
+}
+
+// SignIntentAt is SignIntent at an explicit clock reading, for deterministic
+// tests and callers with an injected clock.
+func (c *Client) SignIntentAt(action, subject string, ttl time.Duration, now time.Time) (string, error) {
+	var bad string
+	switch {
+	case !appKeyPattern.MatchString(c.appKey):
+		bad = "app_key 格式错误：应通过 WithAppKey 配置 [A-Za-z0-9_-]，8–64 个字符"
+	case !secretIDPattern.MatchString(c.secretID):
+		bad = "secret_id 格式错误：应为 [A-Za-z0-9_-]，8–64 个字符"
+	case len(c.secretKey) == 0 || !utf8.Valid(c.secretKey):
+		bad = "secret_key 格式错误：应为非空合法 UTF-8 字符串"
+	case !actionPattern.MatchString(action):
+		bad = "action 格式错误：应为 [a-z0-9_]，1–32 个字符，并由后端写死"
+	case ttl < MinIntentTTL || ttl > MaxIntentTTL || ttl%time.Second != 0:
+		bad = "ttl 超出范围：应为 1s–24h 的整秒时长"
+	case now.IsZero() || now.Unix() <= 0:
+		bad = "now 时间戳无效"
+	}
+	if bad != "" {
+		return "", &CallerError{Code: "INVALID_REQUEST", Message: "签发意图凭证失败，" + bad}
+	}
+	intentHash, err := HashIntent(subject)
+	if err != nil {
+		return "", err
+	}
+	expStr := strconv.FormatInt(now.Unix()+int64(ttl/time.Second), 10)
+	canon := intentCanonical(c.appKey, action, expStr, intentHash)
+	mac := sign(c.secretKey, canon)
+	return IntentPrefix + "." + c.secretID + "." + expStr + "." + intentHash + "." + mac, nil
+}
+
 // VerifyToken is the one-line form, like Yidun's verify(validate): it uses
 // the app key from WithAppKey and a fresh request_id. When you need to retry
 // after an unknown result, call Verify with a request_id derived from your
 // own operation instead.
 func (c *Client) VerifyToken(ctx context.Context, token, action string) (*Result, error) {
 	return c.VerifyTokenWithIP(ctx, token, action, "")
+}
+
+// VerifyTokenWithIntent is VerifyToken bound to a raw UTF-8 business subject
+// (hashed locally via HashIntent so raw PII never leaves the business server).
+// Pass "" when no intent is bound.
+func (c *Client) VerifyTokenWithIntent(ctx context.Context, token, action, intent string) (*Result, error) {
+	if c.appKey == "" {
+		return nil, &CallerError{Code: "NOT_CONFIGURED", Message: "VerifyTokenWithIntent 需要在 New 时传入 WithAppKey"}
+	}
+	return c.Verify(ctx, VerifyRequest{
+		AppKey:    c.appKey,
+		Token:     token,
+		Action:    action,
+		RequestID: NewRequestID(),
+		Intent:    intent,
+	})
 }
 
 // VerifyTokenWithIP is VerifyToken with the visitor's IP address, so the
@@ -170,13 +229,14 @@ func (c *Client) VerifyTokenWithIP(ctx context.Context, token, action, clientIP 
 	})
 }
 
-// Verify checks one token. A malformed app_key, action, request_id or
-// non-empty client_ip is the caller's to fix and returns a *CallerError
-// (INVALID_REQUEST) before anything is sent. A malformed token comes from the
-// browser and is a local rejection with reason TOKEN_INVALID, as the gateway
-// would answer.
+// Verify checks one token. A malformed app_key, action, request_id,
+// non-empty client_ip, or invalid intent/intent_hash is the caller's to fix
+// and returns a *CallerError (INVALID_REQUEST) before anything is sent. A
+// malformed token comes from the browser and is a local rejection with reason
+// TOKEN_INVALID, as the gateway would answer.
 func (c *Client) Verify(ctx context.Context, req VerifyRequest) (*Result, error) {
-	if err := checkCallerFields(req); err != nil {
+	intentHash, err := checkCallerFields(req)
+	if err != nil {
 		return nil, err
 	}
 	if !tokenPattern.MatchString(req.Token) {
@@ -187,6 +247,9 @@ func (c *Client) Verify(ctx context.Context, req VerifyRequest) (*Result, error)
 	}
 	if req.ClientIP != "" {
 		payload["client_ip"] = req.ClientIP
+	}
+	if intentHash != "" {
+		payload["intent_hash"] = intentHash
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -210,8 +273,11 @@ func validClientIP(s string) bool {
 	return err == nil && addr.Zone() == ""
 }
 
-func checkCallerFields(req VerifyRequest) error {
-	var bad string
+func checkCallerFields(req VerifyRequest) (string, error) {
+	var (
+		bad        string
+		intentHash string
+	)
 	switch {
 	case !appKeyPattern.MatchString(req.AppKey):
 		bad = "app_key 格式错误：应为 [A-Za-z0-9_-]，8–64 个字符"
@@ -221,15 +287,29 @@ func checkCallerFields(req VerifyRequest) error {
 		bad = "request_id 格式错误：应为 [A-Za-z0-9_-]，1–64 个字符"
 	case req.ClientIP != "" && !validClientIP(req.ClientIP):
 		bad = "client_ip 格式错误：应为合法的 IPv4 或 IPv6 地址（不含端口）"
+	case req.Intent != "" && req.IntentHash != "":
+		bad = "intent 与 intent_hash 不能同时传入"
+	case req.Intent != "":
+		h, err := HashIntent(req.Intent)
+		if err != nil {
+			bad = "intent 格式错误：应为 1–512 字节的合法 UTF-8 字符串"
+		} else {
+			intentHash = h
+		}
+	case req.IntentHash != "" && !intentHashPattern.MatchString(req.IntentHash):
+		bad = "intent_hash 格式错误：应为 64 位小写十六进制 SHA-256"
 	default:
-		return nil
+		return req.IntentHash, nil
+	}
+	if bad == "" {
+		return intentHash, nil
 	}
 	e := &CallerError{Code: "INVALID_REQUEST", Message: "请求未发送，" + bad}
 	// request_id is echoed back only when it is well-formed.
 	if requestIDPattern.MatchString(req.RequestID) {
 		e.RequestID = req.RequestID
 	}
-	return e
+	return "", e
 }
 
 // envelope is the gateway's response: {"code","message","data","request_id"}.

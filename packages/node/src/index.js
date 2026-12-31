@@ -2,10 +2,14 @@ export {
   ACTION_PATTERN,
   APP_KEY_PATTERN,
   Client,
+  DEFAULT_INTENT_TTL_SECONDS,
   DEFAULT_TIMEOUT_MS,
+  MAX_INTENT_TTL_SECONDS,
   MAX_RESPONSE_BYTES,
+  MIN_INTENT_TTL_SECONDS,
   MIN_TIMEOUT_MS,
   REQUEST_ID_PATTERN,
+  SECRET_ID_PATTERN,
   TOKEN_PATTERN,
   isValidClientIp,
   parseRetryAfter,
@@ -36,6 +40,7 @@ export {
   KIND_FALLBACK,
   REASON_ACTION_MISMATCH,
   REASON_APP_MISMATCH,
+  REASON_INTENT_MISMATCH,
   REASON_IP_CHANGED,
   REASON_ORIGIN_NOT_ALLOWED,
   REASON_TOKEN_CONSUMED,
@@ -52,4 +57,9 @@ export {
   newRequestId,
 } from './result.js';
 
-export { Signer } from './signer.js';
+export {
+  INTENT_HASH_PATTERN,
+  MAX_INTENT_SUBJECT_BYTES,
+  Signer,
+  hashIntent,
+} from './signer.js';

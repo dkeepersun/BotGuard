@@ -74,22 +74,65 @@ final class BotGuard
     private array $badOrigins = [];
 
     /**
-     * Full result: returns Passed/Rejected, throws CallerErrorException
-     * (including NOT_CONFIGURED and a malformed action or explicit clientIp)
-     * or UnknownResultException. Use this when you want to branch on each case.
-     *
-     * $token is the raw submitted value: null, arrays and other non-strings,
-     * like malformed strings, are a local TOKEN_INVALID rejection that never
-     * reaches the gateway.
+     * Computes the 64-character lowercase hex SHA-256 digest of $subject's exact
+     * UTF-8 bytes (1–512 bytes, without trimming whitespace).
      */
-    public function verify(mixed $token, string $action, ?string $requestId = null, ?string $clientIp = null): VerifyResult
+    public static function hashIntent(string $subject): string
     {
+        return Client::hashIntent($subject);
+    }
+
+    /**
+     * Pre-signs an offline bgi1 business intent ticket for $action and $subject
+     * using the configured app_key, secret_id, and secret_key.
+     */
+    public function signIntent(
+        string $action,
+        string $subject,
+        int $ttlSeconds = Client::DEFAULT_INTENT_TTL,
+        ?int $now = null,
+    ): string {
+        return $this->client()->signIntent($action, $subject, $ttlSeconds, $now);
+    }
+
+    /**
+     * Full result: returns Passed/Rejected, throws CallerErrorException
+     * (including NOT_CONFIGURED and a malformed action, explicit clientIp, or
+     * invalid intent/intentHash) or UnknownResultException.
+     *
+     * @param string|array{request_id?: ?string, requestId?: ?string, client_ip?: ?string, clientIp?: ?string, intent?: ?string, intent_hash?: ?string, intentHash?: ?string}|null $requestId
+     */
+    public function verify(
+        mixed $token,
+        string $action,
+        string|array|null $requestId = null,
+        ?string $clientIp = null,
+        ?string $intent = null,
+        ?string $intentHash = null,
+    ): VerifyResult {
         $token = is_string($token) ? $token : '';
+        if (is_array($requestId)) {
+            $opts = $requestId;
+            $clientIp = array_key_exists('client_ip', $opts) ? $opts['client_ip'] : ($opts['clientIp'] ?? $clientIp);
+            $intent = array_key_exists('intent', $opts) ? $opts['intent'] : $intent;
+            $intentHash = array_key_exists('intent_hash', $opts) ? $opts['intent_hash'] : ($opts['intentHash'] ?? $intentHash);
+            $requestId = array_key_exists('request_id', $opts) ? $opts['request_id'] : ($opts['requestId'] ?? null);
+        }
         $ip = $clientIp ?? $this->resolveClientIp();
-        $key = $action . '|' . ($ip ?? '') . '|' . $token;
+        $intentKey = is_scalar($intent) ? (string) $intent : get_debug_type($intent);
+        $hashKey = is_scalar($intentHash) ? (string) $intentHash : get_debug_type($intentHash);
+        $key = $action . '|' . ($ip ?? '') . '|' . $intentKey . '|' . $hashKey . '|' . $token;
         if (!array_key_exists($key, $this->memo)) {
             try {
-                $this->memo[$key] = $this->client()->verifyToken($token, $action, $requestId, $ip);
+                if (
+                    ($clientIp !== null && !is_string($clientIp))
+                    || ($intent !== null && !is_string($intent))
+                    || ($intentHash !== null && !is_string($intentHash))
+                    || ($requestId !== null && !is_string($requestId))
+                ) {
+                    throw new \BotGuard\Exception\CallerErrorException('BotGuard 请求未发送，参数类型错误', 0, 'INVALID_REQUEST');
+                }
+                $this->memo[$key] = $this->client()->verifyToken($token, $action, $requestId, $ip, $intent, $intentHash);
             } catch (BotGuardException $e) {
                 $this->memo[$key] = $e;
             }
@@ -107,11 +150,11 @@ final class BotGuard
      * closed) but are logged as errors, so they are not mistaken for users
      * failing the check.
      */
-    public function passes(mixed $token, string $action): bool
+    public function passes(mixed $token, string $action, ?string $intent = null, ?string $intentHash = null): bool
     {
         $this->lastStepUp = null;
         try {
-            $result = $this->verify($token, $action);
+            $result = $this->verify($token, $action, null, null, $intent, $intentHash);
             if (!$result->passed()) {
                 return false;
             }

@@ -10,6 +10,7 @@ import {
   Client,
   MIN_TIMEOUT_MS,
   ProtocolError,
+  REASON_INTENT_MISMATCH,
   REASON_IP_CHANGED,
   REASON_ORIGIN_NOT_ALLOWED,
   REASON_TOKEN_EXPIRED,
@@ -23,6 +24,7 @@ import {
   UnknownResultError,
   VerifyResult,
   createGuard,
+  hashIntent,
   isCallerError,
   isProtocolError,
   isUnknownResultError,
@@ -806,4 +808,208 @@ test('createGuard step-up, allowedOrigins, clientIpFrom normalization, and rejec
     assert.equal(held.reason, REASON_VERIFY_IP_CHANGED);
     assert.deepEqual(held.riskReasons, [ipReason]);
   }
+});
+
+test('bgi1 intent ticket fixtures (api/fixtures/intent-ticket-v1.json) and signIntent edge cases', async () => {
+  assert.equal(REASON_INTENT_MISMATCH, 'INTENT_MISMATCH');
+  assert.equal(VerifyResult.INTENT_MISMATCH, 'INTENT_MISMATCH');
+
+  const fixtureUrl = new URL('../../../api/fixtures/intent-ticket-v1.json', import.meta.url);
+  const suite = JSON.parse(await readFile(fixtureUrl, 'utf8'));
+  assert.equal(suite.version, 'v1');
+  assert.equal(suite.scheme, Signer.INTENT_SCHEME);
+  assert.equal(suite.prefix, Signer.INTENT_PREFIX);
+  assert.ok(Array.isArray(suite.cases) && suite.cases.length >= 15);
+
+  for (const tc of suite.cases) {
+    const client = new Client('https://botguard.example.com', tc.secret_id, tc.secret_key, {
+      appKey: tc.app_key,
+      now: () => tc.now * 1000,
+    });
+    if (tc.valid) {
+      const gotHash = hashIntent(tc.subject);
+      assert.equal(gotHash, tc.intent_hash, `${tc.name}: hashIntent`);
+      assert.equal(Client.hashIntent(tc.subject), tc.intent_hash);
+
+      const gotCanon = Signer.intentCanonical(tc.app_key, tc.action, tc.exp, gotHash);
+      assert.equal(gotCanon, tc.canonical, `${tc.name}: canonical`);
+      assert.equal(Signer.sign(tc.secret_key, gotCanon), tc.mac, `${tc.name}: mac`);
+
+      const gotTicket = client.signIntent(tc.action, tc.subject, {
+        ttlSeconds: tc.ttl_seconds,
+        now: tc.now,
+      });
+      assert.equal(gotTicket, tc.ticket, `${tc.name}: signIntent`);
+
+      // Also verify Date and Client clock fallback
+      const viaClock = client.signIntent(tc.action, tc.subject, { ttlSeconds: tc.ttl_seconds });
+      assert.equal(viaClock, tc.ticket, `${tc.name}: signIntent via Client clock`);
+    } else {
+      assert.throws(
+        () =>
+          client.signIntent(tc.action, tc.subject, {
+            ttlSeconds: tc.ttl_seconds,
+            now: tc.now,
+          }),
+        (err) => {
+          assert.ok(isCallerError(err), `${tc.name}: expected CallerError, got ${err}`);
+          assert.equal(err.status, 0);
+          assert.equal(err.code, tc.error_code);
+          return true;
+        },
+      );
+    }
+  }
+
+  // Default ttlSeconds = 300, Date object now, lone surrogate rejection, missing appKey, short secretId
+  const c = new Client('https://botguard.example.com', TEST_SECRET_ID, TEST_SECRET_KEY, {
+    appKey: TEST_APP,
+  });
+  const defaultTicket = c.signIntent('login', 'user:alice@example.com', {
+    now: new Date(1790000000 * 1000),
+  });
+  assert.equal(defaultTicket.startsWith(`bgi1.${TEST_SECRET_ID}.1790000300.`), true);
+
+  for (const badSubject of ['', null, 42, '\ud800', 'a'.repeat(513), '意'.repeat(171)]) {
+    assert.throws(
+      () => hashIntent(badSubject),
+      (err) => isCallerError(err) && err.code === 'INVALID_REQUEST',
+    );
+  }
+  const noApp = new Client('https://botguard.example.com', TEST_SECRET_ID, TEST_SECRET_KEY);
+  assert.throws(
+    () => noApp.signIntent('login', 'alice'),
+    (err) => isCallerError(err) && err.code === 'INVALID_REQUEST',
+  );
+  const badSid = new Client('https://botguard.example.com', 'short', TEST_SECRET_KEY, {
+    appKey: TEST_APP,
+  });
+  assert.throws(
+    () => badSid.signIntent('login', 'alice'),
+    (err) => isCallerError(err) && err.code === 'INVALID_REQUEST',
+  );
+});
+
+test('/v1/verify intent & intentHash serialization, omission, HMAC signing, local validation, and createGuard resolveIntent', async (t) => {
+  const subject = '订单:2026-手机-13800138000';
+  const wantHash = hashIntent(subject);
+
+  // 1. Raw intent hashed locally, raw PII omitted, body HMAC-signed
+  const gw = await startGateway(t, (_n, b) => ({ status: 200, body: passEnvelope(b) }));
+  const client = new Client(gw.url, TEST_SECRET_ID, TEST_SECRET_KEY, { appKey: TEST_APP });
+
+  const res1 = await client.verifyToken('tok', 'login', { intent: subject });
+  assert.equal(res1.passed, true);
+  assert.equal(gw.calls[0].signed, true);
+  assert.equal(gw.calls[0].body.includes('13800138000'), false);
+  assert.equal(JSON.parse(gw.calls[0].body).intent_hash, wantHash);
+  assert.equal(JSON.parse(gw.calls[0].body).intent, undefined);
+
+  // 2. Pre-hashed intentHash serialized & signed
+  const res2 = await client.verify({
+    appKey: TEST_APP,
+    token: 'tok',
+    action: 'login',
+    requestId: 'r-hash',
+    intentHash: wantHash,
+  });
+  assert.equal(res2.passed, true);
+  assert.equal(gw.calls[1].signed, true);
+  assert.equal(JSON.parse(gw.calls[1].body).intent_hash, wantHash);
+
+  // 3. Unset intent / intentHash (undefined, null, '') MUST completely omit intent_hash
+  for (const emptyVal of [undefined, null, '']) {
+    await client.verifyToken('tok', 'login', { intent: emptyVal, intentHash: emptyVal });
+  }
+  for (const call of gw.calls.slice(2)) {
+    assert.equal(call.body.includes('intent_hash'), false, `unexpected intent_hash in ${call.body}`);
+    assert.equal(call.body.includes('intent'), false, `unexpected intent in ${call.body}`);
+  }
+
+  // 4. Local CallerError(INVALID_REQUEST) validation before any network call
+  const unusedGw = await startGateway(t, () => ({ status: 200, body: '{}' }));
+  const strictClient = new Client(unusedGw.url, TEST_SECRET_ID, TEST_SECRET_KEY, { appKey: TEST_APP });
+  const badInputs = [
+    { intent: 'alice', intentHash: wantHash },
+    { intent: 'a'.repeat(513) },
+    { intent: '意'.repeat(171) },
+    { intent: '\ud800' },
+    { intent: 123 },
+    { intentHash: wantHash.toUpperCase() },
+    { intentHash: 'abc123' },
+    { intentHash: ` ${wantHash}` },
+    { intentHash: 'g'.repeat(64) },
+    { intentHash: 123 },
+  ];
+  for (const bad of badInputs) {
+    await assert.rejects(
+      () =>
+        strictClient.verify({
+          appKey: TEST_APP,
+          token: 'bad token too',
+          action: 'login',
+          requestId: 'r-1',
+          ...bad,
+        }),
+      (err) => {
+        assert.ok(err instanceof CallerError);
+        assert.equal(err.status, 0);
+        assert.equal(err.code, 'INVALID_REQUEST');
+        assert.equal(err.requestId, 'r-1');
+        return true;
+      },
+    );
+  }
+  assert.equal(unusedGw.calls.length, 0);
+
+  // 5. createGuard resolveIntent (both Web Standard Request and Express middleware)
+  const guardGw = await startGateway(t, (_n, b) => {
+    if (b.intent_hash !== hashIntent('user:alice@example.com')) {
+      return { status: 200, body: '{"code":"OK","data":{"success":false,"reason":"INTENT_MISMATCH"}}' };
+    }
+    return { status: 200, body: passEnvelope(b) };
+  });
+  const guardClient = new Client(guardGw.url, TEST_SECRET_ID, TEST_SECRET_KEY, { appKey: TEST_APP });
+  const intentGuard = createGuard(guardClient, 'login', {
+    logger: null,
+    resolveIntent: async (req) => {
+      if (req && typeof req.clone === 'function') {
+        const json = await req.clone().json();
+        return json.email ? `user:${json.email}` : '';
+      }
+      return req?.body?.email ? `user:${req.body.email}` : '';
+    },
+  });
+
+  const webPass = new Request('https://app.example/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'alice@example.com', botguard_token: 'tok' }),
+  });
+  assert.equal((await intentGuard(webPass)).passed, true);
+  assert.equal((await webPass.json()).email, 'alice@example.com');
+
+  const expressMismatchRes = {
+    statusCode: 200,
+    payload: null,
+    status(c) {
+      this.statusCode = c;
+      return this;
+    },
+    json(b) {
+      this.payload = b;
+    },
+  };
+  let nextRan = false;
+  await intentGuard(
+    { body: { email: 'bob@example.com', botguard_token: 'tok' } },
+    expressMismatchRes,
+    () => {
+      nextRan = true;
+    },
+  );
+  assert.equal(nextRan, false);
+  assert.equal(expressMismatchRes.statusCode, 403);
+  assert.equal(expressMismatchRes.payload.code, 'BOTGUARD_REJECTED');
+  assert.equal(expressMismatchRes.payload.reason, REASON_INTENT_MISMATCH);
 });

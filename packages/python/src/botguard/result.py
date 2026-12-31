@@ -6,6 +6,9 @@ import secrets
 import sys
 from typing import Any, ClassVar, Sequence
 
+from .exceptions import CallerError
+from .signer import INTENT_HASH_PATTERN, hash_intent
+
 _SLOTS = {"slots": True} if sys.version_info >= (3, 10) else {}
 
 REASON_TOKEN_INVALID = "TOKEN_INVALID"
@@ -14,6 +17,7 @@ REASON_TOKEN_CONSUMED = "TOKEN_CONSUMED"
 REASON_APP_MISMATCH = "APP_MISMATCH"
 REASON_ACTION_MISMATCH = "ACTION_MISMATCH"
 REASON_ORIGIN_NOT_ALLOWED = "ORIGIN_NOT_ALLOWED"
+REASON_INTENT_MISMATCH = "INTENT_MISMATCH"
 
 STEP_UP_FALLBACK = "STEP_UP_FALLBACK"
 STEP_UP_DEGRADED = "STEP_UP_DEGRADED"
@@ -50,12 +54,35 @@ class VerifyRequest:
     action: str
     request_id: str
     client_ip: str | None = None
+    intent: str | None = None
+    intent_hash: str | None = None
 
     @staticmethod
     def new_request_id() -> str:
         return new_request_id()
 
-    def to_json_bytes(self) -> bytes:
+    def resolve_intent_hash(self) -> str | None:
+        has_intent = self.intent is not None and self.intent != ""
+        has_hash = self.intent_hash is not None and self.intent_hash != ""
+        if has_intent and has_hash:
+            raise CallerError(
+                "BotGuard 请求未发送，intent 与 intent_hash 不能同时传入",
+                status=0,
+                code="INVALID_REQUEST",
+            )
+        if has_intent:
+            return hash_intent(self.intent)  # type: ignore[arg-type]
+        if has_hash:
+            if not isinstance(self.intent_hash, str) or INTENT_HASH_PATTERN.fullmatch(self.intent_hash) is None:
+                raise CallerError(
+                    "BotGuard 请求未发送，intent_hash 格式错误：应为 64 位小写十六进制 SHA-256",
+                    status=0,
+                    code="INVALID_REQUEST",
+                )
+            return self.intent_hash
+        return None
+
+    def to_json_bytes(self, resolved_intent_hash: str | None = None) -> bytes:
         payload: dict[str, str] = {
             "app_key": self.app_key,
             "token": self.token,
@@ -64,6 +91,9 @@ class VerifyRequest:
         }
         if self.client_ip is not None and self.client_ip != "":
             payload["client_ip"] = self.client_ip
+        digest = resolved_intent_hash if resolved_intent_hash is not None else self.resolve_intent_hash()
+        if digest is not None and digest != "":
+            payload["intent_hash"] = digest
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
@@ -77,6 +107,7 @@ class VerifyResult:
     APP_MISMATCH: ClassVar[str] = REASON_APP_MISMATCH
     ACTION_MISMATCH: ClassVar[str] = REASON_ACTION_MISMATCH
     ORIGIN_NOT_ALLOWED: ClassVar[str] = REASON_ORIGIN_NOT_ALLOWED
+    INTENT_MISMATCH: ClassVar[str] = REASON_INTENT_MISMATCH
 
     STEP_UP_FALLBACK: ClassVar[str] = STEP_UP_FALLBACK
     STEP_UP_DEGRADED: ClassVar[str] = STEP_UP_DEGRADED

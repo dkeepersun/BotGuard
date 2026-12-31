@@ -332,3 +332,50 @@ func TestGuardClientIPAndRejectIPChange(t *testing.T) {
 		t.Fatalf("RejectIPChange clean pass: %d %+v", w.Code, res)
 	}
 }
+
+func TestGuardIntentExtractor(t *testing.T) {
+	wantHash, _ := HashIntent("user:alice@example.com")
+	var seen map[string]string
+	gw := newGateway(t, func(_ int, b map[string]string) (int, http.Header, string) {
+		seen = b
+		if b["intent_hash"] != wantHash {
+			return 200, nil, `{"code":"OK","data":{"success":false,"reason":"INTENT_MISMATCH"}}`
+		}
+		return 200, nil, pass(b)
+	})
+	g := NewGuard(newClient(t, gw), "login", WithIntentExtractor(func(r *http.Request) string {
+		if u := r.PostFormValue("username"); u != "" {
+			return "user:" + u
+		}
+		return ""
+	}))
+
+	// Matching subject passes and sends intent_hash without raw PII.
+	r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(url.Values{
+		"username":       {"alice@example.com"},
+		"botguard_token": {"tok"},
+	}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w, res := serve(g, r)
+	if w.Code != 200 || res == nil || !res.Passed || seen["intent_hash"] != wantHash {
+		t.Fatalf("intent pass: %d %s seen=%+v", w.Code, w.Body, seen)
+	}
+
+	// Wrong subject triggers INTENT_MISMATCH -> 403 BOTGUARD_REJECTED.
+	rWrong := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(url.Values{
+		"username":       {"bob@example.com"},
+		"botguard_token": {"tok"},
+	}.Encode()))
+	rWrong.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	wWrong, resWrong := serve(g, rWrong)
+	if wWrong.Code != 403 || resWrong != nil || !strings.Contains(wWrong.Body.String(), `"reason":"INTENT_MISMATCH"`) {
+		t.Fatalf("intent mismatch: %d %s", wWrong.Code, wWrong.Body)
+	}
+
+	// Empty extractor result omits intent_hash from JSON body.
+	rEmpty := form("tok")
+	wEmpty, _ := serve(g, rEmpty)
+	if wEmpty.Code != 403 || strings.Contains(gw.calls[2].body, "intent_hash") {
+		t.Fatalf("empty extractor must omit intent_hash: %d %s", wEmpty.Code, gw.calls[2].body)
+	}
+}

@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from botguard import (
     MIN_TIMEOUT,
+    REASON_INTENT_MISMATCH,
     REASON_IP_CHANGED,
     REASON_ORIGIN_NOT_ALLOWED,
     REASON_TOKEN_EXPIRED,
@@ -30,6 +31,7 @@ from botguard import (
     VerifyRequest,
     VerifyResult,
     error_response,
+    hash_intent,
     new_request_id,
     reject_response,
 )
@@ -639,6 +641,195 @@ class BotGuardClientTests(unittest.TestCase):
         self.assertEqual((st, body["code"], after), (503, "BOTGUARD_UNAVAILABLE", 12))
         st2, body2, after2 = error_response(CallerError("bad", status=401))
         self.assertEqual((st2, body2["code"], after2), (500, "BOTGUARD_MISCONFIGURED", None))
+
+    def test_intent_ticket_fixtures_and_sign_intent_edge_cases(self) -> None:
+        self.assertEqual(REASON_INTENT_MISMATCH, "INTENT_MISMATCH")
+        self.assertEqual(VerifyResult.INTENT_MISMATCH, "INTENT_MISMATCH")
+
+        fixture_path = (
+            pathlib.Path(__file__).resolve().parents[3]
+            / "api"
+            / "fixtures"
+            / "intent-ticket-v1.json"
+        )
+        suite = json.loads(fixture_path.read_text(encoding="utf-8"))
+        self.assertEqual(suite["version"], "v1")
+        self.assertEqual(suite["scheme"], Signer.INTENT_SCHEME)
+        self.assertEqual(suite["prefix"], Signer.INTENT_PREFIX)
+        self.assertGreaterEqual(len(suite["cases"]), 15)
+
+        for tc in suite["cases"]:
+            with self.subTest(case=tc["name"]):
+                client = Client(
+                    "https://botguard.example.com",
+                    tc["secret_id"],
+                    tc["secret_key"],
+                    app_key=tc["app_key"],
+                    now=lambda n=tc["now"]: float(n),
+                )
+                if tc["valid"]:
+                    got_hash = hash_intent(tc["subject"])
+                    self.assertEqual(got_hash, tc["intent_hash"])
+                    self.assertEqual(Client.hash_intent(tc["subject"]), tc["intent_hash"])
+
+                    got_canon = Signer.intent_canonical(
+                        tc["app_key"], tc["action"], tc["exp"], got_hash
+                    )
+                    self.assertEqual(got_canon, tc["canonical"])
+                    self.assertEqual(Signer.sign(tc["secret_key"], got_canon), tc["mac"])
+
+                    got_ticket = client.sign_intent(
+                        tc["action"],
+                        tc["subject"],
+                        ttl_seconds=tc["ttl_seconds"],
+                        now=tc["now"],
+                    )
+                    self.assertEqual(got_ticket, tc["ticket"])
+
+                    # Also verify default clock delegation
+                    self.assertEqual(
+                        client.sign_intent(
+                            tc["action"], tc["subject"], ttl_seconds=tc["ttl_seconds"]
+                        ),
+                        tc["ticket"],
+                    )
+                else:
+                    with self.assertRaises(CallerError) as ctx:
+                        client.sign_intent(
+                            tc["action"],
+                            tc["subject"],
+                            ttl_seconds=tc["ttl_seconds"],
+                            now=tc["now"],
+                        )
+                    self.assertEqual(ctx.exception.status, 0)
+                    self.assertEqual(ctx.exception.code, tc["error_code"])
+
+        # Default ttl_seconds=300, bool rejection, lone surrogate rejection, missing app_key, short secret_id
+        c = Client(
+            "https://botguard.example.com",
+            TEST_SECRET_ID,
+            TEST_SECRET_KEY,
+            app_key=TEST_APP,
+        )
+        default_ticket = c.sign_intent("login", "user:alice@example.com", now=1790000000)
+        self.assertTrue(default_ticket.startswith(f"bgi1.{TEST_SECRET_ID}.1790000300."))
+
+        for bad_subject in ("", None, 123, "\ud800", "a" * 513, "意" * 171):
+            with self.assertRaises(CallerError) as ctx:
+                hash_intent(bad_subject)  # type: ignore[arg-type]
+            self.assertEqual(ctx.exception.code, "INVALID_REQUEST")
+
+        for bad_ttl in (True, False, 0, -1, 86401, 1.5, "300"):
+            with self.assertRaises(CallerError) as ctx:
+                c.sign_intent("login", "alice", ttl_seconds=bad_ttl, now=1790000000)  # type: ignore[arg-type]
+            self.assertEqual(ctx.exception.code, "INVALID_REQUEST")
+
+        with self.assertRaises(CallerError):
+            Client("https://botguard.example.com", TEST_SECRET_ID, TEST_SECRET_KEY).sign_intent(
+                "login", "alice"
+            )
+        with self.assertRaises(CallerError):
+            Client(
+                "https://botguard.example.com", "short", TEST_SECRET_KEY, app_key=TEST_APP
+            ).sign_intent("login", "alice")
+
+    def test_verify_intent_serialization_omission_validation_and_guard(self) -> None:
+        subject = "订单:2026-手机-13800138000"
+        want_hash = hash_intent(subject)
+
+        # 1. Raw intent hashed locally, raw PII omitted, body HMAC-signed
+        gw = self.start_gateway(lambda _n, b: (200, {}, pass_envelope(b)))
+        client = Client(gw.url, TEST_SECRET_ID, TEST_SECRET_KEY, app_key=TEST_APP)
+
+        res1 = client.verify_token("tok", "login", intent=subject)
+        self.assertTrue(res1.passed)
+        self.assertTrue(gw.calls[0]["signed"])
+        self.assertNotIn("13800138000", gw.calls[0]["body"])
+        self.assertEqual(json.loads(gw.calls[0]["body"]).get("intent_hash"), want_hash)
+        self.assertNotIn("intent", json.loads(gw.calls[0]["body"]))
+
+        # 2. Pre-hashed intent_hash via both VerifyRequest and verify(..., intent_hash=...)
+        res2 = client.verify(
+            VerifyRequest(TEST_APP, "tok", "login", "r-hash-1"),
+            intent_hash=want_hash,
+        )
+        self.assertTrue(res2.passed)
+        self.assertTrue(gw.calls[1]["signed"])
+        self.assertEqual(json.loads(gw.calls[1]["body"]).get("intent_hash"), want_hash)
+
+        # 3. Unset intent / intent_hash (None or "") MUST completely omit intent_hash
+        for empty_val in (None, ""):
+            client.verify_token("tok", "login", intent=empty_val, intent_hash=empty_val)
+        for call in gw.calls[2:]:
+            self.assertNotIn("intent_hash", call["body"])
+            self.assertNotIn("intent", call["body"])
+
+        # 4. Local CallerError(INVALID_REQUEST) validation before any network call
+        unused_gw = self.start_gateway(lambda _n, _b: (200, {}, b"{}"))
+        strict_client = Client(
+            unused_gw.url, TEST_SECRET_ID, TEST_SECRET_KEY, app_key=TEST_APP
+        )
+        bad_kwargs: list[dict[str, Any]] = [
+            {"intent": "alice", "intent_hash": want_hash},
+            {"intent": "a" * 513},
+            {"intent": "意" * 171},
+            {"intent": "\ud800"},
+            {"intent": 123},
+            {"intent_hash": want_hash.upper()},
+            {"intent_hash": "abc123"},
+            {"intent_hash": f" {want_hash}"},
+            {"intent_hash": "g" * 64},
+            {"intent_hash": 123},
+        ]
+        for kw in bad_kwargs:
+            with self.assertRaises(CallerError) as ctx:
+                strict_client.verify(
+                    VerifyRequest(TEST_APP, "bad token too", "login", "r-1"),
+                    **kw,
+                )
+            self.assertEqual(ctx.exception.status, 0)
+            self.assertEqual(ctx.exception.code, "INVALID_REQUEST")
+            self.assertEqual(ctx.exception.request_id, "r-1")
+        self.assertEqual(len(unused_gw.calls), 0)
+
+        # 5. Guard resolve_intent callable
+        guard_gw = self.start_gateway(
+            lambda _n, b: (
+                (200, {}, pass_envelope(b))
+                if b.get("intent_hash") == hash_intent("user:alice@example.com")
+                else (
+                    200,
+                    {},
+                    b'{"code":"OK","data":{"success":false,"reason":"INTENT_MISMATCH"}}',
+                )
+            )
+        )
+        guard_client = Client(
+            guard_gw.url, TEST_SECRET_ID, TEST_SECRET_KEY, app_key=TEST_APP
+        )
+        intent_guard = Guard(
+            guard_client,
+            "login",
+            resolve_intent=lambda r: (
+                f"user:{r['form']['email']}"
+                if isinstance(r, dict) and r.get("form", {}).get("email")
+                else None
+            ),
+        )
+        pass_res = intent_guard.check_request(
+            {"form": {"email": "alice@example.com", "botguard_token": "tok"}}
+        )
+        self.assertTrue(pass_res.passed)
+
+        fail_res = intent_guard.check_request(
+            {"form": {"email": "bob@example.com", "botguard_token": "tok"}}
+        )
+        self.assertFalse(fail_res.passed)
+        self.assertEqual(fail_res.reason, REASON_INTENT_MISMATCH)
+        st_rej, body_rej = reject_response(fail_res)
+        self.assertEqual(st_rej, 403)
+        self.assertEqual(body_rej["code"], "BOTGUARD_REJECTED")
+        self.assertEqual(body_rej["reason"], REASON_INTENT_MISMATCH)
 
 
 if __name__ == "__main__":

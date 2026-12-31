@@ -226,6 +226,7 @@ class Guard:
         token_from: Callable[[Any], Any] | None = None,
         client_ip_from: Callable[[Any], str | None] | None = None,
         request_id_from: Callable[[Any], str] | None = None,
+        resolve_intent: Callable[[Any], str | None] | None = None,
         allow_fallback: bool = False,
         allow_degraded: bool = False,
         allow_high_risk: bool = False,
@@ -251,6 +252,9 @@ class Guard:
                     )
                 normalized_origins.append(cleaned)
 
+        if resolve_intent is not None and not callable(resolve_intent):
+            raise TypeError("botguard: resolve_intent 必须为可调用对象")
+
         self.client = client
         self.app_key = resolved_app
         self.action = action
@@ -258,6 +262,7 @@ class Guard:
         self._token_from = token_from
         self._client_ip_from = client_ip_from
         self._request_id_from = request_id_from
+        self._resolve_intent = resolve_intent
         self._origins = tuple(normalized_origins)
         self.reject_ip_change = bool(reject_ip_change)
         self.send_client_ip = bool(send_client_ip)
@@ -277,6 +282,8 @@ class Guard:
         *,
         client_ip: str | None = None,
         request_id: str | None = None,
+        intent: str | None = None,
+        intent_hash: str | None = None,
     ) -> VerifyResult:
         """Verifies a raw token value and applies Guard's origin, IP-change, and step-up policy."""
         clean_ip: str | None = None
@@ -291,6 +298,8 @@ class Guard:
                 action=self.action,
                 request_id=request_id if request_id is not None else new_request_id(),
                 client_ip=clean_ip,
+                intent=intent,
+                intent_hash=intent_hash,
             )
         )
         return self._apply_policy(res)
@@ -304,6 +313,8 @@ class Guard:
         json_body: Mapping[str, Any] | None = None,
         client_ip: str | None = None,
         request_id: str | None = None,
+        intent: str | None = None,
+        intent_hash: str | None = None,
     ) -> VerifyResult:
         """Framework-agnostic request verification (Flask, Django, FastAPI/Starlette, WSGI/ASGI)."""
         if self._token_from is not None:
@@ -329,7 +340,17 @@ class Guard:
                 else new_request_id()
             )
 
-        return self.check(raw_token, client_ip=resolved_ip, request_id=resolved_rid)
+        resolved_intent = intent
+        if resolved_intent is None and intent_hash is None and self._resolve_intent is not None:
+            resolved_intent = self._resolve_intent(request)
+
+        return self.check(
+            raw_token,
+            client_ip=resolved_ip,
+            request_id=resolved_rid,
+            intent=resolved_intent,
+            intent_hash=intent_hash,
+        )
 
     def _apply_policy(self, res: VerifyResult) -> VerifyResult:
         if res.passed and self._origins and not origin_allowed(self._origins, res.origin):

@@ -22,7 +22,7 @@ test('shared cross-language verify-outcomes-v1.json contract fixtures', async (t
   const fixtureUrl = new URL('../../../api/fixtures/verify-outcomes-v1.json', import.meta.url);
   const suite = JSON.parse(await readFile(fixtureUrl, 'utf8'));
   assert.equal(suite.version, 'v1');
-  assert.ok(Array.isArray(suite.cases) && suite.cases.length >= 20);
+  assert.ok(Array.isArray(suite.cases) && suite.cases.length >= 33);
 
   /** @type {{ status: number, headers: Record<string, string>, body: string }} */
   let currentResponse = { status: 200, headers: {}, body: '{}' };

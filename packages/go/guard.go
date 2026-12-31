@@ -34,6 +34,7 @@ type Guard struct {
 	tokenFrom      func(*http.Request) string
 	requestID      func(*http.Request) string
 	clientIP       func(*http.Request) string
+	intentFrom     func(*http.Request) string
 	onReject       func(http.ResponseWriter, *http.Request, *Result)
 	onError        func(http.ResponseWriter, *http.Request, error)
 	logger         *slog.Logger
@@ -83,6 +84,14 @@ func WithRequestID(f func(*http.Request) string) GuardOption {
 // CallerError 500.
 func WithClientIP(f func(*http.Request) string) GuardOption {
 	return func(g *Guard) { g.clientIP = f }
+}
+
+// WithIntentExtractor extracts the raw UTF-8 business subject (1–512 bytes,
+// e.g. "user:"+r.PostFormValue("username")) for VerifyRequest.Intent. The SDK
+// hashes it locally via HashIntent so raw PII never leaves the business server;
+// returning "" leaves intent_hash unset.
+func WithIntentExtractor(f func(*http.Request) string) GuardOption {
+	return func(g *Guard) { g.intentFrom = f }
 }
 
 // RejectIPChange rejects a passed token whose network prefix (IPv4 /24,
@@ -259,11 +268,7 @@ func normalizeClientIP(raw string) string {
 // AllowDegraded or AllowHighRisk comes back rejected with the step-up reason.
 // All of these keep the gateway's risk fields for OnReject.
 func (g *Guard) Check(r *http.Request) (*Result, error) {
-	rawIP := ""
-	if g.clientIP != nil {
-		rawIP = g.clientIP(r)
-	}
-	return g.check(r, rawIP)
+	return g.CheckWith(r, "", "")
 }
 
 // CheckClientIP is Check with an already-resolved visitor IP, for framework
@@ -271,19 +276,31 @@ func (g *Guard) Check(r *http.Request) (*Result, error) {
 // gin.Context.ClientIP). When clientIP is empty, any WithClientIP configured
 // on g is still consulted.
 func (g *Guard) CheckClientIP(r *http.Request, clientIP string) (*Result, error) {
+	return g.CheckWith(r, clientIP, "")
+}
+
+// CheckWith is Check with optional pre-resolved visitor IP and raw business
+// intent subject, used by framework adapters (such as Gin or go-zero). When
+// clientIP or intent is empty, any WithClientIP or WithIntentExtractor
+// configured on g is consulted.
+func (g *Guard) CheckWith(r *http.Request, clientIP, intent string) (*Result, error) {
 	if clientIP == "" && g.clientIP != nil {
 		clientIP = g.clientIP(r)
 	}
-	return g.check(r, clientIP)
+	if intent == "" && g.intentFrom != nil {
+		intent = g.intentFrom(r)
+	}
+	return g.check(r, clientIP, intent)
 }
 
-func (g *Guard) check(r *http.Request, rawIP string) (*Result, error) {
+func (g *Guard) check(r *http.Request, rawIP, intent string) (*Result, error) {
 	res, err := g.client.Verify(r.Context(), VerifyRequest{
 		AppKey:    g.appKey,
 		Token:     g.tokenFrom(r),
 		Action:    g.action,
 		RequestID: g.requestID(r),
 		ClientIP:  normalizeClientIP(rawIP),
+		Intent:    intent,
 	})
 	if err != nil {
 		return nil, err

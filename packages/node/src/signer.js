@@ -1,4 +1,36 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { CallerError } from './errors.js';
+
+export const MAX_INTENT_SUBJECT_BYTES = 512;
+export const INTENT_HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/**
+ * Computes the 64-character lowercase hex SHA-256 digest of subject's exact
+ * UTF-8 bytes (without trimming whitespace). Empty strings, lone UTF-16
+ * surrogates, non-strings, or strings exceeding 512 UTF-8 bytes throw
+ * CallerError with code 'INVALID_REQUEST'.
+ *
+ * @param {string} subject
+ * @returns {string}
+ */
+export function hashIntent(subject) {
+  if (typeof subject !== 'string' || subject.length === 0 || LONE_SURROGATE_RE.test(subject)) {
+    throw new CallerError('BotGuard intent subject 格式错误：应为 1–512 字节的合法 UTF-8 字符串', {
+      status: 0,
+      code: 'INVALID_REQUEST',
+    });
+  }
+  const raw = Buffer.from(subject, 'utf8');
+  if (raw.byteLength < 1 || raw.byteLength > MAX_INTENT_SUBJECT_BYTES) {
+    throw new CallerError('BotGuard intent subject 格式错误：应为 1–512 字节的合法 UTF-8 字符串', {
+      status: 0,
+      code: 'INVALID_REQUEST',
+    });
+  }
+  return createHash('sha256').update(raw).digest('hex');
+}
 
 /**
  * BG1-HMAC-SHA256 request signing over exact UTF-8 request body bytes.
@@ -7,6 +39,9 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 export class Signer {
   static SCHEME = 'BG1-HMAC-SHA256';
   static VERIFY_PATH = '/v1/verify';
+  static INTENT_SCHEME = 'BG1-INTENT-HMAC-SHA256';
+  static INTENT_PREFIX = 'bgi1';
+  static hashIntent = hashIntent;
 
   static HEADER_SECRET_ID = 'X-BG-Secret-Id';
   static HEADER_TIMESTAMP = 'X-BG-Timestamp';
@@ -27,6 +62,19 @@ export class Signer {
     const raw = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body);
     const bodyHash = createHash('sha256').update(raw).digest('hex');
     return `${Signer.SCHEME}\n${method}\n${path}\n${String(timestamp)}\n${nonce}\n${bodyHash}`;
+  }
+
+  /**
+   * Builds the canonical string to sign for a bgi1 pre-signed intent ticket.
+   *
+   * @param {string} appKey
+   * @param {string} action
+   * @param {string | number} exp
+   * @param {string} intentHash
+   * @returns {string}
+   */
+  static intentCanonical(appKey, action, exp, intentHash) {
+    return `${Signer.INTENT_SCHEME}\n${appKey}\n${action}\n${String(exp)}\n${intentHash}`;
   }
 
   /**

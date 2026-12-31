@@ -14,10 +14,17 @@ final class Signer
 {
     public const SCHEME = 'BG1-HMAC-SHA256';
     public const VERIFY_PATH = '/v1/verify';
+    public const INTENT_SCHEME = 'BG1-INTENT-HMAC-SHA256';
+    public const INTENT_PREFIX = 'bgi1';
 
     public static function canonical(string $method, string $path, int $timestamp, string $nonce, string $body): string
     {
         return self::SCHEME . "\n" . $method . "\n" . $path . "\n" . $timestamp . "\n" . $nonce . "\n" . hash('sha256', $body);
+    }
+
+    public static function intentCanonical(string $appKey, string $action, string $exp, string $intentHash): string
+    {
+        return self::INTENT_SCHEME . "\n" . $appKey . "\n" . $action . "\n" . $exp . "\n" . $intentHash;
     }
 
     public static function sign(#[\SensitiveParameter] string $secretKey, string $canonical): string

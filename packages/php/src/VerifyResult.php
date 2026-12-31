@@ -11,16 +11,22 @@ namespace BotGuard;
 final class VerifyResult
 {
     /** Reason for a missing or malformed token; the SDK also returns it locally without calling the gateway. */
-    public const TOKEN_INVALID = 'TOKEN_INVALID';
+    public const TOKEN_INVALID = Reason::TOKEN_INVALID;
+    public const TOKEN_EXPIRED = Reason::TOKEN_EXPIRED;
+    public const TOKEN_CONSUMED = Reason::TOKEN_CONSUMED;
+    public const APP_MISMATCH = Reason::APP_MISMATCH;
+    public const ACTION_MISMATCH = Reason::ACTION_MISMATCH;
+    public const ORIGIN_NOT_ALLOWED = Reason::ORIGIN_NOT_ALLOWED;
+    public const INTENT_MISMATCH = Reason::INTENT_MISMATCH;
 
     /** Step-up reasons, see stepUp(). */
-    public const STEP_UP_FALLBACK = 'STEP_UP_FALLBACK';
-    public const STEP_UP_DEGRADED = 'STEP_UP_DEGRADED';
-    public const STEP_UP_HIGH_RISK = 'STEP_UP_HIGH_RISK';
+    public const STEP_UP_FALLBACK = Reason::STEP_UP_FALLBACK;
+    public const STEP_UP_DEGRADED = Reason::STEP_UP_DEGRADED;
+    public const STEP_UP_HIGH_RISK = Reason::STEP_UP_HIGH_RISK;
 
     /** Network-change risk reasons, see ipChanged(). */
-    public const IP_CHANGED = 'IP_CHANGED';
-    public const VERIFY_IP_CHANGED = 'VERIFY_IP_CHANGED';
+    public const IP_CHANGED = Reason::IP_CHANGED;
+    public const VERIFY_IP_CHANGED = Reason::VERIFY_IP_CHANGED;
 
     private function __construct(
         private readonly bool $ok,
