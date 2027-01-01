@@ -333,3 +333,72 @@ func TestThreeClickFalsePositiveReliefAndOneTapClosure(t *testing.T) {
 		t.Error("1-tap normal 76ms human press dwell flagged DwellSuspicious")
 	}
 }
+
+func TestSingleClickFastHumanFlickNoFalsePositive(t *testing.T) {
+	// 1. Real-device fast slight-arc mouse flick onto a large 1-Tap shadow_anomaly
+	// target (production event #33 reproduction): 6 pre-click samples over ~96 ms
+	// across 162 px, slight 0.45 px wrist arc, mid-stride press with ZERO late deceleration.
+	fastClick := [][3]float64{{980, 192, 118}}
+	fastSweep6 := [][3]float64{
+		{884.0, 30.0, 52.0},
+		{900.4, 57.2, 63.3},
+		{917.1, 85.1, 74.8},
+		{933.3, 112.4, 86.0},
+		{950.2, 140.8, 97.4},
+		{966.6, 168.5, 108.6},
+	}
+	if FittsSuspicious(fastClick, fastSweep6, "mouse") {
+		t.Error("fast 6-sample slight-arc un-decelerated human mouse flick false-flagged FittsSuspicious")
+	}
+
+	// 2. Longer 10-sample (9-interval >= 8) fast human sweep across 220 px with
+	// mild 0.28 px wrist curvature and realistic browser polling variation (cv ~0.075),
+	// clicking mid-sweep without slowing down.
+	longFastClick := [][3]float64{{1120, 245, 134}}
+	longHumanSweep := [][3]float64{
+		{962.0, 25.0, 44.0},
+		{978.3, 48.2, 53.7},
+		{995.1, 74.0, 64.3},
+		{1011.4, 97.5, 73.9},
+		{1028.8, 123.6, 84.6},
+		{1045.0, 146.4, 93.9},
+		{1062.4, 173.1, 104.8},
+		{1078.7, 196.2, 114.2},
+		{1096.2, 221.8, 124.6},
+		{1112.5, 241.0, 132.4},
+	}
+	if FittsSuspicious(longFastClick, longHumanSweep, "mouse") {
+		t.Error("9-interval mild-arc un-decelerated human mouse sweep false-flagged FittsSuspicious")
+	}
+
+	// 3. Ample-sample (>= 8 intervals) extreme machine laser-straight tween (< 0.18 px)
+	// with jittered timestamps still flags.
+	ts := []float64{860.0, 878.4, 895.1, 914.7, 931.2, 950.6, 967.3, 986.9, 1003.5}
+	var jitteredLaser [][3]float64
+	for i, tv := range ts {
+		u := float64(i) / float64(len(ts))
+		jitteredLaser = append(jitteredLaser, [3]float64{
+			tv,
+			math.Round((25+220*u)*10) / 10,
+			math.Round((44+90*u)*10) / 10,
+		})
+	}
+	if !FittsSuspicious(longFastClick, jitteredLaser, "mouse") {
+		t.Error("9-interval jittered-dt laser-straight machine tween (<0.18px) must flag FittsSuspicious")
+	}
+
+	// 4. Ample-sample (>= 8 intervals) extreme machine constant-velocity curved path
+	// (cv < 0.045) with jittered timestamps still flags.
+	var constantSpeedArc [][3]float64
+	for _, tv := range ts {
+		dtFrac := (tv - ts[0]) / (1120.0 - ts[0])
+		constantSpeedArc = append(constantSpeedArc, [3]float64{
+			tv,
+			25 + 220*dtFrac,
+			44 + 90*dtFrac + math.Sin(dtFrac*math.Pi)*4.0,
+		})
+	}
+	if !FittsSuspicious(longFastClick, constantSpeedArc, "mouse") {
+		t.Error("9-interval constant-speed (cv < 0.045) curved machine path must flag FittsSuspicious")
+	}
+}

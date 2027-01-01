@@ -303,3 +303,86 @@ test('1-Tap panel-margin approach counts pre-stage pointermove events without do
   assert.deepEqual(ans.moves_between, [3], 'panel + stage moves must count once each (2 + 1 = 3)');
   assert.equal(ans.path.length, 3, '1-Tap entry path must capture panel-margin approach points');
 });
+
+test('slider_orbit shows decoy-aware instructions, wrongOrbit rejection hint, ignores accidental handle taps, and maps compact handle travel accurately', async () => {
+  gateway.challenge = () => ({
+    kind: 'slider_orbit',
+    challenge_id: 'c_orb_ux',
+    challenge: 'sig_orb_ux',
+    algorithm: 'sha256-target-v1',
+    params: { puzzles: 1, target: 'f'.repeat(64) },
+    expires_at: Math.floor(Date.now() / 1000) + 120,
+    orbit: {
+      width: 320, height: 160, background: 'data:,', piece: 'data:,',
+      piece_size: 56, track: 264,
+      p0: [34, 120], p1: [160, 20], p2: [286, 120],
+      theta0: -60, omega: 120,
+    },
+  });
+  let attempt = 0;
+  gateway.solution = () => {
+    attempt++;
+    if (attempt === 1) return { error: 'ANSWER_INVALID' };
+    return { token: 'tok_orbit_ok', expires_at: Math.floor(Date.now() / 1000) + 120, expires_in: 120 };
+  };
+
+  const el = widget();
+  const pending = el.verify();
+  await flush();
+
+  // 1. Pre-drag subtitle warns about decoys and matching pattern/color (no false "并转正").
+  assert.match($(el, '.sub').textContent, /图案与颜色一致|干扰缺口/);
+  assert.doesNotMatch($(el, '.sub').textContent, /并转正/);
+
+  // 2. Accidental light tap (< 5 px logical move and < 4 points) resets handle without wasting challenge.
+  const handle = $(el, '.handle');
+  const t0 = performance.now();
+  pointer(handle, 'pointerdown', 0, 10, t0 + 200);
+  pointer(handle, 'pointermove', 2, 10, t0 + 220);
+  pointer(handle, 'pointerup', 2, 10, t0 + 250);
+  await solveAll();
+  assert.equal(solutions().length, 0, 'accidental tap on slider handle must not submit /v1/solutions');
+  assert.equal(handle.getAttribute('aria-valuenow'), '0');
+
+  // 3. First real drag fails with ANSWER_INVALID -> shows wrongOrbit (mentioning decoy / inner pattern).
+  pointer(handle, 'pointerdown', 0, 10, t0 + 400);
+  pointer(handle, 'pointermove', 80, 11, t0 + 620);
+  pointer(handle, 'pointerup', 80, 11, t0 + 820);
+  await solveAll();
+  assert.equal(solutions().length, 1);
+  assert.match($(el, '.msg').textContent, /干扰缺口/);
+
+  // Advance past 900ms retry delay and simulate compact mode where CSS min-width: 36px clamps handle width.
+  gateway.challenge = () => ({
+    kind: 'rotate',
+    challenge_id: 'c_rot_compact',
+    challenge: 'sig_rot_compact',
+    algorithm: 'sha256-target-v1',
+    params: { puzzles: 1, target: 'f'.repeat(64) },
+    expires_at: Math.floor(Date.now() / 1000) + 120,
+    rotate: { width: 320, height: 200, background: 'data:,', disc: 'data:,', cx: 160, cy: 100, radius: 68, track: 280 },
+  });
+  tick(950);
+  await flush();
+
+  const stage = $(el, '.stage');
+  const track = $(el, '.track');
+  const disc = $(el, '.disc');
+  Object.defineProperty(stage, 'clientWidth', { configurable: true, get: () => 192 });
+  Object.defineProperty(track, 'clientWidth', { configurable: true, get: () => 192 });
+  Object.defineProperty(handle, 'offsetWidth', { configurable: true, get: () => 36 });
+
+  // Dragging across full visual travel availPx = 192 - 36 = 156 px reaches full logical maxX = 280 (360 deg)!
+  const t1 = performance.now();
+  pointer(handle, 'pointerdown', 0, 8, t1 + 300);
+  pointer(handle, 'pointermove', 78, 9, t1 + 520);
+  assert.equal(disc.style.transform, 'rotate(180.00deg)');
+  pointer(handle, 'pointermove', 156, 10, t1 + 760);
+  assert.equal(disc.style.transform, 'rotate(360.00deg)');
+  assert.equal(handle.style.left, '156px', 'handle stops flush with 192px track right border (156 + 36 = 192)');
+  pointer(handle, 'pointerup', 156, 10, t1 + 880);
+  await solveAll();
+
+  assert.equal(await pending, 'tok_orbit_ok');
+  assert.equal(solutions()[1].body.answer.x, 280);
+});

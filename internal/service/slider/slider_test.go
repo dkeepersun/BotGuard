@@ -342,3 +342,60 @@ func TestAgentReasoningPause(t *testing.T) {
 		t.Error("VLM GUI agent 3.8s dead silence + rapid ballistic drag not flagged AgentReasoningPause")
 	}
 }
+
+func TestCheckPullbackAndShortDragNoFalseTeleport(t *testing.T) {
+	// 1. Human sweeps right to 230 px exploring decoys (with brisk 38 px steps > 65*0.5),
+	// then pulls back left to align at 65 px. Must NOT trigger ReasonTeleport!
+	r := seeded(515)
+	var pullback []Point
+	tm, x, y := 0.0, 0.0, 0.0
+	pullback = append(pullback, Point{T: 0, X: 0, Y: 0})
+	for _, stepX := range []float64{18, 38, 41, 36, 34, 29, 21, 13, -12, -28, -35, -33, -27, -18, -9, -4, 1} {
+		tm += 14 + r.Float64()*9
+		x += stepX
+		y += (r.Float64() - 0.45) * 1.4
+		pullback = append(pullback, Point{T: tm, X: x, Y: y})
+	}
+	if math.Abs(x-65.0) > 1e-6 {
+		t.Fatalf("expected final x=65, got %.1f", x)
+	}
+	if got := Check(65.0, 65.0, 9.5, pullback, "mouse"); got != "" {
+		t.Fatalf("human sweep to 230px + pullback to 65px false-rejected: %q", got)
+	}
+
+	// 2. Small-angle rotate drag (25 px total) with natural initial brisk step (16 px > 25*0.5):
+	// maxStep floor of 45 px ensures zero false TELEPORT on short drags.
+	shortDrag := []Point{
+		{0, 0, 0},
+		{18, 4.5, 0.4},
+		{35, 19.5, 1.1}, // dx = 15.0 px (> 25*0.5 = 12.5 px, <= 45 px)
+		{54, 23.2, 1.3},
+		{76, 25.4, 1.2},
+		{110, 26.1, 0.9},
+		{165, 25.6, 0.8},
+		{240, 25.1, 0.7},
+		{335, 25.0, 0.7},
+	}
+	if got := Check(25.0, 25.0, 8.0, shortDrag, "mouse"); got != "" {
+		t.Fatalf("25px short human drag false-rejected: %q", got)
+	}
+
+	// 3. Fractional tolerance (9.5 px) honours exact 0.5 px half-pixel margin.
+	drag744 := humanDrag(74.4)
+	if got := Check(65.0, 74.4, 9.5, drag744, "mouse"); got != "" {
+		t.Fatalf("offset 9.4 px within 9.5 tolerance rejected: %q", got)
+	}
+	drag746 := humanDrag(74.6)
+	if got := Check(65.0, 74.6, 9.5, drag746, "mouse"); got != ReasonPosition {
+		t.Fatalf("offset 9.6 px outside 9.5 tolerance must reject POSITION, got %q", got)
+	}
+
+	// 4. Genuine synthetic single-step teleport jump (> max(span*0.5, 45)) still rejects.
+	fakeJump := []Point{
+		{0, 0, 0}, {22, 1.2, 0.2}, {45, 2.5, 0.5}, {71, 3.4, 0.8},
+		{98, 4.1, 1.0}, {132, 5.0, 1.1}, {175, 5.8, 0.9}, {340, 80.0, 1.2},
+	}
+	if got := Check(80.0, 80.0, 9.5, fakeJump, "mouse"); got != ReasonTeleport {
+		t.Fatalf("74.2px single-step teleport across 80px span must reject TELEPORT, got %q", got)
+	}
+}

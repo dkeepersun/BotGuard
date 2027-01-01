@@ -170,8 +170,8 @@ func Overlaps(placed []Target, x, y, r, gap float64) bool {
 
 // FittsSuspicious analyses downsampled pointer path telemetry ([ms, x, y])
 // alongside clicks ([ms, x, y]) for mouse/pen answers. Older widgets without
-// path samples, touch/keyboard inputs, and single-click answers return false.
-// It flags two synthetic solver patterns:
+// path samples and touch/keyboard inputs return false.
+// It flags synthetic solver patterns:
 //
 //  1. Superhuman Fitts's Law leaps: across multiple hops with distance D > 80 px
 //     and index of difficulty ID = log2(1 + D/20), movement time dt < 45 + 38*ID ms.
@@ -280,8 +280,10 @@ func FittsSuspicious(clicks [][3]float64, path [][3]float64, input string) bool 
 
 // singleClickPathSuspicious checks the approach trajectory leading into a 1-Tap
 // click when enough pre-click samples and a substantial entry span exist.
-// Natural fast human flicks have wrist curvature or speed variation and pass;
-// zero-curvature linear tweens, fake-wiggle teleports, and superhuman leaps flag.
+// Humans clicking large 1-Tap targets often sweep across mid-stride without
+// late deceleration or strong curvature on short sample runs; this only flags
+// corner fake-wiggle teleports, exact metronomic tweens, or ample-sample (>= 8
+// intervals) extreme machine straightness (< 0.18 px) / constant speed (cv < 0.045).
 func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 	var entry [][3]float64
 	for _, p := range path {
@@ -301,7 +303,7 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 		return false
 	}
 	dtTotal := c0[0] - start[0]
-	if d > 110 && dtTotal >= 0 && dtTotal < 35+28*math.Log2(1+d/20) {
+	if d > 150 && dtTotal >= 0 && dtTotal < 28 {
 		return true
 	}
 
@@ -332,9 +334,19 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 	if maxStep > 0.80*d {
 		return true
 	}
-	if maxPerp < 0.22 && len(entry) >= 6 {
-		return true
+
+	var flightDts, flightSpeeds []float64
+	for k := 1; k < len(entry); k++ {
+		dt := entry[k][0] - entry[k-1][0]
+		step := math.Hypot(entry[k][1]-entry[k-1][1], entry[k][2]-entry[k-1][2])
+		if dt > 0 {
+			flightDts = append(flightDts, dt)
+			if step > 0 {
+				flightSpeeds = append(flightSpeeds, step/dt)
+			}
+		}
 	}
+
 	meanCV := func(vs []float64) float64 {
 		mean := 0.0
 		for _, v := range vs {
@@ -351,12 +363,27 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 		}
 		return math.Sqrt(sq/float64(len(vs))) / mean
 	}
-	if len(speeds) >= 4 && maxPerp < 0.32 && meanCV(speeds) < 0.16 {
+	dtSpread := func(dts []float64) float64 {
+		mean := 0.0
+		for _, v := range dts {
+			mean += v
+		}
+		mean /= float64(len(dts))
+		worst := 0.0
+		for _, v := range dts {
+			worst = math.Max(worst, math.Abs(v-mean))
+		}
+		return worst
+	}
+
+	if len(flightDts) >= 6 && dtSpread(flightDts) < 0.05 &&
+		(maxPerp < 0.18 || (len(flightSpeeds) >= 6 && meanCV(flightSpeeds) < 0.055)) {
 		return true
 	}
-	// Constant-speed curved synthetic Bézier flight (even with a pre-click sleep).
-	flightCount := min(len(speeds), len(entry)-1)
-	if flightCount >= 5 && meanCV(speeds[:flightCount]) < 0.08 {
+	if len(speeds) >= 8 && (maxPerp < 0.18 || meanCV(speeds) < 0.045) {
+		return true
+	}
+	if len(flightSpeeds) >= 8 && meanCV(flightSpeeds) < 0.045 {
 		return true
 	}
 	return false

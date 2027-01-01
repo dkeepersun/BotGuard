@@ -28,7 +28,7 @@ const (
 	Height    = 160
 	PieceSize = 56
 	Track     = Width - PieceSize // 264 px horizontal drag range
-	Tolerance = 7.0               // ±7 px on the 264 px slider track
+	Tolerance = 9.5               // ±9.5 px on the 264 px slider track
 	Decoys    = 2
 )
 
@@ -259,8 +259,8 @@ func boxBlur(img *image.RGBA, rad int) *image.RGBA {
 
 func sampleBilinear(img *image.RGBA, fx, fy float64) [3]float64 {
 	w, h := img.Rect.Dx(), img.Rect.Dy()
-	fx = math.Max(0, math.Min(float64(w-1), fx))
-	fy = math.Max(0, math.Min(float64(h-1), fy))
+	fx = math.Max(0, math.Min(float64(w-1), fx-0.5))
+	fy = math.Max(0, math.Min(float64(h-1), fy-0.5))
 	x0, y0 := int(fx), int(fy)
 	x1, y1 := min(x0+1, w-1), min(y0+1, h-1)
 	tx, ty := fx-float64(x0), fy-float64(y0)
@@ -279,59 +279,152 @@ func clamp8(v float64) uint8 {
 	return uint8(math.Max(0, math.Min(255, math.Round(v))))
 }
 
-// macroOrbitContrast scores how clearly the macro colour-block structure
-// outside the 9.5 px feathered halo distinguishes the true slot P(uStar) from
-// the orientation-matched decoy P(d0) (quadrant hue/structure contrast) while
-// keeping scalar ring luminance balanced so 1D ring-luma probes cannot rank them.
-func macroOrbitContrast(img *image.RGBA, p Puzzle, d0 float64) float64 {
-	quadRGB := func(cx, cy float64) ([4][3]float64, float64) {
-		var q [4][3]float64
-		var qn [4]float64
-		var lumaSum, n float64
-		for _, rad := range [2]float64{31.0, 38.0} {
-			for k := range 16 {
-				a := 2 * math.Pi * float64(k) / 16
-				px := int(math.Round(cx + rad*math.Cos(a)))
-				py := int(math.Round(cy + rad*math.Sin(a)))
-				if px < 0 || py < 0 || px >= Width || py >= Height {
-					continue
-				}
-				qi := k / 4
-				i := img.PixOffset(px, py)
-				r0, g0, b0 := float64(img.Pix[i]), float64(img.Pix[i+1]), float64(img.Pix[i+2])
-				q[qi][0] += r0
-				q[qi][1] += g0
-				q[qi][2] += b0
-				qn[qi]++
-				lumaSum += 0.299*r0 + 0.587*g0 + 0.114*b0
-				n++
+// macroOrbitContrast scores how clearly the rotated inner pattern (r = 8..14 px)
+// and surrounding background structure (r = 22..32 px) distinguish the true slot
+// P(uStar) from both orientation-matched decoys at their relative angles Δθ_i.
+func macroOrbitContrast(img *image.RGBA, p Puzzle, decoys [Decoys]float64) float64 {
+	const dirs = 12
+	radii := [4]float64{8.5, 13.5, 23.0, 31.0}
+	sampleRings := func(cx, cy, rotRad float64) [4][dirs][3]float64 {
+		var rings [4][dirs][3]float64
+		for ri, rad := range radii {
+			for k := range dirs {
+				a := 2*math.Pi*float64(k)/dirs + rotRad
+				rings[ri][k] = sampleBilinear(img, cx+rad*math.Cos(a), cy+rad*math.Sin(a))
 			}
 		}
-		for qi := range 4 {
-			if qn[qi] > 0 {
-				q[qi][0] /= qn[qi]
-				q[qi][1] /= qn[qi]
-				q[qi][2] /= qn[qi]
-			}
-		}
-		if n == 0 {
-			return q, 128
-		}
-		return q, lumaSum / n
+		return rings
 	}
 	sx, sy := p.Pos(p.U)
-	dx, dy := p.Pos(d0)
-	qTrue, lTrue := quadRGB(sx, sy)
-	qDecoy, lDecoy := quadRGB(dx, dy)
-	var patternDiff, structTrue float64
-	for qi := range 4 {
-		next := (qi + 1) & 3
-		for c := range 3 {
-			patternDiff += math.Abs((qTrue[qi][c] - lTrue) - (qDecoy[qi][c] - lDecoy))
-			structTrue += math.Abs(qTrue[qi][c] - qTrue[next][c])
+	trueRings := sampleRings(sx, sy, 0)
+	var structTrue float64
+	for ri := range radii {
+		for k := range dirs {
+			next := (k + 1) % dirs
+			for c := range 3 {
+				structTrue += math.Abs(trueRings[ri][k][c] - trueRings[ri][next][c])
+			}
 		}
 	}
-	return patternDiff + 0.35*structTrue - 1.6*math.Abs(lTrue-lDecoy)
+	minDiff := math.Inf(1)
+	for _, ud := range decoys {
+		dx, dy := p.Pos(ud)
+		deltaRad := (p.Angle(ud) - p.Angle(p.U)) * math.Pi / 180
+		decRings := sampleRings(dx, dy, deltaRad)
+		var diff float64
+		for ri := range radii {
+			for k := range dirs {
+				for c := range 3 {
+					diff += math.Abs(trueRings[ri][k][c] - decRings[ri][k][c])
+				}
+			}
+		}
+		if diff < minDiff {
+			minDiff = diff
+		}
+	}
+	return minDiff + 0.30*structTrue
+}
+
+var ribbonPalettes = [3][2][3]float64{
+	// Coral Red + Warm Gold (mean luma ~155)
+	{{230, 68, 72}, {246, 194, 66}},
+	// Lake Blue + Mint Cyan (mean luma ~152)
+	{{44, 122, 232}, {92, 230, 204}},
+	// Rich Violet + Lemon Yellow (mean luma ~156)
+	{{146, 66, 218}, {234, 218, 70}},
+}
+
+// drawOrbitLandmarks paints 3 symmetric, high-recognizability two-tone geometric
+// ribbons across the 3 orbit slot centers P(u*), P(d0), P(d1) with permuted
+// distinct colour pairs and orientations (~60° apart). Local variance, gradient
+// energy, and draw order are permutation-symmetric across all 3 slots so bg.jpg
+// alone yields <= 33.3% blind-guess information, while a human immediately sees
+// which slot's two-tone ribbon connects seamlessly in colour and angle with the piece.
+func drawOrbitLandmarks(r *rand.Rand, bg *image.RGBA, p Puzzle, decoys [Decoys]float64) {
+	slots := [1 + Decoys]float64{p.U, decoys[0], decoys[1]}
+	var centers [1 + Decoys][2]float64
+	for i, u := range slots {
+		centers[i][0], centers[i][1] = p.Pos(u)
+	}
+	palPerm := r.Perm(1 + Decoys)
+	angPerm := r.Perm(1 + Decoys)
+	drawOrder := r.Perm(1 + Decoys)
+	baseAng := r.Float64() * math.Pi
+	hw := 8.0 + r.Float64()*0.8
+	halfLen := 48.0 + r.Float64()*10.0
+	seg := halfLen - hw
+
+	var slotAng [1 + Decoys]float64
+	var slotFlip [1 + Decoys]bool
+	for i := range slots {
+		slotAng[i] = baseAng + float64(angPerm[i])*(math.Pi/3) + (r.Float64()*2-1)*(9*math.Pi/180)
+		slotFlip[i] = r.IntN(2) == 1
+	}
+
+	for _, si := range drawOrder {
+		cx, cy := centers[si][0], centers[si][1]
+		ang := slotAng[si]
+		cosA, sinA := math.Cos(ang), math.Sin(ang)
+		pal := ribbonPalettes[palPerm[si]]
+		c1, c2 := pal[0], pal[1]
+		if slotFlip[si] {
+			c1, c2 = c2, c1
+		}
+		rx := int(math.Ceil(math.Abs(cosA)*seg + hw + 3))
+		ry := int(math.Ceil(math.Abs(sinA)*seg + hw + 3))
+		x0, y0 := max(0, int(math.Floor(cx))-rx), max(0, int(math.Floor(cy))-ry)
+		x1, y1 := min(Width, int(math.Ceil(cx))+rx+1), min(Height, int(math.Ceil(cy))+ry+1)
+
+		for py := y0; py < y1; py++ {
+			for px := x0; px < x1; px++ {
+				dx, dy := float64(px)+0.5-cx, float64(py)+0.5-cy
+				dOwn := math.Hypot(dx, dy)
+				minOther := math.Inf(1)
+				for oj := range centers {
+					if oj == si {
+						continue
+					}
+					d := math.Hypot(float64(px)+0.5-centers[oj][0], float64(py)+0.5-centers[oj][1])
+					if d < minOther {
+						minOther = d
+					}
+				}
+				if minOther-dOwn <= -2.0 {
+					continue
+				}
+				voronoiFade := math.Max(0, math.Min(1, (minOther-dOwn+2.0)/6.0))
+
+				along := dx*cosA + dy*sinA
+				across := -dx*sinA + dy*cosA
+				clamped := math.Max(-seg, math.Min(seg, along))
+				dist := math.Hypot(along-clamped, across) - hw
+				if dist > 1.4 {
+					continue
+				}
+
+				off := bg.PixOffset(px, py)
+				if dist > 0 {
+					// Subtle dark anti-aliased edge outline so the ribbon pops cleanly on bright backgrounds.
+					edgeAlpha := 0.40 * math.Max(0, 1-dist/1.4) * voronoiFade
+					for c, rimV := range [3]float64{26, 30, 38} {
+						bg.Pix[off+c] = clamp8((1-edgeAlpha)*float64(bg.Pix[off+c]) + edgeAlpha*rimV)
+					}
+					continue
+				}
+
+				fillCov := math.Max(0, math.Min(1, 0.5-dist))
+				split := math.Max(0, math.Min(1, 0.5+across/1.1))
+				seam := math.Max(0, 1-math.Abs(across)/0.85)
+				alpha := 0.86 * fillCov * voronoiFade
+				for c := range 3 {
+					col := (1-split)*c1[c] + split*c2[c]
+					col = math.Min(255, col+22*seam)
+					bg.Pix[off+c] = clamp8((1-alpha)*float64(bg.Pix[off+c]) + alpha*col)
+				}
+			}
+		}
+	}
 }
 
 // Generate creates a slider_orbit challenge.
@@ -339,16 +432,21 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 	bg, _ := src.Background(r, Width, Height)
 	p0, p1, p2, theta0, omega, uStar, decoys := sampleOrbit(r)
 	p := Puzzle{P0: p0, P1: p1, P2: p2, Theta0: theta0, Omega: omega, U: uStar}
-	bestScore := macroOrbitContrast(bg, p, decoys[0])
+	bestScore := macroOrbitContrast(bg, p, decoys)
 	for range 5 {
 		cp0, cp1, cp2, ct0, com, cu, cdec := sampleOrbit(r)
 		cp := Puzzle{P0: cp0, P1: cp1, P2: cp2, Theta0: ct0, Omega: com, U: cu}
-		if sc := macroOrbitContrast(bg, cp, cdec[0]); sc > bestScore {
+		if sc := macroOrbitContrast(bg, cp, cdec); sc > bestScore {
 			bestScore = sc
 			p, uStar, decoys = cp, cu, cdec
 		}
 	}
 	med := newMedallionGeom(r.Float64() * 2 * math.Pi)
+
+	// Ambient pre-landmark blur fills empty cutout cavities cleanly without
+	// leaking true-slot ribbon hue or interior edge orientation into bg.jpg.
+	bgAmbient := boxBlur(bg, 7)
+	drawOrbitLandmarks(r, bg, p, decoys)
 
 	orig := image.NewRGBA(bg.Rect)
 	copy(orig.Pix, bg.Pix)
@@ -357,25 +455,18 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 	sx, sy := p.Pos(uStar)
 	thetaStar := p.Angle(uStar) * math.Pi / 180
 
-	// 1. Copy rotated true-slot interior + 7 px feathered halo onto each decoy
-	// along the orbit, rotated by Δθ = Θ(u_decoy) - Θ(u*) so the spinning piece
-	// physically matches each decoy cutout's orientation as it passes over it.
+	// 1. Blend a 5.0 px feathered halo around each orientation-matched decoy
+	// along the orbit, rotated by Δθ = Θ(u_decoy) - Θ(u*) so all 3 cutouts
+	// physically match the spinning piece's 3-tabbed outline as it passes over.
 	const (
 		boxRad    = 36
-		rimWidth  = 7.0
-		haloWidth = 9.5
+		rimWidth  = 3.2
+		haloWidth = 5.0
 	)
-	haloPeak := 0.42 + r.Float64()*0.08
+	haloPeak := 0.44 + r.Float64()*0.08
 	var decoyAngles [Decoys]float64
 	for di, ud := range decoys {
-		ang := (p.Angle(ud) - p.Angle(uStar)) * math.Pi / 180
-		// Offset one decoy's orientation so its 3 tabs visibly clash as the
-		// piece passes over it (instant cue for humans), while keeping the
-		// other decoy orientation-matched to defeat rotational template matching.
-		if di == 1 {
-			ang += (85 + r.Float64()*55) * math.Pi / 180
-		}
-		decoyAngles[di] = ang
+		decoyAngles[di] = (p.Angle(ud) - p.Angle(uStar)) * math.Pi / 180
 	}
 	for di, ud := range decoys {
 		dxCenter, dyCenter := p.Pos(ud)
@@ -390,37 +481,35 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 				ux := lx*cosD + ly*sinD
 				uy := -lx*sinD + ly*cosD
 				sd := med.sd(ux, uy)
-				if sd > haloWidth {
+				if sd <= 0 || sd > haloWidth {
 					continue
 				}
-				di := bg.PixOffset(px, py)
-				if sd <= 0 {
-					rgb := sampleBilinear(orig, sx+ux, sy+uy)
-					bg.Pix[di], bg.Pix[di+1], bg.Pix[di+2] = clamp8(rgb[0]), clamp8(rgb[1]), clamp8(rgb[2])
-					continue
-				}
+				off := bg.PixOffset(px, py)
 				u := (haloWidth - sd) / haloWidth
 				alpha := haloPeak * math.Sin(0.5*math.Pi*u)
 				rgb := sampleBilinear(origSoft, sx+ux, sy+uy)
 				for c := range 3 {
-					bg.Pix[di+c] = clamp8((1-alpha)*float64(bg.Pix[di+c]) + alpha*rgb[c])
+					bg.Pix[off+c] = clamp8((1-alpha)*float64(bg.Pix[off+c]) + alpha*rgb[c])
 				}
 			}
 		}
 	}
 
-	// 2. Render the 56×56 piece PNG pre-rotated by -Θ(u*) so CSS rotate(+Θ(u*))
-	// restores it to exact world alignment at P(u*).
+	// 2. Render the 56×56 straight-alpha NRGBA piece PNG pre-rotated by -Θ(u*)
+	// with hue-preserving common-mode gain/offset so CSS rotate(+Θ(u*)) restores
+	// seamless world alignment and natural colour matching at P(u*).
+	baseGain := 0.94 + r.Float64()*0.12
+	baseOff := r.Float64()*12 - 6
 	var gain, offset [3]float64
 	for c := range gain {
-		gain[c] = 0.88 + r.Float64()*0.24
-		offset[c] = r.Float64()*26 - 13
+		gain[c] = baseGain + (r.Float64()*2-1)*0.02
+		offset[c] = baseOff + (r.Float64()*2-1)*2.0
 	}
 	sheenAng := r.Float64() * 2 * math.Pi
 	sheenX, sheenY := math.Cos(sheenAng), math.Sin(sheenAng)
 	cosS, sinS := math.Cos(thetaStar), math.Sin(thetaStar)
 	half := float64(PieceSize) / 2
-	piece := image.NewRGBA(image.Rect(0, 0, PieceSize, PieceSize))
+	piece := image.NewNRGBA(image.Rect(0, 0, PieceSize, PieceSize))
 
 	for py := range PieceSize {
 		for px := range PieceSize {
@@ -440,16 +529,16 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 			}
 			rawRGB := sampleBilinear(orig, sx+wx, sy+wy)
 			softRGB := sampleBilinear(origSoft, sx+wx, sy+wy)
-			sheen := 12.0 * (lx*sheenX + ly*sheenY) / half
+			sheen := 6.0 * (lx*sheenX + ly*sheenY) / half
 			j := piece.PixOffset(px, py)
 			for c := range 3 {
-				mix := 0.68 * t
+				mix := 0.62 * t
 				v := (1-mix)*rawRGB[c] + mix*softRGB[c]
-				v = v*gain[c] + offset[c] + sheen + float64(r.IntN(15)-7)
+				v = v*gain[c] + offset[c] + sheen + (r.Float64()*2-1)*3.5
 				if inDepth < 1.35 {
-					v = v*0.35 + 255*0.65
+					v = v*0.65 + 255*0.35
 				} else if t > 0 {
-					v = v*(1-0.22*t) + 255*(0.22*t)
+					v = v*(1-0.16*t) + 255*(0.16*t)
 				}
 				piece.Pix[j+c] = clamp8(v)
 			}
@@ -488,7 +577,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 		deltaRad := slotAngles[si]
 		slotDepth := depth
 		if si > 0 {
-			slotDepth = math.Min(0.66, depth+0.05+r.Float64()*0.05)
+			slotDepth = math.Min(0.68, depth+0.06+r.Float64()*0.05)
 		}
 		cosD, sinD := math.Cos(deltaRad), math.Sin(deltaRad)
 		phi := r.Float64() * 2 * math.Pi
@@ -510,27 +599,28 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 					st := math.Sqrt(t)
 					mix := 0.72 * st
 					norm := math.Max(1, math.Hypot(lx, ly))
-					shade := 12.0 * st * (lx*cosP + ly*sinP) / norm
-					jit := 4 + int(7*t)
+					shade := 10.0 * st * (lx*cosP + ly*sinP) / norm
+					jit := 3 + int(6*t)
 					for c := range 3 {
 						v := (1-mix)*float64(bg.Pix[i+c]) + mix*float64(soft.Pix[i+c]) + shade + float64(r.IntN(2*jit+1)-jit)
 						bg.Pix[i+c] = clamp8(v)
 					}
 					continue
 				}
-				// Inside cutout.
+				// Inside cutout: base on ambient pre-landmark blur so empty cavities
+				// neither ghost the ribbon nor leak true-slot colour/angle on bg.jpg.
+				copy(bg.Pix[i:i+3], bgAmbient.Pix[i:i+3])
 				inDepth := -sd
 				if inDepth < 1.3 {
-					a := 0.45
+					a := 0.48
 					if frosted {
-						a = 0.65
+						a = 0.68
 					}
 					imagegen.Blend(bg, px, py, color.RGBA{255, 255, 255, 255}, a)
 					continue
 				}
 				d := slotDepth + (r.Float64()*2-1)*0.05
 				if frosted {
-					copy(bg.Pix[i:i+3], soft.Pix[i:i+3])
 					imagegen.Blend(bg, px, py, color.RGBA{255, 255, 255, 255}, d)
 				} else {
 					imagegen.Blend(bg, px, py, color.RGBA{0, 0, 0, 255}, d)

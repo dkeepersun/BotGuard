@@ -180,7 +180,7 @@ const HINTS = {
   pay: '支付固定出图形点选（1~4 点瞬间感数区，取消五/六边形同场数边）：按提示顺序点击 2~3 个目标图形。',
   comment: '评论固定出旋转对齐（±10° 容差，相机居中 + 无接缝三维重力地平线地标）：拖动滑块将圆盘内的三维立像转正。',
   share: '分享固定出推理拼图（保留 6px 物理切缝 + 温和化曝光）：把错位的两块拖到一起交换复原。',
-  orbit: '解锁固定出曲线轨道滑块（slider_orbit，±7px 容差，角速度 65°~110°，保留严格同朝向假缺口防轮廓匹配）：拖动滑块使拼块沿曲线转入正确缺口。',
+  orbit: '解锁固定出曲线轨道滑块（slider_orbit，±9.5px 浮点容差，角速度 65°~110°，3 个同朝向三耳缺口配异色双色几何彩带地标）：拖动滑块将拼块对准图案与颜色一致的真缺口（注意避开两个干扰缺口）。',
   checkin: '签到固定出语序点选（提供成语半填空锚点，如「点成语：春 _ 花 _」）：按成语顺序依次点击图中汉字。',
   coupon: '领券固定出图标点选（2~3 个目标，带柔和深色外描边防亮底隐身）：按提示图标顺序点击大图中的对应图标。',
   ribbon: '领奖固定出穿插丝带追踪（trace_end，4 条丝带大角度交叉，被问起点圆章带醒目金色双外圈）：顺着指定丝带点击右侧 2 个终点圆章。',
@@ -195,7 +195,7 @@ const HINTS = {
   radar: '秒杀固定出 1-Tap 莫拉维克时空题「动态迷彩跃出」（motion，192×120×10 帧 @ 18fps）：单帧与背景散斑 100% 同分布零泄露，动起来粗壮刚性图标以 3.7~4.2px/帧（>=2.2×慢漂移背景）如刀刻般跃出，点一下即过。',
   slit: '透视固定出 1-Tap 莫拉维克时空题「百叶窗狭缝透视」（slit_scan，224×140×12 帧 @ 20fps）：全画布统一百叶窗栅格（~73% 遮挡 + 同色柔和木纹色带），人脑时空整合瞬间看清栅栏后平滑滑行的大图标，点一下即过。',
   scene3d: '鉴定固定出三维空间推理（spatial_3d，≤ 12 字精简题干）：按圆锥所指、底座/上方叠放或最前物体依次点击。',
-  transfer: '转账开启 L4 堡垒模式（-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan,slider_orbit）：第 1 轮随机抽取静态直觉一击题或曲线轨道题，第 2 轮强制跨感知族切换至动态时空一击题（motion / slit_scan），真人点两下约 2.4 秒丝滑过关，AI 双轮联合突破率 < 0.5%。',
+  transfer: '转账开启 L4 堡垒模式（-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan,slider_orbit）：第 1 轮随机抽取静态直觉一击题或曲线轨道题（含干扰缺口，需对准图案颜色一致处），第 2 轮强制跨感知族切换至动态时空题或异构高防一击题，真人约 2.4 秒丝滑过关，AI 双轮联合突破率 < 0.5%。',
 };
 const voucherField = document.getElementById('voucher-field');
 const voucherInput = document.getElementById('voucher-input');

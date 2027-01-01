@@ -27,8 +27,8 @@ const (
 
 // Check returns "" when the answer is accepted, otherwise the first failing
 // reason. input is the pointer type: mouse, touch, pen or keyboard.
-func Check(answerX, submittedX float64, tolerance int, points []Point, input string) string {
-	if math.Abs(submittedX-answerX) > float64(tolerance) {
+func Check(answerX, submittedX, tolerance float64, points []Point, input string) string {
+	if math.Abs(submittedX-answerX) > tolerance {
 		return ReasonPosition
 	}
 	minPoints, minMs := 8, 300.0
@@ -60,12 +60,19 @@ func Check(answerX, submittedX float64, tolerance int, points []Point, input str
 	}
 
 	total := math.Abs(last.X - first.X)
+	minX, maxX := first.X, first.X
+	for _, p := range points[1:] {
+		minX = math.Min(minX, p.X)
+		maxX = math.Max(maxX, p.X)
+	}
+	span := maxX - minX
+	maxStep := max(span*0.5, 45.0)
 	var dts, speeds []float64
 	maxY := 0.0
 	for i := 1; i < len(points); i++ {
 		dx := math.Abs(points[i].X - points[i-1].X)
 		dt := points[i].T - points[i-1].T
-		if total > 20 && dx > total*0.5 {
+		if span > 20 && dx > maxStep {
 			return ReasonTeleport
 		}
 		dts = append(dts, dt)

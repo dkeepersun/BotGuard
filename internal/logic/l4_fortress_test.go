@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -882,4 +883,81 @@ func TestOneTapAntiTeleportAndMoravecFortressTwoRound(t *testing.T) {
 	if len(r1Seen) < 3 || len(r2Seen) < 2 {
 		t.Fatalf("expected diverse Round 1 (%v) and Round 2 (%v) draws", r1Seen, r2Seen)
 	}
+}
+
+func TestSliderOrbitFloatAnswerXToleranceAndLegacyFallback(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.apps.apps[appA].Actions["orbit_tol"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeInteractive,
+		Kinds: []string{domain.KindSliderOrbit}, Puzzles: 1, Difficulty: 4,
+	}
+
+	// Backward compatibility: legacy sealedState without XF falls back to integer X.
+	if got := (sealedState{X: 142}).answerX(); got != 142.0 {
+		t.Fatalf("legacy sealedState answerX() = %.2f, want 142.00", got)
+	}
+
+	// Find an issued slider_orbit challenge with non-trivial fractional AnswerX
+	// and verify exact +9.4 px from XF passes (even when > 9.5 px from rounded integer X).
+	for range 40 {
+		ch, _, err := h.g.Issue(ctx, IssueInput{
+			AppKey: appA, Action: "orbit_tol", Origin: originA, ClientIP: h.ip, Signals: clean(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, priv, err := h.g.Keys.Open(ch.Challenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st sealedState
+		if err := json.Unmarshal(priv, &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.XF <= 0 {
+			t.Fatalf("expected positive float XF in sealedState, got %+v", st)
+		}
+		diff := st.XF - float64(st.X)
+		if math.Abs(diff) < 0.25 {
+			continue
+		}
+		// Pick the +9.4 or -9.4 boundary side that moves away from rounded integer st.X
+		// (so |submitX - float64(st.X)| > 9.65 while |submitX - st.XF| == 9.4 <= 9.5).
+		dir := 1.0
+		if diff < 0 {
+			dir = -1.0
+		}
+		submitPass := math.Round((st.XF+dir*9.4)*10) / 10
+		if math.Abs(submitPass-st.XF) > 9.5 {
+			submitPass = st.XF + dir*9.35
+		}
+		sol, err := h.solveWith(ch, &SliderAnswer{
+			X: submitPass, Trajectory: humanDrag(submitPass), FirstMoveMs: 360,
+		}, clean())
+		if err != nil || sol.Token == "" {
+			t.Fatalf("expected exact float AnswerX=%.2f (int X=%d) to accept submitX=%.2f within 9.5px tolerance, got err=%v",
+				st.XF, st.X, submitPass, err)
+		}
+
+		// Verify outside 9.5 px tolerance (+9.7 px from st.XF) is rejected.
+		chFail, _, err := h.g.Issue(ctx, IssueInput{
+			AppKey: appA, Action: "orbit_tol", Origin: originA, ClientIP: h.ip, Signals: clean(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, privF, _ := h.g.Keys.Open(chFail.Challenge)
+		var stF sealedState
+		_ = json.Unmarshal(privF, &stF)
+		submitFail := stF.XF + 9.7
+		if _, err := h.solveWith(chFail, &SliderAnswer{
+			X: submitFail, Trajectory: humanDrag(submitFail), FirstMoveMs: 360,
+		}, clean()); code(err) != "ANSWER_INVALID" {
+			t.Fatalf("expected submitX=%.2f (XF=%.2f, +9.7px > 9.5px) to reject ANSWER_INVALID, got %v",
+				submitFail, stF.XF, err)
+		}
+		return
+	}
+	t.Fatal("did not encounter fractional AnswerX with |XF - X| >= 0.25 in 40 draws")
 }

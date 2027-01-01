@@ -63,12 +63,18 @@ func ScorePrediction(s Sample, pred Prediction, cfg ScoreConfig) (bool, string) 
 			return false, "missing x"
 		}
 		tol := float64(cfg.SliderTolerance)
-		if s.Kind == domain.KindSliderOrbit && tol < sliderorbit.Tolerance {
-			tol = sliderorbit.Tolerance
+		targetX := float64(s.Truth.TargetX)
+		if s.Kind == domain.KindSliderOrbit {
+			if tol < sliderorbit.Tolerance {
+				tol = sliderorbit.Tolerance
+			}
+			if s.Truth.AnswerX > 0 {
+				targetX = s.Truth.AnswerX
+			}
 		}
-		errPx := math.Abs(pred.X - float64(s.Truth.TargetX))
+		errPx := math.Abs(pred.X - targetX)
 		ok := errPx <= tol
-		return ok, fmt.Sprintf("|%.1f - %d| = %.1f px (tol %.0f px)", pred.X, s.Truth.TargetX, errPx, tol)
+		return ok, fmt.Sprintf("|%.1f - %.1f| = %.1f px (tol %.1f px)", pred.X, targetX, errPx, tol)
 
 	case s.Kind == domain.KindRotate:
 		var predDeg float64

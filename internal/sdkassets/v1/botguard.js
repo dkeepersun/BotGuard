@@ -102,7 +102,7 @@ export const MESSAGES = {
     doneFallback: '无障碍验证完成', doneWork: '本机计算 {n} 次',
     sliderTitle: '请完成下方拼图', sliderSub: '拖动滑块，使拼图块与缺口对齐', sliderHint: '向右拖动，补全拼图',
     sliderAria: '拖动滑块完成拼图，也可以用左右方向键移动、回车确认',
-    orbitTitle: '请沿轨道旋转对齐拼图', orbitSub: '拖动滑块，使拼图块沿曲线移入缺口并转正', orbitHint: '向右拖动，沿轨道对齐',
+    orbitTitle: '请沿轨道旋转对齐拼图', orbitSub: '拖动滑块，将拼块对准图案与颜色一致的真缺口（含干扰缺口）', orbitHint: '向右拖动，沿轨道对齐',
     orbitAria: '拖动滑块沿曲线旋转对齐拼图，也可以用左右方向键移动、回车确认',
     rotateTitle: '请转正中间的立像圆盘', rotateSub: '拖动滑块，按重力与光影将立像旋转至竖直向上', rotateHint: '向右拖动，转正圆盘',
     rotateAria: '拖动滑块转动圆盘，也可以用左右方向键转动、回车确认', degrees: '{n} 度',
@@ -111,7 +111,8 @@ export const MESSAGES = {
     gridTitle: '请按提示选出所有符合的格子', gridSub: '选好后点“确认”',
     jigsawTitle: '请把错位的两块交换回来', jigsawSub: '拖动其中一块，放到另一块上', jigsawDrop: '请把这一块拖到另一块上',
     dragBroken: '拖动被打断，请重新拖动滑块', jigsawBroken: '拖动被打断，请重新拖动',
-    wrongSlider: '没有对准，请再试一次', wrongJigsaw: '交换的两块不对，请再试一次', wrongGrid: '选择不正确，请再试一次',
+    wrongSlider: '没有对准，请再试一次', wrongOrbit: '落入了干扰缺口或未对准，请比对拼块内的图案颜色再试',
+    wrongJigsaw: '交换的两块不对，请再试一次', wrongGrid: '选择不正确，请再试一次',
     wrongClick: '点击位置或顺序不正确，请再试一次', tooMany: '失败次数过多，请 {s} 秒后重试',
     errorRetry: '{msg}，点击重试', cancelled: '已取消验证', notConnected: '组件尚未插入页面', insecure: '需要在 HTTPS 或 localhost 页面中使用',
     network: '无法连接验证服务（网络错误，或当前来源未被允许）', http: '验证服务返回 HTTP {status}', timeout: '验证计算超时', worker: 'Worker 出错',
@@ -127,7 +128,7 @@ export const MESSAGES = {
     doneFallback: '無障礙驗證完成', doneWork: '本機計算 {n} 次',
     sliderTitle: '請完成下方拼圖', sliderSub: '拖動滑塊，使拼圖塊與缺口對齊', sliderHint: '向右拖動，補全拼圖',
     sliderAria: '拖動滑塊完成拼圖，也可以用左右方向鍵移動、Enter 確認',
-    orbitTitle: '請沿軌道旋轉對齊拼圖', orbitSub: '拖動滑塊，使拼圖塊沿曲線移入缺口並轉正', orbitHint: '向右拖動，沿軌道對齊',
+    orbitTitle: '請沿軌道旋轉對齊拼圖', orbitSub: '拖動滑塊，將拼塊對準圖案與顏色一致的真缺口（含干擾缺口）', orbitHint: '向右拖動，沿軌道對齊',
     orbitAria: '拖動滑塊沿曲線旋轉對齊拼圖，也可以用左右方向鍵移動、Enter 確認',
     rotateTitle: '請轉正中間的立像圓盤', rotateSub: '拖動滑塊，按重力與光影將立像旋轉至豎直向上', rotateHint: '向右拖動，轉正圓盤',
     rotateAria: '拖動滑塊轉動圓盤，也可以用左右方向鍵轉動、Enter 確認', degrees: '{n} 度',
@@ -136,7 +137,8 @@ export const MESSAGES = {
     gridTitle: '請按提示選出所有符合的格子', gridSub: '選好後點「確認」',
     jigsawTitle: '請把錯位的兩塊交換回來', jigsawSub: '拖動其中一塊，放到另一塊上', jigsawDrop: '請把這一塊拖到另一塊上',
     dragBroken: '拖動被打斷，請重新拖動滑塊', jigsawBroken: '拖動被打斷，請重新拖動',
-    wrongSlider: '沒有對準，請再試一次', wrongJigsaw: '交換的兩塊不對，請再試一次', wrongGrid: '選擇不正確，請再試一次',
+    wrongSlider: '沒有對準，請再試一次', wrongOrbit: '落入了干擾缺口或未對準，請比對拼塊內的圖案顏色再試',
+    wrongJigsaw: '交換的兩塊不對，請再試一次', wrongGrid: '選擇不正確，請再試一次',
     wrongClick: '點擊位置或順序不正確，請再試一次', tooMany: '失敗次數過多，請 {s} 秒後重試',
     errorRetry: '{msg}，點擊重試', cancelled: '已取消驗證', notConnected: '元件尚未插入頁面', insecure: '需要在 HTTPS 或 localhost 頁面中使用',
     network: '無法連線驗證服務（網路錯誤，或目前來源未被允許）', http: '驗證服務回傳 HTTP {status}', timeout: '驗證計算逾時', worker: 'Worker 出錯',
@@ -156,7 +158,7 @@ export const MESSAGES = {
     doneFallback: 'Accessible check done', doneWork: '{n} hashes computed',
     sliderTitle: 'Complete the puzzle', sliderSub: 'Drag the slider so the piece fills the gap', sliderHint: 'Drag right to fill the gap',
     sliderAria: 'Drag to complete the puzzle; or use the arrow keys and press Enter',
-    orbitTitle: 'Align the orbiting piece', orbitSub: 'Drag the slider to guide and spin the piece into the matching slot', orbitHint: 'Drag right along the orbit',
+    orbitTitle: 'Align the orbiting piece', orbitSub: 'Drag along the curve to match the slot with matching pattern (watch for decoys)', orbitHint: 'Drag right along the orbit',
     orbitAria: 'Drag to move and rotate the piece along the curve; or use the arrow keys and press Enter',
     rotateTitle: 'Turn the 3D figure upright', rotateSub: 'Drag the slider until the object stands upright under gravity', rotateHint: 'Drag right to turn',
     rotateAria: 'Drag to turn the disc; or use the arrow keys and press Enter', degrees: '{n} degrees',
@@ -165,7 +167,8 @@ export const MESSAGES = {
     gridTitle: 'Select every matching cell', gridSub: 'Then press Confirm',
     jigsawTitle: 'Swap the two misplaced tiles back', jigsawSub: 'Drag one onto the other', jigsawDrop: 'Drop this tile onto another one',
     dragBroken: 'The drag was interrupted, please drag again', jigsawBroken: 'The drag was interrupted, please drag again',
-    wrongSlider: 'Not lined up, please try again', wrongJigsaw: 'Those are not the two tiles, please try again', wrongGrid: 'Not the right cells, please try again',
+    wrongSlider: 'Not lined up, please try again', wrongOrbit: 'Landed on a decoy or misaligned — match the inner pattern and color',
+    wrongJigsaw: 'Those are not the two tiles, please try again', wrongGrid: 'Not the right cells, please try again',
     wrongClick: 'Wrong place or order, please try again', tooMany: 'Too many attempts, try again in {s} s',
     errorRetry: '{msg}. Click to retry', cancelled: 'Verification cancelled', notConnected: 'The widget is not on the page', insecure: 'Needs an HTTPS or localhost page',
     network: 'Cannot reach the verification service (network error, or this site is not allowed)', http: 'The verification service returned HTTP {status}',
@@ -975,6 +978,7 @@ export class BotGuardWidget extends ElementBase {
     if (!globalThis.isSecureContext || !globalThis.crypto?.subtle) {
       return this.#fail(round, errorWith(this.#t('insecure'), 'INSECURE_CONTEXT'));
     }
+    let finalUIKind = 'none';
     try {
       this.#show('loading', this.#t(fallback ? 'loadingFallback' : 'loading'), '');
       const env = await collectEnvironment().catch(() => null);
@@ -994,7 +998,6 @@ export class BotGuardWidget extends ElementBase {
       const t1 = performance.now();
       let totalAttempts = 0;
       let totalSolveMs = 0;
-      let finalUIKind = 'none';
       let hadInteractive = false;
       let sol = null;
 
@@ -1096,12 +1099,12 @@ export class BotGuardWidget extends ElementBase {
       this.#settle(null, sol.token);
     } catch (err) {
       if (!round.live) return;
-      if (err.code === 'ANSWER_INVALID') return this.#answerRejected(round, err);
+      if (err.code === 'ANSWER_INVALID') return this.#answerRejected(round, err, finalUIKind);
       this.#fail(round, err);
     }
   }
 
-  #answerRejected(round, err) {
+  #answerRejected(round, err, uiKind = 'none') {
     this.#failures++;
     this.#trace('error', { code: err.code, message: err.message, status: err.status, failures: this.#failures });
     this.#emit('botguard:error', { code: err.code, message: err.message, status: err.status });
@@ -1120,9 +1123,10 @@ export class BotGuardWidget extends ElementBase {
       this.#settle(tooMany);
       return;
     }
-    msgEl.textContent = this.#t(!this.#root.querySelector('.jigsaw-ui').hidden ? 'wrongJigsaw'
-      : this.#root.querySelector('.click-ui').hidden ? 'wrongSlider'
-        : !this.#root.querySelector('.cells').hidden ? 'wrongGrid' : 'wrongClick');
+    msgEl.textContent = this.#t(uiKind === 'orbit' ? 'wrongOrbit'
+      : !this.#root.querySelector('.jigsaw-ui').hidden ? 'wrongJigsaw'
+        : this.#root.querySelector('.click-ui').hidden ? 'wrongSlider'
+          : !this.#root.querySelector('.cells').hidden ? 'wrongGrid' : 'wrongClick');
     // The next puzzle replaces this one in place; the panel stays up meanwhile.
     round.after(900, () => this.#begin({}));
   }
@@ -1191,16 +1195,23 @@ export class BotGuardWidget extends ElementBase {
 
     // The handle is as wide as the piece (slider) or the rest of the image
     // beyond the track (rotate / orbit), so it reaches the end exactly at maxX.
+    // In compact mode CSS min-width: 36px can exceed handleW * scale; map handle
+    // movement across the actual available pixel travel (track.clientWidth - handle.offsetWidth).
     const maxX = turning || orbiting ? s.track : s.width - s.piece_size;
     const handleW = s.width - maxX;
     let scale = 0;
-    const shownAt = performance.now();
+    let dragScale = 0;
+    let renderedHandleW = 0;
+    const shownAt = Math.round(performance.now());
     let firstMoveAt = null;
     // Measured again at every grab and key press: the panel may have been
     // hidden (width 0) or resized (rotation, a popup on a small screen) since.
     const measure = () => {
       scale = stage.clientWidth / s.width;
       handle.style.width = `${handleW * scale}px`;
+      const availPx = track.clientWidth - handle.offsetWidth;
+      dragScale = availPx > 20 && maxX > 0 ? availPx / maxX : scale;
+      renderedHandleW = handle.offsetWidth > 0 ? handle.offsetWidth : handleW * scale;
       if (turning) {
         disc.style.width = disc.style.height = `${2 * s.radius * scale}px`;
         disc.style.left = `${(s.cx - s.radius) * scale}px`;
@@ -1221,6 +1232,7 @@ export class BotGuardWidget extends ElementBase {
       let points = [];
       let gap = SAMPLE_MS;
       let x = 0;
+      let maxMoved = 0;
       let drag = null;
       let keys = null;
       let untrusted = false;
@@ -1229,7 +1241,7 @@ export class BotGuardWidget extends ElementBase {
         if (firstMoveAt === null) firstMoveAt = firstMoveDelta(e, shownAt);
       };
       const place = () => {
-        handle.style.left = `${x * scale}px`;
+        handle.style.left = `${x * dragScale}px`;
         if (turning) {
           const deg = (x / maxX) * 360;
           disc.style.transform = `rotate(${deg.toFixed(2)}deg)`;
@@ -1248,11 +1260,12 @@ export class BotGuardWidget extends ElementBase {
         } else {
           piece.style.left = `${x * scale}px`;
         }
-        fill.style.width = `${(x + handleW / 2) * scale}px`;
+        fill.style.width = `${x * dragScale + renderedHandleW / 2}px`;
         handle.setAttribute('aria-valuenow', String(Math.round(x)));
       };
       const startOver = () => {
         x = 0;
+        maxMoved = 0;
         points = [];
         gap = SAMPLE_MS;
         place();
@@ -1308,7 +1321,8 @@ export class BotGuardWidget extends ElementBase {
         untrusted ||= !e.isTrusted;
         const samples = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
         for (const p of samples.length ? samples : [e]) {
-          x = clamp((p.clientX - drag.x0) / scale);
+          x = clamp((p.clientX - drag.x0) / dragScale);
+          maxMoved = Math.max(maxMoved, x);
           record(p.timeStamp - drag.t0, p.clientY - drag.y0);
         }
         place();
@@ -1316,11 +1330,21 @@ export class BotGuardWidget extends ElementBase {
       const up = (e) => {
         if (!drag || e.pointerId !== drag.id) return;
         untrusted ||= !e.isTrusted;
-        x = clamp((e.clientX - drag.x0) / scale);
+        x = clamp((e.clientX - drag.x0) / dragScale);
+        maxMoved = Math.max(maxMoved, x);
         record(e.timeStamp - drag.t0, e.clientY - drag.y0, true);
+        if (maxMoved < 5 && points.length < 4) {
+          try { handle.releasePointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+          drag = null;
+          handle.classList.remove('dragging');
+          startOver();
+          return;
+        }
+        const type = drag.type;
+        drag = null;
         place();
         handle.classList.remove('dragging');
-        finish(drag.type);
+        finish(type);
       };
       // The browser took the pointer (a scroll, a system gesture): that is
       // not the user letting go, so put the piece back for another try.
@@ -1418,7 +1442,7 @@ export class BotGuardWidget extends ElementBase {
     this.#view = 'puzzle';
     if (single) this.#show('puzzle', this.#t('clickOneTitle'), this.#t('clickOneSub'));
     else this.#show('puzzle', this.#t('clickTitle'), this.#t('clickSub', { n: c.targets }));
-    const shownAt = performance.now();
+    const shownAt = Math.round(performance.now());
 
     return new Promise((resolve) => {
       let clicks = [];
@@ -1663,7 +1687,7 @@ export class BotGuardWidget extends ElementBase {
     }
     this.#view = 'puzzle';
     this.#show('puzzle', this.#t('gridTitle'), this.#t('gridSub'));
-    const shownAt = performance.now();
+    const shownAt = Math.round(performance.now());
 
     return new Promise((resolve) => {
       let clicks = [];
@@ -1780,7 +1804,7 @@ export class BotGuardWidget extends ElementBase {
     }
     this.#view = 'puzzle';
     this.#show('puzzle', this.#t('jigsawTitle'), this.#t('jigsawSub'));
-    const shownAt = performance.now();
+    const shownAt = Math.round(performance.now());
     let firstMoveAt = null;
     stage.style.gridTemplateColumns = `repeat(${s.cols}, 1fr)`;
     stage.style.gridTemplateRows = `repeat(${s.rows}, 1fr)`;

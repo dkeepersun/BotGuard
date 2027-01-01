@@ -117,6 +117,7 @@ func cleanClientHints(ua, platform, mobile string) string {
 // carries it back on solve but can neither read nor change it.
 type sealedState struct {
 	X       int            `json:"x,omitempty"`
+	XF      float64        `json:"xf,omitempty"`
 	Targets []click.Target `json:"t,omitempty"`
 	// Swap is the jigsaw answer: the two swapped tiles.
 	Swap []int `json:"w,omitempty"`
@@ -142,6 +143,13 @@ type sealedState struct {
 	Lang        string `json:"m,omitempty"`
 	IssuedMs    int64  `json:"i,omitempty"`
 	IntentHash  string `json:"h,omitempty"`
+}
+
+func (s sealedState) answerX() float64 {
+	if s.XF > 0 {
+		return s.XF
+	}
+	return float64(s.X)
 }
 
 type gridState struct {
@@ -920,7 +928,9 @@ func populateRender(out *IssueOutput, state *sealedState, puzzle any, lang strin
 		out.Slider = &SliderRender{Width: slider.Width, Height: slider.Height, Background: pz.Background,
 			Piece: pz.Piece, PieceY: pz.Y, PieceSize: slider.PieceSize}
 	case sliderorbit.Puzzle:
-		state.X = int(math.Round(pz.AnswerX()))
+		ax := pz.AnswerX()
+		state.X = int(math.Round(ax))
+		state.XF = math.Round(ax*100) / 100
 		out.Orbit = &OrbitRender{
 			Width: sliderorbit.Width, Height: sliderorbit.Height,
 			Background: pz.Background, Piece: pz.Piece,
@@ -929,7 +939,9 @@ func populateRender(out *IssueOutput, state *sealedState, puzzle any, lang strin
 			Theta0: pz.Theta0, Omega: pz.Omega,
 		}
 	case rotate.Puzzle:
-		state.X = int(math.Round(pz.AnswerX()))
+		ax := pz.AnswerX()
+		state.X = int(math.Round(ax))
+		state.XF = math.Round(ax*100) / 100
 		out.Rotate = &RotateRender{Width: rotate.Width, Height: rotate.Height, Background: pz.Background,
 			Disc: pz.Disc, CX: pz.CX, CY: pz.CY, Radius: pz.Radius, Track: rotate.Track}
 	case jigsaw.Puzzle:
@@ -1294,14 +1306,14 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	}
 	if domain.DragKind(p.Kind) {
 		// Rotate reuses the slider drag: the drag distance maps to the angle.
-		tolerance := g.Settings.SliderTolerance
+		tolerance := float64(g.Settings.SliderTolerance)
 		switch p.Kind {
 		case domain.KindRotate:
-			tolerance = rotate.ToleranceX(float64(g.Settings.RotateToleranceDegrees))
+			tolerance = float64(rotate.ToleranceX(float64(g.Settings.RotateToleranceDegrees)))
 		case domain.KindSliderOrbit:
-			tolerance = max(tolerance, int(sliderorbit.Tolerance))
+			tolerance = max(tolerance, sliderorbit.Tolerance)
 		}
-		if reason := slider.Check(float64(state.X), in.Answer.X, tolerance, points, input); reason != "" {
+		if reason := slider.Check(state.answerX(), in.Answer.X, tolerance, points, input); reason != "" {
 			// One public code for every failure; the specific reason stays in our logs.
 			logx.WithContext(ctx).Infof("%s rejected: %s (app %d, %s)", p.Kind, reason, app.ID, input)
 			return nil, origin, fail(errx.ErrAnswerInvalid)
