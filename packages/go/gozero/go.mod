@@ -2,7 +2,7 @@ module github.com/dkeepersun/BotGuard/packages/go/gozero
 
 go 1.22
 
-require github.com/dkeepersun/BotGuard/packages/go v0.2.0
+require github.com/dkeepersun/BotGuard/packages/go v0.4.0
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -47,4 +47,3 @@ require (
 	google.golang.org/protobuf v1.31.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
-
