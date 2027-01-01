@@ -215,3 +215,12 @@ func TestHybridPopFast(t *testing.T) {
 		t.Fatalf("hybrid_pop too slow: %v", best)
 	}
 }
+
+func TestHybridPopPlacementReliability(t *testing.T) {
+	// Regression check for diagonal 2-center deadlock (e.g. seed 281 before tuple restart).
+	for seed := uint64(1); seed <= 350; seed++ {
+		if _, err := Generate(rand.New(rand.NewPCG(seed, 101)), imagegen.Source{}); err != nil {
+			t.Fatalf("seed %d failed placement: %v", seed, err)
+		}
+	}
+}

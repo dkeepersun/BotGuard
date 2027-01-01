@@ -16,7 +16,7 @@ import (
 
 func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 	seenSingle, seenSemantic := false, false
-	lapPeakHits := 0
+	lapPeakHits, minVarHits, lag2Hits := 0, 0, 0
 	maxBytes := 0
 	totalBytes := 0
 	const trials = 60
@@ -71,8 +71,8 @@ func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(raw) >= 85*1024 {
-			t.Fatalf("seed %d: raw JPEG %d bytes >= 85 KB budget", seed, len(raw))
+		if len(raw) >= 80*1024 || len(raw) >= 85*1024 {
+			t.Fatalf("seed %d: raw JPEG %d bytes >= 80 KB target (< 85 KB cap)", seed, len(raw))
 		}
 		if len(raw) > maxBytes {
 			maxBytes = len(raw)
@@ -86,11 +86,13 @@ func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 			t.Fatalf("sprite sheet bounds: %v", img.Bounds())
 		}
 
-		var luma0 [Height][Width]float64
+		var luma0, luma2 [Height][Width]float64
 		for y := range Height {
 			for x := range Width {
 				r0, g0, b0, _ := img.At(x, y).RGBA()
 				luma0[y][x] = 0.299*float64(r0>>8) + 0.587*float64(g0>>8) + 0.114*float64(b0>>8)
+				r2, g2, b2, _ := img.At(x, 2*Height+y).RGBA()
+				luma2[y][x] = 0.299*float64(r2>>8) + 0.587*float64(g2>>8) + 0.114*float64(b2>>8)
 			}
 		}
 
@@ -152,16 +154,22 @@ func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 			t.Fatalf("seed %d: expected sheared background drift defeating frame-diff, got %.2f", seed, bgTemporalDiff/float64(outN))
 		}
 
-		// Adversarial single-frame 28×28 Laplacian energy peak detector across the
-		// canvas must perform at random chance (no silhouette boundary spike).
+		// Adversarial single-frame 28×28 Laplacian energy peak AND minimum-variance
+		// detectors across the canvas must perform at random chance (no boundary
+		// spike and no interior low-variance sinkhole).
 		bestLap := -1.0
-		var bx, by float64
+		bestMinVar := math.Inf(1)
+		var bx, by, mvx, mvy float64
 		for cy := 16; cy <= Height-16; cy += 4 {
 			for cx := 16; cx <= Width-16; cx += 4 {
-				var lapE float64
+				var lapE, s, sq float64
+				n := 0
 				for dy := -14; dy <= 14; dy += 2 {
 					for dx := -14; dx <= 14; dx += 2 {
 						c := luma0[cy+dy][cx+dx]
+						s += c
+						sq += c * c
+						n++
 						lap := 4*c - luma0[cy+dy][cx+dx-1] - luma0[cy+dy][cx+dx+1] -
 							luma0[cy+dy-1][cx+dx] - luma0[cy+dy+1][cx+dx]
 						lapE += lap * lap
@@ -171,19 +179,64 @@ func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 					bestLap = lapE
 					bx, by = float64(cx), float64(cy)
 				}
+				mean := s / float64(n)
+				variance := sq/float64(n) - mean*mean
+				if variance < bestMinVar {
+					bestMinVar = variance
+					mvx, mvy = float64(cx), float64(cy)
+				}
 			}
 		}
 		if math.Hypot(bx-tg.X, by-tg.Y) <= tg.R {
 			lapPeakHits++
 		}
+		if math.Hypot(mvx-tg.X, mvy-tg.Y) <= tg.R {
+			minVarHits++
+		}
+
+		// Adversarial 2-frame lagged positive block-matching check (Frame 0 -> Frame 2):
+		// verifies background drifts coherently without contrast-inverting boiling.
+		bestSAD := math.Inf(1)
+		var sbx, sby float64
+		for cy := 22; cy <= Height-22; cy += 8 {
+			for cx := 22; cx <= Width-22; cx += 8 {
+				minPatch := math.Inf(1)
+				for shY := -9; shY <= 9; shY += 3 {
+					for shX := -9; shX <= 9; shX += 3 {
+						var sad float64
+						for dy := -9; dy <= 9; dy += 3 {
+							for dx := -9; dx <= 9; dx += 3 {
+								sad += math.Abs(luma0[cy+dy][cx+dx] - luma2[cy+dy+shY][cx+dx+shX])
+							}
+						}
+						if sad < minPatch {
+							minPatch = sad
+						}
+					}
+				}
+				if minPatch < bestSAD {
+					bestSAD = minPatch
+					sbx, sby = float64(cx), float64(cy)
+				}
+			}
+		}
+		if math.Hypot(sbx-tg.X, sby-tg.Y) <= tg.R {
+			lag2Hits++
+		}
 	}
-	t.Logf("motion JPEG size across %d seeds: avg=%.1f KB max=%.1f KB, lapPeakHits=%d/%d",
-		trials, float64(totalBytes)/float64(trials)/1024.0, float64(maxBytes)/1024.0, lapPeakHits, trials)
+	t.Logf("motion JPEG size across %d seeds: avg=%.1f KB max=%.1f KB, lapPeakHits=%d/%d minVarHits=%d/%d lag2Hits=%d/%d",
+		trials, float64(totalBytes)/float64(trials)/1024.0, float64(maxBytes)/1024.0, lapPeakHits, trials, minVarHits, trials, lag2Hits, trials)
 	if !seenSingle || !seenSemantic {
 		t.Fatalf("expected both Sub-mode A and Sub-mode B across %d seeds: single=%v semantic=%v", trials, seenSingle, seenSemantic)
 	}
 	if lapPeakHits > 7 {
 		t.Fatalf("single-frame Laplacian peak detector hit %d/%d puzzles (expected <= 7)", lapPeakHits, trials)
+	}
+	if minVarHits > 11 {
+		t.Fatalf("single-frame minimum-variance detector hit %d/%d puzzles (expected <= 11)", minVarHits, trials)
+	}
+	if lag2Hits > 11 {
+		t.Fatalf("2-frame lagged block-matching detector hit %d/%d puzzles (expected <= 11)", lag2Hits, trials)
 	}
 }
 

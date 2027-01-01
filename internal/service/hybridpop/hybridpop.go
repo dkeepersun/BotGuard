@@ -7,7 +7,7 @@
 //  2. Six to eight razor-sharp high-contrast fine-line decoy icons on top that
 //     monopolize Canny/Sobel edge gradients and VLM patch attention; and
 //  3. Across open background regions clear of decoy centers, smooth Gaussian-
-//     blurred (~60 px, zero sharp edge gradient) luminance + blue-yellow
+//     blurred (~68 px, zero sharp edge gradient) luminance + blue-yellow
 //     (deuteranopia/protanopia-safe) giant silhouettes — only one of which
 //     matches the upright PromptImage reference.
 package hybridpop
@@ -31,7 +31,7 @@ const (
 	Width      = 320
 	Height     = 200
 	PromptSize = 52
-	giantRad   = 35.0 // ~70 px diameter solid giant target silhouette
+	giantRad   = 34.5 // ~69 px diameter solid giant target silhouette
 	hitRad     = 29.5 // π·29.5² / (320·200) = 4.27% (< 5.5% blind-guess area)
 )
 
@@ -57,20 +57,21 @@ var (
 		return pts
 	}()
 	boltPoly = [][2]float64{
-		{0.22, -0.95}, {-0.58, 0.08}, {-0.04, 0.08},
-		{-0.22, 0.95}, {0.58, -0.08}, {0.04, -0.08}, {0.22, -0.95},
+		{0.30, -0.94}, {-0.64, 0.10}, {-0.14, 0.10},
+		{-0.30, 0.94}, {0.64, -0.10}, {0.14, -0.10}, {0.30, -0.94},
 	}
 	crownPoly = [][2]float64{
 		{-0.78, 0.72}, {-0.96, -0.58}, {-0.38, 0.24},
 		{0.00, -0.84}, {0.38, 0.24}, {0.96, -0.58}, {0.78, 0.72}, {-0.78, 0.72},
 	}
-	housePoly = [][2]float64{
-		{0.0, -0.92}, {1.00, -0.06}, {0.56, -0.06}, {0.56, 0.84},
-		{-0.56, 0.84}, {-0.56, -0.06}, {-1.00, -0.06}, {0.0, -0.92},
+	houseOuterPoly = [][2]float64{
+		{0.0, -0.90}, {1.00, -0.04}, {0.64, -0.04}, {0.64, 0.84},
+		{0.22, 0.84}, {0.22, 0.20}, {-0.22, 0.20}, {-0.22, 0.84},
+		{-0.64, 0.84}, {-0.64, -0.04}, {-1.00, -0.04}, {0.0, -0.90},
 	}
 	arrowPoly = [][2]float64{
-		{0.0, -0.95}, {0.92, 0.04}, {0.30, -0.10}, {0.30, 0.88},
-		{-0.30, 0.88}, {-0.30, -0.10}, {-0.92, 0.04}, {0.0, -0.95},
+		{0.0, -0.95}, {0.92, 0.06}, {0.27, -0.12}, {0.27, 0.88},
+		{-0.27, 0.88}, {-0.27, -0.12}, {-0.92, 0.06}, {0.0, -0.95},
 	}
 	heartWire = func() [][2]float64 {
 		const n = 28
@@ -146,8 +147,8 @@ var catalog = []shapeDef{
 	{
 		name:   "house",
 		symDeg: 360,
-		inside: func(ux, uy float64) bool { return imagegen.InPolygon(ux, uy, housePoly[:7]) },
-		wire:   [][][2]float64{housePoly},
+		inside: func(ux, uy float64) bool { return imagegen.InPolygon(ux, uy, houseOuterPoly[:11]) },
+		wire:   [][][2]float64{houseOuterPoly},
 	},
 	{
 		name:   "arrow",
@@ -235,7 +236,7 @@ func renderPromptIcon(r *rand.Rand, shapeIdx int) (string, error) {
 	tilt := (r.Float64()*2 - 1) * 0.05
 	cosT, sinT := math.Cos(tilt), math.Sin(tilt)
 	const half = float64(PromptSize) / 2
-	const rad = 14.0 // ~2.5× scale decoupling against canvas giantRad = 35.0
+	const rad = 14.2 // ~2.4× scale decoupling against canvas giantRad = 34.5
 	inside := catalog[shapeIdx].inside
 
 	for y := 2; y < PromptSize-2; y++ {
@@ -312,8 +313,8 @@ func antiCorrelationTilt(r *rand.Rand, shapeIdx int) float64 {
 func shapeFillGain(shapeIdx int) float64 {
 	switch catalog[shapeIdx].name {
 	case "bolt", "moon":
-		return 1.30
-	case "arrow", "star", "cross":
+		return 1.24
+	case "arrow", "star", "cross", "house":
 		return 1.12
 	default:
 		return 0.96
@@ -360,30 +361,44 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	targetShape := perm[0]
 
 	// Place 1 giant low-frequency target silhouette + 2 well-separated non-target
-	// low-frequency distractor silhouettes across the canvas.
-	const margin = 42.0
+	// low-frequency distractor silhouettes across the canvas (with tuple restart
+	// so diagonal 2-center configurations never deadlock the 3rd silhouette).
+	const margin = 43.0
 	var centers [3][2]float64
 	placedGiants := 0
-	for i := range 3 {
+	for outer := range 24 {
+		placedGiants = 0
 		minSep := 80.0
-		for attempt := range 200 {
-			if attempt == 130 {
-				minSep = 74.0
-			}
-			cx := margin + r.Float64()*(Width-2*margin)
-			cy := margin + r.Float64()*(Height-2*margin)
-			ok := true
-			for k := range placedGiants {
-				if math.Hypot(cx-centers[k][0], cy-centers[k][1]) < minSep {
-					ok = false
+		if outer >= 12 {
+			minSep = 74.0
+		}
+		for i := range 3 {
+			for attempt := range 80 {
+				sep := minSep
+				if attempt >= 50 {
+					sep = min(sep, 73.0)
+				}
+				cx := margin + r.Float64()*(Width-2*margin)
+				cy := margin + r.Float64()*(Height-2*margin)
+				ok := true
+				for k := range placedGiants {
+					if math.Hypot(cx-centers[k][0], cy-centers[k][1]) < sep {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					centers[i] = [2]float64{cx, cy}
+					placedGiants++
 					break
 				}
 			}
-			if ok {
-				centers[i] = [2]float64{cx, cy}
-				placedGiants++
+			if placedGiants <= i {
 				break
 			}
+		}
+		if placedGiants == 3 {
+			break
 		}
 	}
 	if placedGiants < 3 {
@@ -473,7 +488,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			jitL := float64(int((q>>20)&31)-15) * 0.85
 			jitBY := float64(int((q>>26)&31)-15) * 0.70
 
-			baseL := 146.0 + clL + checkerL + jitL + eL*42.0
+			baseL := 146.0 + clL + checkerL + jitL + eL*38.0
 			by := clBY + checkerBY + jitBY + eBY*48.0
 			cr := baseL + by
 			cg := baseL + by*0.72

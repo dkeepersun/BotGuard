@@ -4,8 +4,8 @@
 // Each puzzle is a 12-frame periodic loop at 20 FPS encoded as a 224×1680
 // vertical YCbCr 4:2:0 JPEG sprite sheet (< 65 KB, single-frame stage 224×140,
 // targets = 1). A unified full-canvas Venetian-blind grille (period P = 8 px,
-// ~72% opaque medium-dark slate-blue slats with smooth 16–26 px same-palette
-// woodgrain/colour bands and soft light-gray Y ≈ 207 slits, zero discrete
+// ~73.5% opaque medium-dark slate-blue slats with smooth 16–22 px same-palette
+// woodgrain/colour bands and soft light-gray Y ≈ 214 slits, zero discrete
 // candidate window boxes) sweeps backward seamlessly (-4P per 12-frame loop).
 // Behind the blind, 3 bold high-saturation icons (diameter ~43 px, spanning >5
 // slits simultaneously with zero aspect distortion) glide smoothly at harmonic
@@ -36,8 +36,8 @@ const (
 	Frames     = 12
 	FPS        = 20
 	PromptSize = 52
-	slitPeriod = 8.0
-	slitClear  = 2.0
+	slitPeriod = 9.2
+	slitClear  = 2.3
 	iconRad    = 21.5 // ~43 px diameter, spans > 5 slits simultaneously
 	hitRad     = 24.5 // covers ±(13..15) px harmonic=1 glide envelope around visual center
 )
@@ -174,15 +174,15 @@ func buildBackIcons(r *rand.Rand, count int, slitAngle float64) ([]backIcon, [][
 		paletteYCbCr[i] = [3]uint8{yy, cb, cr}
 	}
 
-	const marginX = 35.0
-	const marginY = 33.0
+	const marginX = 40.0
+	const marginY = 35.0
 	icons := make([]backIcon, 0, count)
 	for i := range count {
 		placed := false
-		minSep := 60.0
+		minSep := 57.0
 		for attempt := range 180 {
 			if attempt == 110 {
-				minSep = 55.0
+				minSep = 52.0
 			}
 			cx := marginX + r.Float64()*(Width-2*marginX)
 			cy := marginY + r.Float64()*(Height-2*marginY)
@@ -344,13 +344,12 @@ var (
 )
 
 // fillSlatTile populates a 256×256 YCbCr opaque slat texture with smooth
-// macro-scale (16–26 px) woodgrain and same-palette soft colour bands in
-// calm medium-dark gray-blue luminance (Y ≈ 80..108) with zero pixel-level
-// confetti noise, slashing JPEG DCT entropy while keeping single-frame chroma
-// probes anchored on slat colour bands.
-func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8, uPhase0, vPhase0, avoidU, avoidV float64) {
-	const grid = 8 // 256 / 8 = 32 px period (~16–26 px smooth macro patches)
-	baseY := 102.0 + r.Float64()*4.0
+// along-slat (~18–26 px scale) woodgrain and soft muted same-palette bands in
+// calm medium-dark slate-blue luminance (Y ≈ 83..107) with zero pixel-level
+// confetti noise and zero icon-position conditioning (0 bits of target leak).
+func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8, uPhase0, vPhase0 float64) {
+	const grid = 8 // 256 / 8 = 32 px grid; single-node cosine bell has ~18–24 px FWHM
+	baseY := 100.0 + r.Float64()*4.0
 	const baseCb = 135.0
 	const baseCr = 123.0
 
@@ -358,23 +357,26 @@ func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8, uPhase0, vPhas
 	nPal := len(palette)
 	for gy := range grid {
 		for gx := range grid {
-			ny := baseY + (r.Float64()*2-1)*3.0
+			ny := baseY + (r.Float64()*2-1)*3.5
 			ncb, ncr := baseCb, baseCr
-			// Keep the slat zone directly over the target calm slate gray-blue
-			// for effortless human chromatic pop-out while tinting surrounding slats.
 			px := float64(gx)*32.0 + 16.0
 			py := float64(gy)*32.0 + 16.0
-			du := math.Abs(px - avoidU)
-			if du > 128 {
-				du = 256 - du
-			}
-			dv := math.Abs(py - avoidV)
-			if dv > 128 {
-				dv = 256 - dv
-			}
-			if math.Hypot(du, dv) > 46.0 && r.Float64() < 0.55 {
+			sx := math.Mod(px-uPhase0+512.0, 256.0)
+			sy := math.Mod(py-vPhase0+512.0, 256.0)
+			// Keep the central icon stage calm slate-blue with soft muted woodgrain
+			// tints (w = 0.14..0.24) so all 3 gliding icons read with crystal clarity,
+			// while outer trim slats carry richer painted woodgrain accents.
+			inCenter := sx >= 34.0 && sx <= Width-34.0 && sy >= 30.0 && sy <= Height-30.0
+			if inCenter {
+				if r.Float64() < 0.55 {
+					col := palette[r.IntN(nPal)]
+					w := 0.13 + r.Float64()*0.11
+					ncb = baseCb*(1-w) + float64(col[1])*w
+					ncr = baseCr*(1-w) + float64(col[2])*w
+				}
+			} else if sx <= Width+12.0 && sy <= Height+12.0 && r.Float64() < 0.65 {
 				col := palette[r.IntN(nPal)]
-				w := 0.16 + r.Float64()*0.14
+				w := 0.24 + r.Float64()*0.14
 				ncb = baseCb*(1-w) + float64(col[1])*w
 				ncr = baseCr*(1-w) + float64(col[2])*w
 			}
@@ -383,47 +385,34 @@ func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8, uPhase0, vPhas
 			nodeCr[gy][gx] = ncr
 		}
 	}
-	// Stamp 3 broad (~22–26 px) smooth same-palette bands inside the visible stage
-	// clear of the target icon so 20×20 single-frame chroma and multi-frame
-	// slat-to-slit contrast peaks land on opaque slat bands.
-	for b := range 3 {
+
+	// Place 2 compact (~22×26 px) painted slat woodgrain accents in diagonal
+	// outer window corners (100% target-independent, never obscuring central icons).
+	corners := [4][2]float64{{20, 20}, {Width - 20, 20}, {20, Height - 20}, {Width - 20, Height - 20}}
+	c0 := r.IntN(4)
+	for b := range 2 {
+		pt := corners[(c0+b*2)&3]
+		cx := int(math.Round((math.Mod(uPhase0+pt[0], 256.0)-16.0)/32.0)+grid) & (grid - 1)
+		cy := int(math.Round((math.Mod(vPhase0+pt[1], 256.0)-16.0)/32.0)+grid) & (grid - 1)
 		col := palette[b%nPal]
-		cx, cy := r.IntN(7), r.IntN(5)
-		for range 40 {
-			sx := 24.0 + r.Float64()*(Width-48.0)
-			sy := 24.0 + r.Float64()*(Height-48.0)
-			tx := int(math.Floor(math.Mod(uPhase0+sx, 256.0)/32.0)) & 7
-			ty := int(math.Floor(math.Mod(vPhase0+sy, 256.0)/32.0)) & 7
-			px := float64(tx)*32.0 + 16.0
-			py := float64(ty)*32.0 + 16.0
-			du := math.Abs(px - avoidU)
-			if du > 128 {
-				du = 256 - du
-			}
-			dv := math.Abs(py - avoidV)
-			if dv > 128 {
-				dv = 256 - dv
-			}
-			if math.Hypot(du, dv) >= 64.0 {
-				cx, cy = tx, ty
-				break
-			}
+		nodeY[cy][cx] = 82.0
+		nodeCb[cy][cx] = baseCb*(1-0.90) + float64(col[1])*0.90
+		nodeCr[cy][cx] = baseCr*(1-0.90) + float64(col[2])*0.90
+		stepY := 1
+		if pt[1] > Height*0.5 {
+			stepY = -1
 		}
-		for dy := -1; dy <= 1; dy++ {
-			for dx := -1; dx <= 1; dx++ {
-				w := 0.62
-				if dx != 0 || dy != 0 {
-					w = 0.34
-				}
-				gy := (cy + dy + grid) & (grid - 1)
-				gx := (cx + dx + grid) & (grid - 1)
-				if dx == 0 && dy == 0 {
-					nodeY[gy][gx] = 82.0
-				}
-				nodeCb[gy][gx] = baseCb*(1-w) + float64(col[1])*w
-				nodeCr[gy][gx] = baseCr*(1-w) + float64(col[2])*w
-			}
+		gyIn := (cy + stepY + grid) & (grid - 1)
+		nodeY[gyIn][cx] = min(nodeY[gyIn][cx], 88.0)
+		nodeCb[gyIn][cx] = baseCb*(1-0.52) + float64(col[1])*0.52
+		nodeCr[gyIn][cx] = baseCr*(1-0.52) + float64(col[2])*0.52
+		stepX := 1
+		if pt[0] > Width*0.5 {
+			stepX = -1
 		}
+		gxIn := (cx + stepX + grid) & (grid - 1)
+		nodeCb[cy][gxIn] = baseCb*(1-0.42) + float64(col[1])*0.42
+		nodeCr[cy][gxIn] = baseCr*(1-0.42) + float64(col[2])*0.42
 	}
 
 	for v := range 256 {
@@ -447,7 +436,7 @@ func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8, uPhase0, vPhas
 			cbv := int(math.Round(bilerp(&nodeCb)))
 			crv := int(math.Round(bilerp(&nodeCr)))
 
-			tex.yPix[row+u] = uint8(max(84, min(108, yv)))
+			tex.yPix[row+u] = uint8(max(83, min(108, yv)))
 			tex.cbPix[row+u] = uint8(max(16, min(240, cbv)))
 			tex.crPix[row+u] = uint8(max(16, min(240, crv)))
 		}
@@ -455,15 +444,19 @@ func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8, uPhase0, vPhas
 }
 
 var slitAlphaLUT = func() (lut [256]int) {
-	// 256 entries across one 8.0 px slitPeriod: C-infinity raised-cosine power
-	// aperture reaches full 1.0 clarity at the slit peak (~28% FWHM clear slit,
-	// ~72% opaque Venetian-blind slat) with zero slope kinks so high-order 8×8
-	// DCT harmonics quantize to zero and 12-frame sprite sheets stay < 65 KB.
+	// 256 entries across one 8.8 px slitPeriod: clamped 2-harmonic cosine
+	// aperture keeps alpha == 0 across ~4.6 px of each 8.8 px period (~73% FWHM
+	// opaque slat, eliminating translucent ghost bleed-through across slats on
+	// single frames) while limiting DCT energy to the first 2 spatial harmonics
+	// so 12-frame sprite sheets stay strictly < 65 KB.
 	for i := range 256 {
 		ph := float64(i) / 256.0
-		c := 0.5 - 0.5*math.Cos(2*math.Pi*ph) // peak 1.0 at ph = 0.5
-		a := math.Pow(c, 2.40)
-		lut[i] = int(math.Round(a * 256.0))
+		a := 0.24 - 0.50*math.Cos(2*math.Pi*ph) + 0.26*math.Cos(4*math.Pi*ph)
+		if a <= 0 {
+			lut[i] = 0
+		} else {
+			lut[i] = min(256, int(math.Round(a*256.0)))
+		}
 	}
 	return
 }()
@@ -493,14 +486,12 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		return click.Puzzle{}, fmt.Errorf("slitscan: failed to place %d icons", iconCount)
 	}
 
-	uPhase0 := 64.0 + r.Float64()*32.0
+	uPhase0 := 64.0 + float64(r.IntN(8))*4.0
 	vPhase0 := 64.0 + r.Float64()*64.0
 
 	slatTile := slatTexPool.Get().(*slatTex)
 	defer slatTexPool.Put(slatTile)
-	avoidU := math.Mod(uPhase0+icons[0].x, 256.0)
-	avoidV := math.Mod(vPhase0+icons[0].y, 256.0)
-	fillSlatTile(r, slatTile, palette, uPhase0, vPhase0, avoidU, avoidV)
+	fillSlatTile(r, slatTile, palette, uPhase0, vPhase0)
 
 	sheet := sheetPool.Get().(*image.YCbCr)
 	defer sheetPool.Put(sheet)
@@ -516,10 +507,10 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	for f := range Frames {
 		yBase := f * Height
 		cBase := (f * Height) >> 1
-		// Reverse grille shift (-4P across 12 frames = -2.67 px/frame) wraps 100%
+		// Reverse grille shift (-3P across 12 frames = -2.20 px/frame) wraps 100%
 		// seamlessly from frame 11 -> frame 0 and ensures consecutive frames have
 		// disjoint slit apertures so |Frame1 - Frame0| peaks on slat bands.
-		slatShift := -float64(f) * (4.0 * slitPeriod / float64(Frames))
+		slatShift := -float64(f) * (3.0 * slitPeriod / float64(Frames))
 
 		var icX, icY [4]int
 		nIcons := len(icons)
@@ -542,7 +533,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			ip := int((u0*invP)*256.0 + bias)
 			iu := int(u0*256.0 + bias)
 			iv := int((vPhase0-0.5*sinA+fy*cosA)*256.0 + bias)
-			backY := uint8(207 - (y*2)/Height) // soft light-gray slit (Y ≈ 206..207)
+			backY := uint8(209 - (y*2)/Height) // soft light-gray slit (Y ≈ 208..209)
 
 			for x := range Width {
 				tIdx := (((iv >> 8) & 255) << 8) | ((iu >> 8) & 255)
@@ -597,8 +588,15 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	}
 
 	var jb bytes.Buffer
-	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 68 + r.IntN(3)}); err != nil {
+	q := 68 + r.IntN(3)
+	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: q}); err != nil {
 		return click.Puzzle{}, err
+	}
+	if jb.Len() >= 64*1024 {
+		jb.Reset()
+		if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 59}); err != nil {
+			return click.Puzzle{}, err
+		}
 	}
 	promptImg, err := renderPromptIcon(r, icons[0].shapeIdx)
 	if err != nil {

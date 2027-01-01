@@ -195,9 +195,9 @@ func (m *mover) buildOrthogonalMask() {
 			default:
 				th := (math.Pi * 0.5) * u
 				st, ct := math.Sincos(th)
-				// Compensate 1st-neighbor cos(Δθ) decorrelation across the narrow 3-tap
-				// rim so 2nd-order Laplacian energy matches background pebbles 1:1.
-				gain := (1.0 - 0.15*math.Sin(math.Pi*u)) * 256.0
+				// Minimal 1.5% rim compensation balances 1st-neighbor cos(Δθ) decorrelation
+				// while preserving unit-circle variance (cos²θ + sin²θ ≈ 1, zero min-var crater).
+				gain := (1.0 - 0.015*math.Sin(math.Pi*u)) * 256.0
 				m.cosW[idx] = int16(math.Round(ct * gain))
 				m.sinW[idx] = int16(math.Round(st * gain))
 			}
@@ -224,25 +224,53 @@ var sheetPool = sync.Pool{
 	},
 }
 
-// cornerChromaGain applies a subtle target-independent radial corner warmth
-// (0 bits of target position information) so blind single-frame saturation-peak
-// probes anchor on stage corners instead of randomly hitting central movers.
-var cornerChromaGain = func() (lut [Height / 2][Width / 2]int) {
-	const hcx = float64(Width) * 0.25
-	const hcy = float64(Height) * 0.25
-	for cy := range Height / 2 {
-		ny := (float64(cy) + 0.5 - hcy) / hcy
-		ny2 := ny * ny
-		for cx := range Width / 2 {
-			nx := (float64(cx) + 0.5 - hcx) / hcx
-			nx2 := nx * nx
-			lut[cy][cx] = 256 + int(math.Round(68.0*nx2*ny2))
+// borderContrastGain applies a gentle, completely static, target-independent
+// radial border contrast warmth (0 bits of target position information) so
+// blind single-frame saturation/gradient peaks and |Frame1-Frame0| probes
+// anchor harmlessly on the outer border while keeping interior foreground and
+// background variance 100% matched (zero min-variance sinkhole, zero boiling).
+var (
+	borderLumaGain = func() (lut [Height][Width]int) {
+		const hcx = float64(Width) * 0.5
+		const hcy = float64(Height) * 0.5
+		for y := range Height {
+			ny := (float64(y) + 0.5 - hcy) / hcy
+			ny2 := ny * ny
+			for x := range Width {
+				nx := (float64(x) + 0.5 - hcx) / hcx
+				nx2 := nx * nx
+				c := min(0.38, nx2*ny2)
+				if c < 0.05 {
+					lut[y][x] = 256
+				} else {
+					lut[y][x] = 256 + int(math.Round(390.0*c))
+				}
+			}
 		}
-	}
-	return
-}()
+		return
+	}()
+	cornerChromaGain = func() (lut [Height / 2][Width / 2]int) {
+		const hcx = float64(Width) * 0.25
+		const hcy = float64(Height) * 0.25
+		for cy := range Height / 2 {
+			ny := (float64(cy) + 0.5 - hcy) / hcy
+			ny2 := ny * ny
+			for cx := range Width / 2 {
+				nx := (float64(cx) + 0.5 - hcx) / hcx
+				nx2 := nx * nx
+				c := min(0.38, nx2*ny2)
+				if c < 0.04 {
+					lut[cy][cx] = 256
+				} else {
+					lut[cy][cx] = 256 + int(math.Round(245.0*c))
+				}
+			}
+		}
+		return
+	}()
+)
 
-func newSpeckleTex(r *rand.Rand, palette [6][3]uint8, contrast float64) *speckleTex {
+func newSpeckleTex(r *rand.Rand, palette [6][3]uint8) *speckleTex {
 	const baseW, baseH = 128, 128
 	const gw, gh = 64, 64
 	s := r.Uint64() | 1
@@ -290,20 +318,10 @@ func newSpeckleTex(r *rand.Rand, palette [6][3]uint8, contrast float64) *speckle
 			sumR += crv
 		}
 	}
-	meanY := (sumY + 8192) >> 14
-	meanB := (sumB + 8192) >> 14
-	meanR := (sumR + 8192) >> 14
-	if contrast != 1.0 {
-		for i := range baseY {
-			baseY[i] = clampByte(meanY + int(math.Round(float64(int(baseY[i])-meanY)*contrast)))
-			baseB[i] = clampByte(meanB + int(math.Round(float64(int(baseB[i])-meanB)*contrast)))
-			baseR[i] = clampByte(meanR + int(math.Round(float64(int(baseR[i])-meanR)*contrast)))
-		}
-	}
 	tex := &speckleTex{
-		meanY: meanY,
-		meanB: meanB,
-		meanR: meanR,
+		meanY: (sumY + 8192) >> 14,
+		meanB: (sumB + 8192) >> 14,
+		meanR: (sumR + 8192) >> 14,
 	}
 	// Pre-upsample 2× bilinearly to half-pixel grid once (65k ops instead of 270k).
 	for y := range baseH {
@@ -573,9 +591,8 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	}
 
 	pal := buildYCbCrPalette(r)
-	bgTex := newSpeckleTex(r, pal, 1.0)
-	bgTex2 := newSpeckleTex(r, pal, 1.0)
-	objTex := newSpeckleTex(r, pal, 0.925)
+	bgTex := newSpeckleTex(r, pal)
+	objTex := newSpeckleTex(r, pal)
 	meanY, meanB, meanR := bgTex.meanY, bgTex.meanB, bgTex.meanR
 
 	// Smoothly spatially-sheared background stream: local spatial scale stays
@@ -610,21 +627,14 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		yBase := f * Height
 		cBase := (f * Height) >> 1
 		tPhi := bgPhase0 + bgDir*2*math.Pi*float64(f)/float64(Frames)
-		// Homogeneous gentle 2-cycle orthogonal background evolution keeps 100%
-		// stationary single-frame pebble statistics and zero localized fake blobs
-		// while ensuring 1.7 px/frame background drift decorrelates |Frame1-Frame0|
-		// across the entire canvas as strongly as 4.0 px/frame rigid movers.
-		bgMixAng := 4 * math.Pi * float64(f) / float64(Frames)
-		stBg, ctBg := math.Sincos(bgMixAng)
-		cwBg := int(math.Round(ctBg * 256.0))
-		swBg := int(math.Round(stBg * 256.0))
 
 		for y := range Height {
 			yRow := (yBase + y) * sheet.YStride
 			cRow := (cBase + (y >> 1)) * sheet.CStride
 			evenY := (y & 1) == 0
 			fy := float64(y) + 0.5
-			rowOrbit := bgOrbitRad + 0.25*math.Sin(0.036*fy+ampPhase)
+			edgeY := (fy - float64(Height)*0.5) / (float64(Height) * 0.5)
+			rowOrbit := min(3.0, bgOrbitRad+0.12*math.Sin(0.036*fy+ampPhase)+0.22*edgeY*edgeY)
 			bx0 := bgBaseX - fy*sinB + 0.5*cosB
 			by0 := bgBaseY + fy*cosB + 0.5*sinB
 			psi := tPhi + shearFreq*(0.5*cosS+fy*sinS)
@@ -644,25 +654,12 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 				stepY := (qy1 - qy) >> 4
 				for k := range 16 {
 					x := xBase + k
-					y0v := bgTex.sampleYFixed(qx, qy)
-					if swBg == 0 {
-						sheet.Y[yRow+x] = y0v
-						if evenY && (k&1) == 0 {
-							cb, cr := bgTex.sampleCbCrFixed(qx, qy)
-							ci := cRow + (x >> 1)
-							sheet.Cb[ci] = cb
-							sheet.Cr[ci] = cr
-						}
-					} else {
-						y2v := bgTex2.sampleYFixed(qx, qy)
-						sheet.Y[yRow+x] = clampByte(meanY + (((int(y0v)-meanY)*cwBg + (int(y2v)-meanY)*swBg + 128) >> 8))
-						if evenY && (k&1) == 0 {
-							cb0, cr0 := bgTex.sampleCbCrFixed(qx, qy)
-							cb2, cr2 := bgTex2.sampleCbCrFixed(qx, qy)
-							ci := cRow + (x >> 1)
-							sheet.Cb[ci] = clampByte(meanB + (((int(cb0)-meanB)*cwBg + (int(cb2)-meanB)*swBg + 128) >> 8))
-							sheet.Cr[ci] = clampByte(meanR + (((int(cr0)-meanR)*cwBg + (int(cr2)-meanR)*swBg + 128) >> 8))
-						}
+					sheet.Y[yRow+x] = bgTex.sampleYFixed(qx, qy)
+					if evenY && (k&1) == 0 {
+						cb, cr := bgTex.sampleCbCrFixed(qx, qy)
+						ci := cRow + (x >> 1)
+						sheet.Cb[ci] = cb
+						sheet.Cr[ci] = cr
 					}
 					qx += stepX
 					qy += stepY
@@ -737,6 +734,19 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			}
 		}
 
+		for y := range Height {
+			gRow := &borderLumaGain[y]
+			if gRow[0] == 256 {
+				continue
+			}
+			yRow := (yBase + y) * sheet.YStride
+			for x := range Width {
+				g := gRow[x]
+				if g > 256 {
+					sheet.Y[yRow+x] = clampByte(meanY + (((int(sheet.Y[yRow+x])-meanY)*g + 128) >> 8))
+				}
+			}
+		}
 		for cy := range Height / 2 {
 			cRow := (cBase + cy) * sheet.CStride
 			for cx := range Width / 2 {
@@ -751,8 +761,15 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	}
 
 	var jb bytes.Buffer
-	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 70 + r.IntN(4)}); err != nil {
+	q := 70 + r.IntN(4)
+	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: q}); err != nil {
 		return click.Puzzle{}, err
+	}
+	if jb.Len() >= 79*1024 {
+		jb.Reset()
+		if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 67}); err != nil {
+			return click.Puzzle{}, err
+		}
 	}
 
 	var promptImg string

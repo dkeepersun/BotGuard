@@ -15,6 +15,16 @@ import (
 )
 
 func TestGenerateSlitScan(t *testing.T) {
+	opaqueCount := 0
+	for _, a := range slitAlphaLUT {
+		if a <= 4 {
+			opaqueCount++
+		}
+	}
+	if float64(opaqueCount)/float64(len(slitAlphaLUT)) < 0.45 {
+		t.Fatalf("slitAlphaLUT opaque slat fraction %.2f < 0.45 (single-frame ghost bleed risk)", float64(opaqueCount)/float64(len(slitAlphaLUT)))
+	}
+
 	maxBytes := 0
 	totalBytes := 0
 	const trials = 50
@@ -58,8 +68,8 @@ func TestGenerateSlitScan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(raw) >= 70*1024 {
-			t.Fatalf("seed %d: raw JPEG %d bytes >= 70 KB budget", seed, len(raw))
+		if len(raw) >= 65*1024 || len(raw) >= 70*1024 {
+			t.Fatalf("seed %d: raw JPEG %d bytes >= 65 KB target (< 70 KB cap)", seed, len(raw))
 		}
 		if len(raw) > maxBytes {
 			maxBytes = len(raw)
