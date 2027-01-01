@@ -93,8 +93,14 @@ func HandlerWithSealClock(name string, seal func() (bucket string, keyHex string
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Cross-Origin-Resource-Policy", "cross-origin")
 		h.Set("X-Content-Type-Options", "nosniff")
-		// Short cache: v1 changes in place for fixes, and signals.js rotates hourly.
-		h.Set("Cache-Control", "public, max-age=300")
+		// Short cache: static SDK modules cache for 300 s; hosted signals.js
+		// embeds server render timestamp ts for v2 60 s seal offset calibration,
+		// so cap its HTTP cache lifetime at 30 s (well within 60 s + skew).
+		if name == "signals.js" && seal != nil {
+			h.Set("Cache-Control", "public, max-age=30")
+		} else {
+			h.Set("Cache-Control", "public, max-age=300")
+		}
 		_, _ = w.Write(out)
 	}
 }

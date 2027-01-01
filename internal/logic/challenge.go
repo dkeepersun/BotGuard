@@ -1281,6 +1281,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if in.Signals != nil {
 		input = risk.NormalizePointer(in.Signals.PointerType)
 	}
+	rawInput := input
 	secLevel := domain.NormalizeSecurityLevel(policy.SecurityLevel)
 	// Touch and pen relax the mouse-only checks; when the widget was activated
 	// with mouse on a 2-in-1 laptop, record POINTER_MISMATCH (+15) and require
@@ -1356,7 +1357,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 			return nil, origin, errx.ErrChallengeInvalid
 		}
 		pz := grid.Puzzle{Width: gs.Width, Height: gs.Height, Rows: gs.Rows, Cols: gs.Cols, Answer: gs.Cells}
-		if reason := grid.Check(pz, in.Answer.Clicks, in.Answer.MovesBetween, input); reason != "" {
+		if reason := grid.CheckRound(pz, in.Answer.Clicks, in.Answer.MovesBetween, input, state.Round); reason != "" {
 			logx.WithContext(ctx).Infof("%s rejected: %s (app %d, %s)", p.Kind, reason, app.ID, input)
 			return nil, origin, fail(errx.ErrAnswerInvalid)
 		}
@@ -1399,7 +1400,9 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 
 	if !sealedOK && in.Signals != nil && g.Settings.UnsealedSignalsScore > 0 && !slices.Contains(state.Reasons, risk.ReasonUnsealedSignals) {
 		final = final.Add(risk.Assessment{Score: g.Settings.UnsealedSignalsScore, Reasons: []string{risk.ReasonUnsealedSignals}})
-		solveAnomalies = append(solveAnomalies, risk.ReasonUnsealedSignals)
+		if in.SignalsSealed == "" {
+			solveAnomalies = append(solveAnomalies, risk.ReasonUnsealedSignals)
+		}
 	}
 	if in.Signals != nil && in.Signals.UntrustedEvent && !slices.Contains(state.Reasons, risk.ReasonUntrustedEvent) {
 		final = final.Add(risk.Assessment{Score: risk.Weights[risk.ReasonUntrustedEvent], Reasons: []string{risk.ReasonUntrustedEvent}})
@@ -1420,8 +1423,12 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		if isJigsaw && slider.Smooth(trajectoryPoints(in.Answer.Trajectory)) {
 			markAnomaly(risk.ReasonTrajectorySmooth)
 		}
+		pauseInput := input
+		if rawInput == risk.PointerTouch {
+			pauseInput = risk.PointerTouch
+		}
 		if (domain.DragKind(p.Kind) || isJigsaw) && in.Answer != nil &&
-			slider.AgentReasoningPause(trajectoryPoints(in.Answer.Trajectory), in.Answer.FirstMoveMs, input) {
+			slider.AgentReasoningPause(trajectoryPoints(in.Answer.Trajectory), in.Answer.FirstMoveMs, pauseInput) {
 			markAnomaly(risk.ReasonAgentReasoningPause)
 		}
 	}
@@ -1461,6 +1468,9 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		markAnomaly(risk.ReasonSolveTooFast)
 	}
 	for _, r := range observed {
+		if slices.Contains(state.Reasons, r) {
+			continue
+		}
 		final = final.Add(risk.Assessment{Score: risk.Weights[r], Reasons: []string{r}})
 	}
 	if ipEffect != domain.ListAllow && final.Score >= max(90, riskHigh+15) {

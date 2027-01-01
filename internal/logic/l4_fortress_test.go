@@ -1046,3 +1046,155 @@ func TestL4Round2OneTapFastSolve2In1AndFortressFallbackQuota(t *testing.T) {
 		t.Fatalf("expected Round-2 520ms 1-Tap resting-cursor Tap-to-Click to pass, got %+v %v", r2Out, err)
 	}
 }
+
+func TestL4Round2SealExpiry2In1TouchDragAndRestingGrid(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+	h.g.Settings.UnsealedSignalsScore = 10
+
+	// 1. 30s cached /sdk/v1/signals.js (max-age=30 -> clockOffsetSec = -30s) still
+	// unseals cleanly within v2's 60s + skew window with zero UNSEALED_SIGNALS penalty.
+	cachedSeal := sealSignalsV2ForTest(t, h.g, *clean(), appA, "slide", "", h.clock.Unix()-30)
+	if _, ok := h.g.OpenSealedSignalsFor(cachedSeal, appA, "slide", ""); !ok {
+		t.Fatal("expected 30s-cached signals.js v2 seal to open cleanly within 60s window")
+	}
+
+	// 2. Fortress 2-in-1 laptop: activated with mouse, Round 1 (slider) solved by
+	// touchscreen after 2.4s reading (FirstMoveMs=2400, brisk 320ms curved finger drag),
+	// Round 2 (1-cell mirror grid) solved by resting mouse cursor (MovesBetween=[0])
+	// WITH natural v2 seal expiry on Round 2 (while Round 1 had a valid v2 seal!).
+	// Must pass Round 2 without AGENT_REASONING_PAUSE, TELEPORT, or Round-2 UNSEALED_SIGNALS
+	// rejection, and charge POINTER_MISMATCH (+15) + UnsealedSignalsScore (+10) = 25 (still low!).
+	h.apps.apps[appA].Actions["fort_2in1_grid"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeInteractive,
+		Kinds: []string{domain.KindSlider, domain.KindMirror}, Puzzles: 2, Difficulty: 16,
+		SecurityLevel: domain.SecurityFortress,
+	}
+	h.g.Grids = func(kind string) (grid.Puzzle, error) {
+		return grid.Puzzle{
+			Width: 320, Height: 200, Rows: 2, Cols: 4,
+			Image: "data:image/jpeg;base64,AA==", Prompt: "选出镜像翻转的图",
+			Answer: []int{2},
+		}, nil
+	}
+
+	issueSeal := sealSignalsV2ForTest(t, h.g, *clean(), appA, "fort_2in1_grid", "", h.clock.Unix())
+	ch1, _, err := h.g.Issue(ctx, IssueInput{
+		AppKey: appA, Action: "fort_2in1_grid", Origin: originA, ClientIP: h.ip,
+		Signals: clean(), SignalsSealed: issueSeal,
+	})
+	if err != nil || ch1.Kind != domain.KindSlider {
+		t.Fatalf("expected Round-1 slider on fortress action, got %+v %v", ch1, err)
+	}
+
+	// Brisk 320ms curved finger drag on touchscreen after 2400ms pre-drag visual inspection:
+	// would trigger slider.AgentReasoningPause if input were mistakenly treated as "mouse".
+	briskTouchDrag := [][3]float64{
+		{0, 0, 0}, {36, 26, 0.8}, {74, 58, 1.5}, {112, 91, 1.9},
+		{150, 118, 1.4}, {192, 136, 0.9}, {238, 145, 0.6}, {282, 149, 0.8}, {320, answerX, 0.7},
+	}
+	ns1, _ := pow.Solve(ch1.Algorithm, ch1.ChallengeID, ch1.Params)
+	h.clock = h.clock.Add(2800 * time.Millisecond)
+	r1Seal := sealSignalsV2ForTest(t, h.g, *touch(), appA, "fort_2in1_grid", ch1.ChallengeID, h.clock.Unix())
+	r1Out, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: ch1.Challenge, Nonces: ns1, Origin: originA, ClientIP: h.ip,
+		Answer: &SliderAnswer{
+			X:           answerX,
+			Trajectory:  briskTouchDrag,
+			FirstMoveMs: 2400,
+		},
+		Signals: touch(), SignalsSealed: r1Seal, StepUp: true,
+	})
+	if err != nil || !r1Out.StepUp || r1Out.Challenge == nil || r1Out.Challenge.Kind != domain.KindMirror {
+		t.Fatalf("expected Round-1 2-in-1 touch drag to step up to mirror, got %+v %v", r1Out, err)
+	}
+
+	// Round 2 (mirror 1-cell grid): solved by touch again (verifying POINTER_MISMATCH is NOT
+	// double-charged) OR resting cursor, with a naturally expired v2 seal + plaintext fallback!
+	ns2, _ := pow.Solve(r1Out.Challenge.Algorithm, r1Out.Challenge.ChallengeID, r1Out.Challenge.Params)
+	h.clock = h.clock.Add(1100 * time.Millisecond)
+	expiredR2Seal := sealSignalsV2ForTest(t, h.g, *touch(), appA, "fort_2in1_grid", r1Out.Challenge.ChallengeID, h.clock.Unix()-120)
+	r2Out, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: r1Out.Challenge.Challenge, Nonces: ns2, Origin: originA, ClientIP: h.ip,
+		Answer: &SliderAnswer{
+			Clicks:       [][3]float64{{520, 200, 50}}, // cell 2 on 2x4 320x200 grid
+			MovesBetween: []int{0},
+			DwellMs:      []float64{24},
+		},
+		Signals: touch(), SignalsSealed: expiredR2Seal, StepUp: true,
+	})
+	if err != nil || r2Out.Token == "" {
+		t.Fatalf("expected Round-2 expired-seal plaintext fallback + 2-in-1 touch to pass, got %+v %v", r2Out, err)
+	}
+	vOut, err := h.verify(r2Out.Token, "fort_2in1_grid", "r-fort-2in1-r2-seal-exp")
+	if err != nil || !vOut.Success || vOut.RiskLevel != risk.LevelLow ||
+		slices.Contains(vOut.RiskReasons, risk.ReasonAgentReasoningPause) ||
+		!slices.Contains(vOut.RiskReasons, risk.ReasonPointerMismatch) ||
+		!slices.Contains(vOut.RiskReasons, risk.ReasonUnsealedSignals) {
+		// Score must be 15 (POINTER_MISMATCH once) + 10 (UnsealedSignalsScore) = 25 < 30 (LevelLow);
+		// double-charging POINTER_MISMATCH would yield 40 (LevelMedium)!
+		t.Fatalf("unexpected verify outcome on 2-in-1 Round-2 fallback: %+v %v", vOut, err)
+	}
+
+	// 3. Round-2 1-cell mirror grid solved by resting mouse cursor (MovesBetween=[0]) passes,
+	// whereas stripping signals_sealed completely on Round 2 when state.Sealed=true still rejects!
+	issueSeal3 := sealSignalsV2ForTest(t, h.g, *clean(), appA, "fort_2in1_grid", "", h.clock.Unix())
+	ch3, _, err := h.g.Issue(ctx, IssueInput{
+		AppKey: appA, Action: "fort_2in1_grid", Origin: originA, ClientIP: h.ip,
+		Signals: clean(), SignalsSealed: issueSeal3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns3, _ := pow.Solve(ch3.Algorithm, ch3.ChallengeID, ch3.Params)
+	h.clock = h.clock.Add(1500 * time.Millisecond)
+	r1Seal3 := sealSignalsV2ForTest(t, h.g, *clean(), appA, "fort_2in1_grid", ch3.ChallengeID, h.clock.Unix())
+	step3, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: ch3.Challenge, Nonces: ns3, Origin: originA, ClientIP: h.ip,
+		Answer:  &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)},
+		Signals: clean(), SignalsSealed: r1Seal3, StepUp: true,
+	})
+	if err != nil || !step3.StepUp {
+		t.Fatalf("step3 round 1: %+v %v", step3, err)
+	}
+	ns3R2, _ := pow.Solve(step3.Challenge.Algorithm, step3.Challenge.ChallengeID, step3.Challenge.Params)
+	h.clock = h.clock.Add(1100 * time.Millisecond)
+	r2Seal3 := sealSignalsV2ForTest(t, h.g, *clean(), appA, "fort_2in1_grid", step3.Challenge.ChallengeID, h.clock.Unix())
+	r2MouseRest, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: step3.Challenge.Challenge, Nonces: ns3R2, Origin: originA, ClientIP: h.ip,
+		Answer: &SliderAnswer{
+			Clicks:       [][3]float64{{480, 200, 50}},
+			MovesBetween: []int{0}, // cursor already resting inside target cell 2!
+			DwellMs:      []float64{1.2},
+		},
+		Signals: clean(), SignalsSealed: r2Seal3, StepUp: true,
+	})
+	if err != nil || r2MouseRest.Token == "" {
+		t.Fatalf("expected Round-2 1-cell mirror resting mouse cursor to pass, got %+v %v", r2MouseRest, err)
+	}
+
+	// Stripping signals_sealed on Round 2 when Issue was sealed MUST hard-reject Round 2!
+	issueSeal4 := sealSignalsV2ForTest(t, h.g, *clean(), appA, "fort_2in1_grid", "", h.clock.Unix())
+	ch4, _, _ := h.g.Issue(ctx, IssueInput{
+		AppKey: appA, Action: "fort_2in1_grid", Origin: originA, ClientIP: h.ip,
+		Signals: clean(), SignalsSealed: issueSeal4,
+	})
+	ns4, _ := pow.Solve(ch4.Algorithm, ch4.ChallengeID, ch4.Params)
+	h.clock = h.clock.Add(1500 * time.Millisecond)
+	r1Seal4 := sealSignalsV2ForTest(t, h.g, *clean(), appA, "fort_2in1_grid", ch4.ChallengeID, h.clock.Unix())
+	step4, _, _ := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: ch4.Challenge, Nonces: ns4, Origin: originA, ClientIP: h.ip,
+		Answer:  &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)},
+		Signals: clean(), SignalsSealed: r1Seal4, StepUp: true,
+	})
+	ns4R2, _ := pow.Solve(step4.Challenge.Algorithm, step4.Challenge.ChallengeID, step4.Challenge.Params)
+	h.clock = h.clock.Add(1100 * time.Millisecond)
+	if _, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: step4.Challenge.Challenge, Nonces: ns4R2, Origin: originA, ClientIP: h.ip,
+		Answer:  &SliderAnswer{Clicks: [][3]float64{{480, 200, 50}}, MovesBetween: []int{4}},
+		Signals: clean(), SignalsSealed: "", StepUp: true, // stripped!
+	}); code(err) != "ANSWER_INVALID" {
+		t.Fatalf("expected stripped signals_sealed on Round 2 to reject ANSWER_INVALID, got %v", err)
+	}
+}

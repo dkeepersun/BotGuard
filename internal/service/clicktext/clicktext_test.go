@@ -203,7 +203,7 @@ func TestGenerateOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
-		if len(p.Targets) != 4 || strings.Contains(p.Prompt, target) || strings.Count(p.Prompt, "_") != 1 || utf8.RuneCountInString(p.Prompt) > 11 {
+		if len(p.Targets) != 4 || strings.Contains(p.Prompt, target) || strings.Count(p.Prompt, "_") != 1 || utf8.RuneCountInString(p.Prompt) > 12 {
 			t.Fatalf("seed %d: targets=%d prompt=%q target=%q", seed, len(p.Targets), p.Prompt, target)
 		}
 		for _, lang := range prompt.Langs {

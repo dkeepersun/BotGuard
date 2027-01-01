@@ -280,7 +280,7 @@ func orderPrompt(blankIdx int, target string) prompt.Text {
 			prompt.En:   "Identify and click the 4-character Chinese idiom in order",
 		}
 	case 2:
-		hint = fmt.Sprintf("%c%c_%c", rs[0], rs[1], rs[3])
+		hint = fmt.Sprintf("%c %c _ %c", rs[0], rs[1], rs[3])
 		return prompt.Text{
 			prompt.ZhCN: "按成语点：" + hint,
 			prompt.ZhTW: "按成語點：" + hint,

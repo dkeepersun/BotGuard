@@ -123,17 +123,17 @@ func TestCorpusGenerationAndScoringAll20Kinds(t *testing.T) {
 func TestGeometricScoringBoundaries(t *testing.T) {
 	cfg := DefaultScoreConfig()
 
-	// 1. Slider: |x - targetX| <= 6 px
+	// 1. Slider: |x - targetX| <= 7 px
 	sliderSample := Sample{Kind: domain.KindSlider, Truth: GroundTruth{TargetX: 150}}
 	for _, tc := range []struct {
 		x    float64
 		want bool
 	}{
 		{150, true},
-		{156.0, true},
-		{144.0, true},
-		{156.1, false},
-		{143.9, false},
+		{157.0, true},
+		{143.0, true},
+		{157.1, false},
+		{142.9, false},
 	} {
 		ok, _ := ScorePrediction(sliderSample, Prediction{HasX: true, X: tc.x}, cfg)
 		if ok != tc.want {

@@ -49,8 +49,8 @@ func TestHandlerHeaders(t *testing.T) {
 func TestHandlerWithSealInjectsSignalsConfigOnly(t *testing.T) {
 	plainW := httptest.NewRecorder()
 	Handler("signals.js")(plainW, httptest.NewRequest("GET", "/sdk/v1/signals.js", nil))
-	if !strings.Contains(plainW.Body.String(), "const SEAL_CONFIG = null;") {
-		t.Fatal("plain Handler must serve SEAL_CONFIG = null")
+	if !strings.Contains(plainW.Body.String(), "const SEAL_CONFIG = null;") || plainW.Header().Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("plain Handler must serve SEAL_CONFIG = null with max-age=300: %v", plainW.Header())
 	}
 
 	bucket, key := "497222", strings.Repeat("ab", 32)
@@ -59,7 +59,7 @@ func TestHandlerWithSealInjectsSignalsConfigOnly(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	h(w, httptest.NewRequest("GET", "/sdk/v1/signals.js", nil))
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "public, max-age=300" {
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "public, max-age=30" {
 		t.Fatalf("%d %v", w.Code, w.Header())
 	}
 	want := `const SEAL_CONFIG = {"bucket":"497222","key":"` + key + `","ts":1790000123};`
@@ -85,11 +85,11 @@ func TestHandlerWithSealInjectsSignalsConfigOnly(t *testing.T) {
 		t.Fatalf("rotated seal config missing: %s", w2.Body.String())
 	}
 
-	// Other files are untouched by HandlerWithSeal.
+	// Other files are untouched by HandlerWithSeal and keep 300 s public caching.
 	rawBot, _ := files.ReadFile("v1/botguard.js")
 	wb := httptest.NewRecorder()
 	HandlerWithSeal("botguard.js", func() (string, string) { return bucket, key })(wb, httptest.NewRequest("GET", "/sdk/v1/botguard.js", nil))
-	if !bytes.Equal(wb.Body.Bytes(), rawBot) {
-		t.Fatal("botguard.js modified by HandlerWithSeal")
+	if !bytes.Equal(wb.Body.Bytes(), rawBot) || wb.Header().Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("botguard.js modified or wrong cache header: %v", wb.Header())
 	}
 }

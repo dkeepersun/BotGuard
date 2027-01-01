@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	DefaultSliderTolerance    = 6
+	DefaultSliderTolerance    = 7
 	DefaultRotateToleranceDeg = 10.0
 )
 

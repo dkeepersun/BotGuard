@@ -50,6 +50,16 @@ func TestCheck(t *testing.T) {
 	if got := Check(p, long, nil, "mouse"); got != click.ReasonCount {
 		t.Errorf("too many clicks: %q", got)
 	}
+
+	// Single-cell grid (e.g. mirror): Round 1 requires pre-click mouse moves,
+	// whereas Round 2+ allows resting cursor (movesBetween=[0]) directly on cell.
+	oneCell := Puzzle{Width: 320, Height: 200, Rows: 2, Cols: 4, Answer: []int{2}}
+	if got := CheckRound(oneCell, [][3]float64{{900, 200, 50}}, []int{0}, "mouse", 1); got != click.ReasonTeleport {
+		t.Errorf("Round-1 1-cell grid resting cursor must reject TELEPORT, got %q", got)
+	}
+	if got := CheckRound(oneCell, [][3]float64{{900, 200, 50}}, []int{0}, "mouse", 2); got != "" {
+		t.Errorf("Round-2 1-cell grid resting cursor rejected: %q", got)
+	}
 }
 
 func makeGridPath(clicks [][3]float64, curvePx float64, decelerate bool) [][3]float64 {

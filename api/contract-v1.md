@@ -107,7 +107,7 @@ interactive 模式每次从列表随机选题；adaptive 模式中风险随机�
 
 ## GET /sdk/v1/{file}（浏览器组件脚本）
 
-gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`，对应易盾的 `load.min.js`）、`botguard.js`、`signals.js`、`solver.js`、`worker.js`。这些是公开文件，返回 `Access-Control-Allow-Origin: *`，因为模块脚本和跨域 Worker 导入都要求 CORS；`Cache-Control: public, max-age=300`。托管版 `signals.js` 会在响应中动态注入按小时轮换的单向派生封装密钥（`HKDF-SHA256`，不泄露 challenge 签名密钥），组件据此在 `/v1/challenges`（`v2` 含 60 秒签发时间窗防录制重放）与 `/v1/solutions`（`v2` 额外将 `challenge_id` 纳入 AES-GCM AAD，防止跨挑战移植信号封套）发送绑定 `(app_key, action)` 的 `signals_sealed`（替代明文 `signals`，同时向下兼容 `v1` 封套；npm 离线包或不支持 WebCrypto 的环境仍发 `signals`）。不兼容的改动发布到新的路径版本（`/sdk/v2/`）。
+gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`，对应易盾的 `load.min.js`）、`botguard.js`、`signals.js`、`solver.js`、`worker.js`。这些是公开文件，返回 `Access-Control-Allow-Origin: *`，因为模块脚本和跨域 Worker 导入都要求 CORS；静态模块返回 `Cache-Control: public, max-age=300`（托管版 `signals.js` 因内嵌服务端渲染时刻 `ts` 校准客户端时钟偏移以适配 `v2` 60 秒时间窗，返回 `Cache-Control: public, max-age=30`）。托管版 `signals.js` 会在响应中动态注入按小时轮换的单向派生封装密钥（`HKDF-SHA256`，不泄露 challenge 签名密钥，兼容 24 小时内长驻 SPA 页面），组件据此在 `/v1/challenges`（`v2` 含 60 秒签发时间窗防录制重放）与 `/v1/solutions`（`v2` 额外将 `challenge_id` 纳入 HMAC 认证域，防止跨挑战移植信号封套）同时发送绑定 `(app_key, action)` 的 `signals_sealed` 与解封降级兜底明文 `signals`。不兼容的改动发布到新的路径版本（`/sdk/v2/`）。
 
 ## GET /v1/ui?app_key=…（浏览器）
 
