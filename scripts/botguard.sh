@@ -29,7 +29,7 @@ UNIT_DIR=/etc/systemd/system
 RELEASE_BASE="${BOTGUARD_RELEASE_BASE:-https://github.com/dkeepersun/BotGuard/releases}"
 # 维护者可在此固定官方发布公钥（<key_id>:<base64>，多把用逗号分隔）；
 # 也可通过环境变量 BOTGUARD_RELEASE_PUBKEY 或 /etc/botguard/release-pubkey 配置。
-DEFAULT_RELEASE_PUBKEY=""
+DEFAULT_RELEASE_PUBKEY="rel2027:+Cow9yC+PZa9GTKjUCmddh5vm6M5bkzehi6x/NZzWwk="
 OS="$(uname -s)"
 # init 生成的配置和 SQLite 数据目录。Linux 是系统级安装；macOS 按当前用户安装，
 # 都放在程序目录里，服务注册为 launchd 的 LaunchAgent（登录后自动运行）。
@@ -580,12 +580,18 @@ sha256_check() {
 
 resolve_release_pubkey() {
   local kf content=""
+  if [[ "${BOTGUARD_RELEASE_PUBKEY:-}" == "none" ]]; then
+    return 0
+  fi
   if [[ -n "${BOTGUARD_RELEASE_PUBKEY:-}" ]]; then
     printf '%s' "$BOTGUARD_RELEASE_PUBKEY"
     return 0
   fi
   if [[ -r "$BOTGUARD_ENV_FILE" ]]; then
     content="$(env_value "$BOTGUARD_ENV_FILE" BOTGUARD_RELEASE_PUBKEY)"
+    if [[ "$content" == "none" ]]; then
+      return 0
+    fi
     if [[ -n "$content" ]]; then
       printf '%s' "$content"
       return 0
@@ -600,7 +606,9 @@ resolve_release_pubkey() {
       fi
     fi
   done
-  printf '%s' "$DEFAULT_RELEASE_PUBKEY"
+  if [[ "$RELEASE_BASE" == "https://github.com/dkeepersun/BotGuard/releases" ]]; then
+    printf '%s' "$DEFAULT_RELEASE_PUBKEY"
+  fi
 }
 
 resolve_require_signature() {
