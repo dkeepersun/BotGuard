@@ -33,11 +33,18 @@ func TestResolve(t *testing.T) {
 }
 
 func TestBucket(t *testing.T) {
-	if got := Bucket(netip.MustParseAddr("2001:db8:1:2:3:4:5:6")); got != "2001:db8:1:2::/64" {
-		t.Fatal(got)
+	for in, want := range map[string]string{
+		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::/64",
+		"192.0.2.1":            "192.0.2.1",
+		"::ffff:192.0.2.77":    "192.0.2.77",
+		"::ffff:203.0.113.99":  "203.0.113.99",
+	} {
+		if got := Bucket(netip.MustParseAddr(in)); got != want {
+			t.Fatalf("Bucket(%s) = %s, want %s", in, got, want)
+		}
 	}
-	if got := Bucket(netip.MustParseAddr("192.0.2.1")); got != "192.0.2.1" {
-		t.Fatal(got)
+	if got := Bucket(netip.Addr{}); got != "unknown" {
+		t.Fatalf("Bucket(invalid) = %s, want unknown", got)
 	}
 }
 

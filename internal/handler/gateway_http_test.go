@@ -499,8 +499,8 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 		t.Fatalf("expected only EXACT_IP_CHANGED on same-/24 /32 drift from untrusted peer: %d %v", status, reasons)
 	}
 
-	// Trusted proxy (10.0.0.2) forwards JA4 without ALPN + X-BG-ASN-Class: idc + HeadlessChrome Sec-CH-UA, and verify reports different /24!
-	reasons, status, _ = issueAndVerifyReasons("10.0.0.2:5000", "192.0.2.10", "t13d151600_8daaf6152771_b0da82dd1658", "idc", `"HeadlessChrome";v="140"`, "203.0.113.9", "r-trusted-fp")
+	// Trusted proxy (10.0.0.2) forwards JA4 without ALPN + structured X-BG-ASN-Class (>64 bytes) + HeadlessChrome Sec-CH-UA, and verify reports different /24!
+	reasons, status, _ = issueAndVerifyReasons("10.0.0.2:5000", "192.0.2.10", "t13d151600_8daaf6152771_b0da82dd1658", "asn=14061;org=DigitalOcean, LLC (New York Region 3);class=datacenter", `"HeadlessChrome";v="140"`, "203.0.113.9", "r-trusted-fp")
 	if status != 200 || !slices.Contains(reasons, risk.ReasonTLSUAMismatch) ||
 		!slices.Contains(reasons, risk.ReasonIDCNetwork) ||
 		!slices.Contains(reasons, risk.ReasonClientHintsMismatch) ||

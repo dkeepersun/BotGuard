@@ -68,7 +68,9 @@ func (l *RateLimiter) Allow(ctx context.Context, dimension, subject string, limi
 // as over.
 func (l *RateLimiter) Count(ctx context.Context, dimension, subject string, limit int, window time.Duration) (count int64, retryAfter int, err error) {
 	curKey, prevKey, now, end, sec, rem := l.window(dimension, subject, window)
-	if n, shadowEnd := l.shadow.get(curKey, now); n >= int64(limit) {
+	lim := int64(limit)
+	n, shadowEnd, gen := l.shadow.get(curKey, lim, now)
+	if n >= lim {
 		return n, int(shadowEnd - now), nil
 	}
 	res, err := l.rds.EvalCtx(ctx, rateCountScript, []string{curKey, prevKey})
@@ -83,9 +85,9 @@ func (l *RateLimiter) Count(ctx context.Context, dimension, subject string, limi
 	weighted := (prev*rem + sec - 1) / sec
 	count = cur + weighted
 	unblock := end
-	if count >= int64(limit) {
-		unblock = unblockEnd(now, end, sec, int64(limit), cur, prev)
-		l.shadow.observe(curKey, count, int64(limit), unblock, now)
+	if count >= lim {
+		unblock = unblockEnd(now, end, sec, lim, cur, prev)
+		l.shadow.observe(curKey, count, lim, unblock, now, gen)
 	}
 	return count, int(unblock - now), nil
 }
@@ -93,27 +95,54 @@ func (l *RateLimiter) Count(ctx context.Context, dimension, subject string, limi
 // Take counts one hit when under limit and returns the sliding-window count.
 // Rejected hits do not inflate the Redis bucket so flood traffic cannot starve
 // the next window. Once the count is over limit the hit may be answered from
-// the shadow, so callers must treat count > limit as over.
+// the shadow, so callers must treat count > limit as over. Monotonic counters
+// should use Allow/Take; counters paired with Refund across multiple replicas
+// should use Reserve instead so peer replicas never cache a pre-refund block.
 func (l *RateLimiter) Take(ctx context.Context, dimension, subject string, limit int, window time.Duration) (count int64, retryAfter int, err error) {
 	curKey, prevKey, now, end, sec, rem := l.window(dimension, subject, window)
-	if n, shadowEnd := l.shadow.get(curKey, now); n > int64(limit) {
+	lim := int64(limit)
+	n, shadowEnd, gen := l.shadow.get(curKey, lim, now)
+	if n > lim {
 		return n, int(shadowEnd - now), nil
 	}
-	res, err := l.rds.EvalCtx(ctx, rateTakeScript, []string{curKey, prevKey}, limit, sec, rem)
+	count, cur, prev, err := l.evalTake(ctx, curKey, prevKey, limit, sec, rem)
 	if err != nil {
 		return 0, 0, err
 	}
-	vals, err := parseRateTuple(res, 3)
+	unblock := end
+	if count >= lim {
+		unblock = unblockEnd(now, end, sec, lim, cur, prev)
+		l.shadow.observe(curKey, count, lim, unblock, now, gen)
+	}
+	return count, int(unblock - now), nil
+}
+
+// Reserve counts one refundable hit directly in Redis without consulting or
+// populating the per-process shadow, so a subsequent Refund on any replica is
+// immediately visible to all other replicas sharing Redis.
+func (l *RateLimiter) Reserve(ctx context.Context, dimension, subject string, limit int, window time.Duration) (count int64, retryAfter int, err error) {
+	curKey, prevKey, now, end, sec, rem := l.window(dimension, subject, window)
+	count, cur, prev, err := l.evalTake(ctx, curKey, prevKey, limit, sec, rem)
 	if err != nil {
 		return 0, 0, err
 	}
-	count, cur, prev := vals[0], vals[1], vals[2]
 	unblock := end
 	if count >= int64(limit) {
 		unblock = unblockEnd(now, end, sec, int64(limit), cur, prev)
-		l.shadow.observe(curKey, count, int64(limit), unblock, now)
 	}
 	return count, int(unblock - now), nil
+}
+
+func (l *RateLimiter) evalTake(ctx context.Context, curKey, prevKey string, limit int, sec, rem int64) (count, cur, prev int64, err error) {
+	res, err := l.rds.EvalCtx(ctx, rateTakeScript, []string{curKey, prevKey}, limit, sec, rem)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	vals, err := parseRateTuple(res, 3)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return vals[0], vals[1], vals[2], nil
 }
 
 func parseRateTuple(res any, want int) ([]int64, error) {
@@ -172,7 +201,7 @@ return 1
 func (l *RateLimiter) Refund(ctx context.Context, dimension, subject string, window time.Duration) error {
 	curKey, prevKey, _, _, _, _ := l.window(dimension, subject, window)
 	_, err := l.rds.EvalCtx(ctx, refundScript, []string{curKey, prevKey})
-	l.shadow.clear(curKey)
+	l.shadow.clear(curKey, prevKey)
 	return err
 }
 
@@ -196,11 +225,11 @@ const (
 )
 
 // rateShadow remembers the highest count Redis has returned for a window key,
-// for keys at or over their limit. A Redis counter only grows within its
-// window, so a shadow over the limit means Redis is over it too: answering
-// from the shadow never refuses a hit Redis would allow, however many
-// replicas share the counter. (If Redis loses its data mid-window, a subject
-// already over stays refused until the window ends.)
+// for monotonic keys at or over their limit. A monotonic Redis counter only
+// grows within its window, so a shadow over the limit means Redis is over it
+// too: answering from the shadow never refuses a hit Redis would allow,
+// however many replicas share the counter. (If Redis loses its data
+// mid-window, a subject already over stays refused until the window ends.)
 type rateShadow struct {
 	seed   maphash.Seed
 	shards [rateShadowShards]rateShadowShard
@@ -211,10 +240,13 @@ type rateShadowShard struct {
 	entries map[string]rateShadowEntry
 	// swept is the Unix second of the last purge of ended windows.
 	swept int64
+	// gen increments on Refund so an in-flight Redis read started before a
+	// refund never writes a stale pre-refund count back into the shadow.
+	gen uint64
 }
 
 type rateShadowEntry struct {
-	count, end int64
+	count, limit, end int64
 }
 
 func newRateShadow() *rateShadow {
@@ -229,39 +261,47 @@ func (s *rateShadow) shard(key string) *rateShadowShard {
 	return &s.shards[maphash.String(s.seed, key)%rateShadowShards]
 }
 
-// get returns the remembered count and unblock timestamp for key, or (0, 0)
-// once its unblock time has passed.
-func (s *rateShadow) get(key string, now int64) (int64, int64) {
+// get returns the remembered count, unblock timestamp, and shard generation
+// for key at limit, or (0, 0, gen) when missing, computed for another limit,
+// or past its unblock time.
+func (s *rateShadow) get(key string, limit, now int64) (int64, int64, uint64) {
 	sh := s.shard(key)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	e, ok := sh.entries[key]
-	if !ok || e.end <= now {
-		return 0, 0
+	if !ok || e.limit != limit || e.end <= now {
+		return 0, 0, sh.gen
 	}
-	return e.count, e.end
+	return e.count, e.end, sh.gen
 }
 
-func (s *rateShadow) clear(key string) {
-	sh := s.shard(key)
-	sh.mu.Lock()
-	delete(sh.entries, key)
-	sh.mu.Unlock()
+func (s *rateShadow) clear(keys ...string) {
+	for _, key := range keys {
+		sh := s.shard(key)
+		sh.mu.Lock()
+		sh.gen++
+		delete(sh.entries, key)
+		sh.mu.Unlock()
+	}
 }
 
-// observe records a count Redis returned. Counts below limit are not kept:
-// the shadow is only consulted at or over the limit, and expires at end (the
-// exact second the sliding window drops below limit).
-func (s *rateShadow) observe(key string, count, limit, end, now int64) {
+// observe records a count Redis returned for limit when no Refund intervened
+// since gen was read. Counts below limit are not kept: the shadow is only
+// consulted at or over the limit, and expires at end (the exact second the
+// sliding window drops below limit).
+func (s *rateShadow) observe(key string, count, limit, end, now int64, gen uint64) {
 	if count < limit || end <= now {
 		return
 	}
 	sh := s.shard(key)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	if e, ok := sh.entries[key]; ok && e.end > now {
+	if sh.gen != gen {
+		return
+	}
+	if e, ok := sh.entries[key]; ok && e.limit == limit && e.end > now {
 		if count > e.count || (count == e.count && end > e.end) {
-			sh.entries[key] = rateShadowEntry{count: count, end: end}
+			sh.entries[key] = rateShadowEntry{count: count, limit: limit, end: end}
 		}
 		return
 	}
@@ -281,5 +321,5 @@ func (s *rateShadow) observe(key string, count, limit, end, now int64) {
 			return
 		}
 	}
-	sh.entries[key] = rateShadowEntry{count: count, end: end}
+	sh.entries[key] = rateShadowEntry{count: count, limit: limit, end: end}
 }

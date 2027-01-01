@@ -353,7 +353,7 @@ check(!str_contains((string) file_get_contents(__DIR__ . '/../src/Transport/Curl
 
 // Shared cross-language /v1/verify outcome contract fixtures.
 $outcomeSuite = json_decode((string) file_get_contents(__DIR__ . '/../../../api/fixtures/verify-outcomes-v1.json'), true);
-check(is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 33, 'verify-outcomes-v1.json loads (33 cases)');
+check(is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 36, 'verify-outcomes-v1.json loads (36 cases)');
 $fixtureReq = new VerifyRequest(
     $outcomeSuite['request']['app_key'],
     $outcomeSuite['request']['token'],

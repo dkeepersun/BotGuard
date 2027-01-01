@@ -180,8 +180,8 @@ func (g *Gateway) asnClass(r *http.Request) string {
 		return ""
 	}
 	cls := strings.TrimSpace(r.Header.Get(HeaderASNClass))
-	if len(cls) > 64 {
-		cls = cls[:64]
+	if len(cls) > 256 {
+		cls = cls[:256]
 	}
 	return cls
 }

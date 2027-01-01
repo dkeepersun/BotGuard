@@ -386,9 +386,55 @@ func TestExactIPBindingAndIntentRateLimiting(t *testing.T) {
 	if _, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_pay", Intent: ticket, Origin: originA, ClientIP: netip.MustParseAddr("203.0.113.99"), Signals: clean()}); code(err) != "RATE_LIMITED" {
 		t.Fatalf("expected 429 RATE_LIMITED when single intent_hash exceeds 3x per-minute limit across IPs, got %v", err)
 	}
+
+	// 4. IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) must unmap to their IPv4 /32
+	// bucket rather than collapsing into ::/64: distinct mapped IPv4s must not
+	// collide on RejectExactIPChange, and ::ffff:192.0.2.10 must match 192.0.2.10.
+	subjMap := "order:9999"
+	subjMapHash, _ := intent.HashSubject(subjMap)
+	ticketMap, err := intent.Sign(appA, keyA, []byte(secretA), "strict_pay", subjMap, 5*time.Minute, h.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mappedIP1 := netip.MustParseAddr("::ffff:192.0.2.10")
+	mappedIP2 := netip.MustParseAddr("::ffff:192.0.2.55")
+	chMap, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_pay", Intent: ticketMap, Origin: originA, ClientIP: mappedIP1, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nsMap, _ := pow.Solve(chMap.Algorithm, chMap.ChallengeID, chMap.Params)
+	solMap, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: chMap.Challenge, Nonces: nsMap, Origin: originA, ClientIP: ip1, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vMapDiff, err := h.verifyWithUserIP(solMap.Token, "strict_pay", "r-mapped-diff", mappedIP2, subjMapHash)
+	if err != nil || vMapDiff.Success || vMapDiff.Reason != repositoryReasonIPChanged() {
+		t.Fatalf("distinct IPv4-mapped IPv6 addresses must not collide on RejectExactIPChange: %+v %v", vMapDiff, err)
+	}
+	vMapSame, err := h.verifyWithUserIP(solMap.Token, "strict_pay", "r-mapped-same", mappedIP1, subjMapHash)
+	if err != nil || !vMapSame.Success {
+		t.Fatalf("::ffff:192.0.2.10 must match 192.0.2.10 on RejectExactIPChange: %+v %v", vMapSame, err)
+	}
 }
 
 func repositoryReasonIPChanged() string { return "VERIFY_IP_CHANGED" }
+
+func (h *harness) verifyWithUserIP(token, action, reqID string, userIP netip.Addr, intentHash string) (*VerifyOutput, error) {
+	bodyMap := map[string]string{"app_key": appA, "token": token, "action": action, "request_id": reqID, "client_ip": userIP.String()}
+	if intentHash != "" {
+		bodyMap["intent_hash"] = intentHash
+	}
+	raw, _ := json.Marshal(bodyMap)
+	ts := strconv.FormatInt(h.clock.Unix(), 10)
+	var nb [12]byte
+	_, _ = rand.Read(nb[:])
+	nonce := "nonce_" + hex.EncodeToString(nb[:])
+	sig := signVerifyTest(secretA, ts, nonce, raw)
+	return h.g.Verify(context.Background(), VerifyInput{
+		ClientIP: h.ip, SecretID: keyA, Timestamp: ts, Nonce: nonce, Signature: sig, Body: raw,
+		AppKey: appA, Token: token, Action: action, RequestID: reqID, UserIP: userIP, IntentHash: intentHash,
+	})
+}
 
 func (h *harness) verifyFull(token, action, reqID, clientIP, intentHash string) (*VerifyOutput, error) {
 	bodyMap := map[string]string{"app_key": appA, "token": token, "action": action, "request_id": reqID}

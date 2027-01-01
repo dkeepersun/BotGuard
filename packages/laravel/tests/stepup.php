@@ -195,7 +195,7 @@ final class RawFixtureTransport implements TransportInterface {
     }
 }
 $outcomeSuite = json_decode((string) file_get_contents(__DIR__ . '/../../../api/fixtures/verify-outcomes-v1.json'), true);
-$check('verify-outcomes-v1.json loads (33 cases)', is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 33);
+$check('verify-outcomes-v1.json loads (36 cases)', is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 36);
 $fReq = $outcomeSuite['request'];
 foreach ($outcomeSuite['cases'] as $tc) {
     $caseName = $tc['name'];

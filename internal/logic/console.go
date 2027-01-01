@@ -170,7 +170,7 @@ func loginSubjects(ip, username string) []loginSubject {
 func (c *Console) takeAttempt(ctx context.Context, subjects []loginSubject) error {
 	locked := false
 	for _, s := range subjects {
-		n, _, err := c.Limiter.Take(ctx, s.dim, s.subject, loginMaxFails, loginWindow)
+		n, _, err := c.Limiter.Reserve(ctx, s.dim, s.subject, loginMaxFails, loginWindow)
 		if err != nil {
 			return err
 		}

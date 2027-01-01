@@ -146,7 +146,7 @@ public final class BotGuardSdkTest {
         assertEquals("v1", suite.get("version"), "verify-outcomes-v1 version");
         assertTrue(suite.get("cases") instanceof List<?>, "cases must be list");
         List<?> cases = (List<?>) suite.get("cases");
-        assertTrue(cases.size() >= 32, "expected >= 32 verify outcome cases, got " + cases.size());
+        assertTrue(cases.size() >= 36, "expected >= 36 verify outcome cases, got " + cases.size());
 
         Map<String, Object> reqSpec = asMap(suite.get("request"));
         VerifyRequest verifyReq = VerifyRequest.builder(

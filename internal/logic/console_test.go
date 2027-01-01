@@ -287,6 +287,21 @@ func TestConsoleLoginRefundsSuccess(t *testing.T) {
 	for i := 0; i < loginMaxFails-1; i++ {
 		_, _ = c.Login(ctx, LoginInput{Username: "owner", Password: "nope", IP: "203.0.113.8"})
 	}
+	// Multi-replica check: while replica c holds the 10th slot in flight, a
+	// second admin-web replica b rejects a concurrent attempt; once c refunds,
+	// replica b must admit the legitimate admin without stale shadow lockout.
+	replicaB := *c
+	replicaB.Limiter = repository.NewRateLimiter(c.Redis)
+	if err := c.takeAttempt(ctx, loginSubjects("203.0.113.8", "owner")); err != nil {
+		t.Fatalf("10th in-flight slot on replica A: %v", err)
+	}
+	if _, err := replicaB.Login(ctx, LoginInput{Username: "owner", Password: pw, IP: "203.0.113.8"}); !errors.Is(err, ErrLoginLocked) {
+		t.Fatalf("expected replica B to reject while 10th slot held in flight, got %v", err)
+	}
+	c.refundAttempt(ctx, loginSubjects("203.0.113.8", "owner"))
+	if _, err := replicaB.Login(ctx, LoginInput{Username: "owner", Password: pw, IP: "203.0.113.8"}); err != nil {
+		t.Fatalf("replica B locked out legitimate admin after replica A refund: %v", err)
+	}
 	for i := 0; i < 5; i++ {
 		if _, err := c.Login(ctx, LoginInput{Username: "owner", Password: pw, IP: "203.0.113.8"}); err != nil {
 			t.Fatalf("success %d after %d failures: %v", i, loginMaxFails-1, err)

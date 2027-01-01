@@ -370,7 +370,12 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	if !domain.ValidAppKey(in.AppKey) || !domain.ValidAction(in.Action) || !domain.ValidRequestID(in.RequestID) {
 		return nil, errx.InvalidRequest("app_key、action 或 request_id 格式错误")
 	}
-	if !in.UserIP.IsValid() && in.UserIPRaw != "" {
+	if in.UserIP.IsValid() {
+		if in.UserIP.Zone() != "" {
+			return nil, errx.InvalidRequest("client_ip 格式错误")
+		}
+		in.UserIP = in.UserIP.Unmap()
+	} else if in.UserIPRaw != "" {
 		if len(in.UserIPRaw) > 64 {
 			return nil, errx.InvalidRequest("client_ip 格式错误")
 		}

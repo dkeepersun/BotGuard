@@ -48,9 +48,10 @@ return [
     // after configuring Laravel's TrustProxies middleware accurately.
     'send_client_ip' => env('BOTGUARD_SEND_CLIENT_IP', false),
 
-    // When true, passes() and the validation rules treat a network-prefix
-    // change (IP_CHANGED or VERIFY_IP_CHANGED) as a failure. Off by default
-    // because mobile visitors may switch between Wi-Fi and cellular.
+    // When true, passes() and the validation rules treat a network-prefix or
+    // exact-bucket change (IP_CHANGED, EXACT_IP_CHANGED, or VERIFY_IP_CHANGED)
+    // as a failure. Off by default because mobile visitors may switch between
+    // Wi-Fi and cellular.
     'reject_ip_change' => env('BOTGUARD_REJECT_IP_CHANGE', false),
 
     'accept' => [
