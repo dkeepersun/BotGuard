@@ -5,6 +5,23 @@ let stopped = false;
 
 self.onmessage = async (event) => {
   const msg = event.data;
+  if (!msg) return;
+  if (msg.type === 'env') {
+    try {
+      const nav = self.navigator || {};
+      self.postMessage({
+        type: 'env',
+        ua: nav.userAgent || '',
+        platform: nav.platform || '',
+        hc: nav.hardwareConcurrency,
+        langs: nav.languages ? Array.from(nav.languages) : [],
+        webdriver: nav.webdriver === true,
+      });
+    } catch {
+      self.postMessage({ type: 'env', ua: '', platform: '', hc: undefined, langs: [], webdriver: false });
+    }
+    return;
+  }
   if (msg.type === 'stop') {
     stopped = true;
     return;
@@ -13,6 +30,7 @@ self.onmessage = async (event) => {
   try {
     for (const index of msg.indices) {
       const result = await solvePuzzle(msg.algorithm, msg.challengeId, index, msg.target, {
+        params: msg.params,
         shouldStop: () => stopped,
         onAttempts: (n) => n > 0 && self.postMessage({ type: 'progress', attempts: n }),
       });

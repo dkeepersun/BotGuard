@@ -37,6 +37,7 @@ func New(cidrs []string) (*Resolver, error) {
 			if aerr != nil {
 				return nil, fmt.Errorf("trusted proxy %q: %w", c, err)
 			}
+			a = a.Unmap()
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
 		r.trusted = append(r.trusted, p.Masked())
@@ -74,18 +75,36 @@ func (r *Resolver) isTrusted(a netip.Addr) bool {
 	return false
 }
 
-// Resolve walks X-Forwarded-For from the right and returns the first
-// address not owned by a trusted proxy.
-func (r *Resolver) Resolve(req *http.Request) netip.Addr {
-	host, _, err := net.SplitHostPort(req.RemoteAddr)
+func peerAddr(remoteAddr string) (netip.Addr, bool) {
+	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		host = req.RemoteAddr
+		host = remoteAddr
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+// IsTrustedPeer reports whether the immediate TCP peer (req.RemoteAddr) is in
+// the configured TrustedProxies list. Proxy-injected headers such as TLS
+// fingerprints must only be read when this holds.
+func (r *Resolver) IsTrustedPeer(req *http.Request) bool {
+	if r == nil || req == nil {
+		return false
+	}
+	addr, ok := peerAddr(req.RemoteAddr)
+	return ok && r.isTrusted(addr)
+}
+
+// Resolve walks X-Forwarded-For from the right and returns the first
+// address not owned by a trusted proxy.
+func (r *Resolver) Resolve(req *http.Request) netip.Addr {
+	addr, ok := peerAddr(req.RemoteAddr)
+	if !ok {
 		return netip.Addr{}
 	}
-	addr = addr.Unmap()
 	if !r.isTrusted(addr) {
 		if req.Header.Get("X-Forwarded-For") != "" {
 			r.untrusted(addr)

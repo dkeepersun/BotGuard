@@ -3,11 +3,16 @@ package logic
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -21,7 +26,10 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
+	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
+	"github.com/dkeepersun/BotGuard/internal/service/pow"
+	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
 	"github.com/dkeepersun/BotGuard/internal/service/signature"
 	"github.com/dkeepersun/BotGuard/internal/service/slider"
@@ -95,17 +103,35 @@ type Settings struct {
 	AttackFailures     int
 	AttackRatioPercent int
 	AttackHold         time.Duration
+	// UnsealedSignalsScore adds points and UNSEALED_SIGNALS when plain JSON
+	// signals arrive without a valid rotating seal; 0 disables it.
+	UnsealedSignalsScore int
+	// SignalSealKey is the active challenge signing secret from which hourly
+	// public /sdk/v1/signals.js seal keys are derived via HKDF-SHA256.
+	SignalSealKey []byte
 
 	SliderTolerance int
 	// IPHashKey salts the IP tags in console events; empty disables them.
 	IPHashKey []byte
 	// RotateToleranceDegrees is how far off the rotate answer may be.
 	RotateToleranceDegrees int
+
+	// Argon2id memory-hard PoW policy for high-risk and under-attack challenges.
+	Argon2idEnabled       bool
+	Argon2idMemoryKiB     int
+	Argon2idIterations    int
+	Argon2idPuzzles       int
+	Argon2idDifficulty    uint64
+	Argon2idMaxConcurrent int
+	Argon2idMaxMemoryMB   int
 }
 
 type Gateway struct {
 	Apps  repository.AppStore
 	State *repository.State
+	// Ledger persists consumed tokens in SQL for actions with DurableConsume;
+	// nil falls back to Redis-only.
+	Ledger *repository.TokenLedger
 	// Stats feeds the admin console; nil disables it.
 	Stats    *repository.Stats
 	Limiter  *repository.RateLimiter
@@ -128,6 +154,11 @@ type Gateway struct {
 	// Backgrounds picks each app's picture source; nil draws procedural
 	// pictures only.
 	Backgrounds *Backgrounds
+	// PowLimiter bounds concurrent Argon2id PoW verifications and scratch RAM;
+	// nil initializes a default limiter lazily from Settings.
+	PowLimiter     *pow.VerifierLimiter
+	defaultLimiter *pow.VerifierLimiter
+	limiterOnce    sync.Once
 }
 
 func (g *Gateway) limit(ctx context.Context, dim, subject string, quota int) error {
@@ -225,6 +256,12 @@ type VerifyInput struct {
 	Token     string
 	Action    string
 	RequestID string
+	// UserIP is the optional visitor IP reported by the business server in
+	// client_ip. UserIPRaw is the raw string from JSON, parsed after field
+	// validation when UserIP is unset.
+	UserIP     netip.Addr
+	UserIPRaw  string
+	IntentHash string
 }
 
 type VerifyOutput struct {
@@ -311,6 +348,19 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	if !domain.ValidAppKey(in.AppKey) || !domain.ValidAction(in.Action) || !domain.ValidRequestID(in.RequestID) {
 		return nil, errx.InvalidRequest("app_key、action 或 request_id 格式错误")
 	}
+	if !in.UserIP.IsValid() && in.UserIPRaw != "" {
+		if len(in.UserIPRaw) > 64 {
+			return nil, errx.InvalidRequest("client_ip 格式错误")
+		}
+		addr, perr := netip.ParseAddr(in.UserIPRaw)
+		if perr != nil || addr.Zone() != "" {
+			return nil, errx.InvalidRequest("client_ip 格式错误")
+		}
+		in.UserIP = addr.Unmap()
+	}
+	if in.IntentHash != "" && !intent.ValidHash(in.IntentHash) {
+		return nil, errx.InvalidRequest("intent_hash 格式错误")
+	}
 	// Unknown secret ids miss every cache, so an IP that keeps failing
 	// authentication is cut off before it can turn into MySQL queries.
 	// Zero disables the limit (tests and embedded use; config requires >= 1).
@@ -355,16 +405,56 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	} else if owner != app.AppKey {
 		forced = repository.ReasonApp
 	}
-	digest := sha256.Sum256([]byte(strconv.FormatInt(app.ID, 10) + "|" + in.Action + "|" + tokenHash))
+	userPrefix := ""
+	digestInput := strconv.FormatInt(app.ID, 10) + "|" + in.Action + "|" + tokenHash
+	if in.UserIP.IsValid() {
+		userPrefix = clientip.Prefix(in.UserIP)
+		digestInput += "|" + userPrefix
+	}
+	if in.IntentHash != "" {
+		digestInput += "|intent:" + in.IntentHash
+	}
+	digest := sha256.Sum256([]byte(digestInput))
+	reqDigest := hex.EncodeToString(digest[:])
+	nowUnix := g.Now().Unix()
+
+	act, hasAct := app.Actions[in.Action]
+	durable := g.Ledger != nil && hasAct && act.DurableConsume
+	if durable {
+		stored, lerr := g.Ledger.ByRequestID(ctx, app.ID, in.RequestID)
+		if lerr != nil && !errors.Is(lerr, domain.ErrNotFound) {
+			logx.WithContext(ctx).Errorf("token ledger lookup by request_id: %v", lerr)
+			return nil, errx.ErrUnavailable
+		}
+		if stored != nil {
+			if stored.RequestDigest != reqDigest {
+				return nil, errx.ErrIdempotency
+			}
+			return parseVerifyOutcome(app.AppKey, in.Action, stored.Outcome)
+		}
+		if forced == "" {
+			byTok, lerr := g.Ledger.ByTokenHash(ctx, app.ID, tokenHash)
+			if lerr != nil && !errors.Is(lerr, domain.ErrNotFound) {
+				logx.WithContext(ctx).Errorf("token ledger lookup by token_hash: %v", lerr)
+				return nil, errx.ErrUnavailable
+			}
+			if byTok != nil {
+				forced = repository.ReasonConsumed
+			}
+		}
+	}
+
 	outcome, _, err := g.State.Consume(ctx, repository.ConsumeInput{
 		AppID:          app.ID,
 		RequestID:      in.RequestID,
-		RequestDigest:  hex.EncodeToString(digest[:]),
+		RequestDigest:  reqDigest,
 		TokenHash:      tokenHash,
 		Action:         in.Action,
+		UserPrefix:     userPrefix,
+		IntentHash:     in.IntentHash,
 		AllowedOrigins: app.Origins,
 		Forced:         forced,
-		Now:            g.Now().Unix(),
+		Now:            nowUnix,
 		ResultTTL:      g.Settings.ResultTTL,
 	})
 	if errors.Is(err, repository.ErrIdempotencyConflict) {
@@ -374,6 +464,58 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 		logx.WithContext(ctx).Errorf("consume token: %v", err)
 		return nil, errx.ErrUnavailable
 	}
+
+	if durable && strings.HasPrefix(outcome, repository.PassPrefix) {
+		expUnix := nowUnix + int64(max(g.Settings.TokenTTL, g.Settings.ResultTTL)/time.Second) + int64(g.Settings.ClockSkew/time.Second) + 60
+		recErr := g.Ledger.Record(ctx, repository.ConsumedToken{
+			AppID:         app.ID,
+			TokenHash:     tokenHash,
+			RequestID:     in.RequestID,
+			RequestDigest: reqDigest,
+			Outcome:       outcome,
+			ConsumedAt:    nowUnix,
+			ExpiresAt:     expUnix,
+		})
+		if errors.Is(recErr, domain.ErrDuplicate) {
+			byReq, rerr := g.Ledger.ByRequestID(ctx, app.ID, in.RequestID)
+			if rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
+				logx.WithContext(ctx).Errorf("token ledger conflict re-read request_id: %v", rerr)
+				return nil, errx.ErrUnavailable
+			}
+			if byReq != nil {
+				if byReq.RequestDigest != reqDigest {
+					return nil, errx.ErrIdempotency
+				}
+				outcome = byReq.Outcome
+			} else {
+				byTok, terr := g.Ledger.ByTokenHash(ctx, app.ID, tokenHash)
+				if terr != nil && !errors.Is(terr, domain.ErrNotFound) {
+					logx.WithContext(ctx).Errorf("token ledger conflict re-read token_hash: %v", terr)
+					return nil, errx.ErrUnavailable
+				}
+				if byTok != nil && byTok.RequestID != in.RequestID {
+					if serr := g.State.StoreOutcome(ctx, app.ID, in.RequestID, reqDigest, repository.ReasonConsumed, g.Settings.ResultTTL); serr != nil {
+						logx.WithContext(ctx).Errorf("overwrite redis outcome after ledger conflict: %v", serr)
+						return nil, errx.ErrUnavailable
+					}
+					outcome = repository.ReasonConsumed
+				} else if byTok != nil {
+					if byTok.RequestDigest != reqDigest {
+						return nil, errx.ErrIdempotency
+					}
+					outcome = byTok.Outcome
+				}
+			}
+		} else if recErr != nil {
+			logx.WithContext(ctx).Errorf("record consumed token: %v", recErr)
+			return nil, errx.ErrUnavailable
+		}
+	}
+
+	return parseVerifyOutcome(app.AppKey, in.Action, outcome)
+}
+
+func parseVerifyOutcome(appKey, action, outcome string) (*VerifyOutput, error) {
 	if rest, ok := strings.CutPrefix(outcome, repository.PassPrefix); ok {
 		// verified_at:kind:level:reasons:origin. Older stored results stop
 		// after reasons or verified_at, and kind and later may be empty.
@@ -382,7 +524,7 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 		if err != nil {
 			return nil, errx.ErrUnavailable
 		}
-		out := &VerifyOutput{Success: true, AppKey: app.AppKey, Action: in.Action, VerifiedAt: at}
+		out := &VerifyOutput{Success: true, AppKey: appKey, Action: action, VerifiedAt: at}
 		if len(parts) >= 4 {
 			out.ChallengeKind, out.RiskLevel = parts[1], parts[2]
 			if parts[3] != "" {
@@ -395,4 +537,127 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 		return out, nil
 	}
 	return &VerifyOutput{Success: false, Reason: outcome}, nil
+}
+
+const maxSealedSignalsLen = 4096
+
+func (g *Gateway) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
+}
+
+func (g *Gateway) sealRootSecret() []byte {
+	if len(g.Settings.SignalSealKey) > 0 {
+		return g.Settings.SignalSealKey
+	}
+	if g.Keys == nil {
+		return nil
+	}
+	// Fallback for tests that construct Gateway with Keys alone: deterministic
+	// 32-byte PRF output of the active challenge key, never used to sign real
+	// challenges (real challenges always have non-empty fields).
+	signed, err := g.Keys.Sign(challenge.Payload{}, nil)
+	if err != nil {
+		return nil
+	}
+	parts := strings.Split(signed, ".")
+	if len(parts) != 4 {
+		return nil
+	}
+	mac, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || len(mac) != 32 {
+		return nil
+	}
+	return mac
+}
+
+func (g *Gateway) sealKeyForHour(unixHour int64) ([]byte, bool) {
+	secret := g.sealRootSecret()
+	if len(secret) == 0 {
+		return nil, false
+	}
+	info := "botguard sdk signal seal v1\x00" + strconv.FormatInt(unixHour, 10)
+	key, err := hkdf.Key(sha256.New, secret, nil, info, 32)
+	if err != nil {
+		return nil, false
+	}
+	return key, true
+}
+
+// SignalSeal returns the current Unix-hour bucket and its one-way HKDF-derived
+// public SDK signal sealing key (64 hex chars) for /sdk/v1/signals.js.
+func (g *Gateway) SignalSeal() (bucket string, keyHex string) {
+	if g == nil {
+		return "", ""
+	}
+	unixHour := g.now().Unix() / 3600
+	key, ok := g.sealKeyForHour(unixHour)
+	if !ok {
+		return "", ""
+	}
+	return strconv.FormatInt(unixHour, 10), hex.EncodeToString(key)
+}
+
+// OpenSealedSignals verifies and decrypts v1.<bucket>.<nonce>.<cipher>.<mac>,
+// accepting the current hour bucket, unixHour-1, and unixHour+1 (clock skew)
+// and verifying that the authentication tag binds (bucket, appKey, action).
+func (g *Gateway) OpenSealedSignals(sealed, appKey, action string) (*risk.Signals, bool) {
+	if len(sealed) == 0 || len(sealed) > maxSealedSignalsLen {
+		return nil, false
+	}
+	parts := strings.Split(sealed, ".")
+	if len(parts) != 5 || parts[0] != "v1" {
+		return nil, false
+	}
+	bucketHour, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || strconv.FormatInt(bucketHour, 10) != parts[1] {
+		return nil, false
+	}
+	curHour := g.now().Unix() / 3600
+	if bucketHour < curHour-1 || bucketHour > curHour+1 {
+		return nil, false
+	}
+	key, ok := g.sealKeyForHour(bucketHour)
+	if !ok {
+		return nil, false
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(nonce) != 12 {
+		return nil, false
+	}
+	cipherText, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || len(cipherText) == 0 {
+		return nil, false
+	}
+	gotMAC, err := base64.RawURLEncoding.DecodeString(parts[4])
+	if err != nil || len(gotMAC) != 32 {
+		return nil, false
+	}
+	header := parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3]
+	macH := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(macH, "bg-seal-mac\x00%s\x00%d:%s\x00%d:%s", header, len(appKey), appKey, len(action), action)
+	if !hmac.Equal(gotMAC, macH.Sum(nil)) {
+		return nil, false
+	}
+	plain := make([]byte, len(cipherText))
+	var blockIn [28]byte
+	copy(blockIn[:12], "bg-seal-enc\x00")
+	copy(blockIn[12:24], nonce)
+	for off, counter := 0, uint32(0); off < len(cipherText); off, counter = off+32, counter+1 {
+		binary.BigEndian.PutUint32(blockIn[24:28], counter)
+		streamH := hmac.New(sha256.New, key)
+		streamH.Write(blockIn[:])
+		stream := streamH.Sum(nil)
+		end := min(len(cipherText), off+32)
+		for i := off; i < end; i++ {
+			plain[i] = cipherText[i] ^ stream[i-off]
+		}
+	}
+	var sig risk.Signals
+	if err := json.Unmarshal(plain, &sig); err != nil {
+		return nil, false
+	}
+	return &sig, true
 }

@@ -15,6 +15,9 @@ import (
 
 const statusDisabled = 2
 
+// ErrTooManyListEntries means the app already has domain.MaxListEntries active IP/CIDR rules.
+var ErrTooManyListEntries = errors.New("too many list entries")
+
 // AppAdmin writes app configuration. Every change that affects issued
 // challenges bumps active_policy_version in the same transaction.
 type AppAdmin struct {
@@ -145,11 +148,13 @@ func (r *AppAdmin) upsertAction() string {
 	if r.conn.Driver == store.MySQL {
 		return `
 ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), challenge_mode = VALUES(challenge_mode),
-  challenge_kinds = VALUES(challenge_kinds), client_select = VALUES(client_select), pow_puzzles = VALUES(pow_puzzles), pow_difficulty = VALUES(pow_difficulty)`
+  challenge_kinds = VALUES(challenge_kinds), client_select = VALUES(client_select), pow_puzzles = VALUES(pow_puzzles),
+  pow_difficulty = VALUES(pow_difficulty), require_intent = VALUES(require_intent), durable_consume = VALUES(durable_consume)`
 	}
 	return `
 ON CONFLICT (app_id, action) DO UPDATE SET enabled = excluded.enabled, challenge_mode = excluded.challenge_mode,
-  challenge_kinds = excluded.challenge_kinds, client_select = excluded.client_select, pow_puzzles = excluded.pow_puzzles, pow_difficulty = excluded.pow_difficulty`
+  challenge_kinds = excluded.challenge_kinds, client_select = excluded.client_select, pow_puzzles = excluded.pow_puzzles,
+  pow_difficulty = excluded.pow_difficulty, require_intent = excluded.require_intent, durable_consume = excluded.durable_consume`
 }
 
 func (r *AppAdmin) UpsertAction(ctx context.Context, appKey, action string, p domain.ActionPolicy) error {
@@ -161,16 +166,17 @@ func (r *AppAdmin) UpsertAction(ctx context.Context, appKey, action string, p do
 		// Saving the same policy again is a no-op: no new policy version, no
 		// audit row (seed scripts and retries re-apply configuration).
 		var cur []actionRow
-		if err := s.QueryRowsCtx(ctx, &cur, "SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty FROM botguard_app_action WHERE app_id = ? AND action = ?"+r.conn.ForUpdate(), id, action); err != nil {
+		if err := s.QueryRowsCtx(ctx, &cur, "SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume FROM botguard_app_action WHERE app_id = ? AND action = ?"+r.conn.ForUpdate(), id, action); err != nil {
 			return err
 		}
 		if len(cur) == 1 && cur[0].Enabled == p.Enabled && cur[0].Mode == p.Mode && cur[0].Kinds == strings.Join(p.Kinds, ",") &&
-			cur[0].Client == p.ClientSelect && cur[0].Puzzles == p.Puzzles && cur[0].Difficulty == p.Difficulty {
+			cur[0].Client == p.ClientSelect && cur[0].Puzzles == p.Puzzles && cur[0].Difficulty == p.Difficulty &&
+			cur[0].RequireIntent == p.RequireIntent && cur[0].DurableConsume == p.DurableConsume {
 			return nil
 		}
-		if _, err := s.ExecCtx(ctx, `INSERT INTO botguard_app_action (app_id, action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`+r.upsertAction(),
-			id, action, p.Enabled, p.Mode, strings.Join(p.Kinds, ","), p.ClientSelect, p.Puzzles, p.Difficulty); err != nil {
+		if _, err := s.ExecCtx(ctx, `INSERT INTO botguard_app_action (app_id, action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`+r.upsertAction(),
+			id, action, p.Enabled, p.Mode, strings.Join(p.Kinds, ","), p.ClientSelect, p.Puzzles, p.Difficulty, p.RequireIntent, p.DurableConsume); err != nil {
 			return err
 		}
 		if err := bumpPolicy(ctx, s, id); err != nil {
@@ -316,13 +322,15 @@ func (r *AppAdmin) ListApps(ctx context.Context) ([]AppSummary, error) {
 }
 
 type ActionDetail struct {
-	Action     string `db:"action"`
-	Enabled    bool   `db:"enabled"`
-	Mode       string `db:"challenge_mode"`
-	Kinds      string `db:"challenge_kinds"`
-	Client     bool   `db:"client_select"`
-	Puzzles    int    `db:"pow_puzzles"`
-	Difficulty uint64 `db:"pow_difficulty"`
+	Action         string `db:"action"`
+	Enabled        bool   `db:"enabled"`
+	Mode           string `db:"challenge_mode"`
+	Kinds          string `db:"challenge_kinds"`
+	Client         bool   `db:"client_select"`
+	Puzzles        int    `db:"pow_puzzles"`
+	Difficulty     uint64 `db:"pow_difficulty"`
+	RequireIntent  bool   `db:"require_intent"`
+	DurableConsume bool   `db:"durable_consume"`
 }
 
 type SecretDetail struct {
@@ -333,6 +341,22 @@ type SecretDetail struct {
 	CreatedAt   time.Time      `db:"created_at"`
 }
 
+type ListEntryDetail struct {
+	ID        int64        `db:"id"`
+	CIDR      string       `db:"cidr"`
+	Effect    string       `db:"effect"`
+	Remark    string       `db:"remark"`
+	ExpiresAt sql.NullTime `db:"expires_at"`
+	CreatedAt time.Time    `db:"created_at"`
+}
+
+type NewListEntry struct {
+	CIDR      string
+	Effect    string
+	Remark    string
+	ExpiresAt *time.Time
+}
+
 type AppDetail struct {
 	AppSummary
 	Origins     []string
@@ -341,6 +365,9 @@ type AppDetail struct {
 	Background  BackgroundSetting
 	Backgrounds []BackgroundPhoto
 	UI          domain.AppUI
+	RiskMedium  int
+	RiskHigh    int
+	ListEntries []ListEntryDetail
 }
 
 // BackgroundSetting is where the app's pictures come from (domain.Background
@@ -369,7 +396,7 @@ func (r *AppAdmin) AppDetail(ctx context.Context, appKey string) (*AppDetail, er
 		return nil, err
 	}
 	if err := r.conn.QueryRowsCtx(ctx, &d.Actions,
-		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty FROM botguard_app_action WHERE app_id = ? ORDER BY action", id); err != nil {
+		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume FROM botguard_app_action WHERE app_id = ? ORDER BY action", id); err != nil {
 		return nil, err
 	}
 	if err := r.conn.QueryRowsCtx(ctx, &d.Secrets,
@@ -394,7 +421,107 @@ func (r *AppAdmin) AppDetail(ctx context.Context, appKey string) (*AppDetail, er
 		return nil, err
 	}
 	d.Backgrounds = backgrounds
+	var riskCfg struct {
+		Medium int `db:"risk_medium"`
+		High   int `db:"risk_high"`
+	}
+	if err := r.conn.QueryRowCtx(ctx, &riskCfg, "SELECT risk_medium, risk_high FROM botguard_app WHERE id = ?", id); err != nil {
+		return nil, err
+	}
+	d.RiskMedium, d.RiskHigh = riskCfg.Medium, riskCfg.High
+	if err := r.conn.QueryRowsCtx(ctx, &d.ListEntries,
+		"SELECT id, cidr, effect, remark, expires_at, created_at FROM botguard_list_entry WHERE app_id = ? ORDER BY id", id); err != nil {
+		return nil, err
+	}
 	return &d, nil
+}
+
+// SetAppRisk stores per-app custom risk thresholds (0/0 restores gateway defaults).
+func (r *AppAdmin) SetAppRisk(ctx context.Context, appKey string, medium, high int) error {
+	return r.conn.TransactCtx(ctx, func(ctx context.Context, s sqlx.Session) error {
+		id, err := r.appIDForUpdate(ctx, s, appKey)
+		if err != nil {
+			return err
+		}
+		if _, err := s.ExecCtx(ctx, "UPDATE botguard_app SET risk_medium = ?, risk_high = ? WHERE id = ?", medium, high, id); err != nil {
+			return err
+		}
+		if err := bumpPolicy(ctx, s, id); err != nil {
+			return err
+		}
+		return writeAudit(ctx, s, appKey)
+	})
+}
+
+// AddListEntry inserts one normalized IP/CIDR allow or block rule. An already
+// expired rule for the same CIDR is replaced in place; an active one answers
+// domain.ErrDuplicate. Active rules per app are bounded by domain.MaxListEntries.
+func (r *AppAdmin) AddListEntry(ctx context.Context, appKey string, e NewListEntry, now time.Time) error {
+	return r.conn.TransactCtx(ctx, func(ctx context.Context, s sqlx.Session) error {
+		id, err := r.appIDForUpdate(ctx, s, appKey)
+		if err != nil {
+			return err
+		}
+		var cur []struct {
+			ID        int64        `db:"id"`
+			CIDR      string       `db:"cidr"`
+			ExpiresAt sql.NullTime `db:"expires_at"`
+		}
+		if err := s.QueryRowsCtx(ctx, &cur, "SELECT id, cidr, expires_at FROM botguard_list_entry WHERE app_id = ?", id); err != nil {
+			return err
+		}
+		active := 0
+		for _, row := range cur {
+			expired := row.ExpiresAt.Valid && !row.ExpiresAt.Time.After(now)
+			if row.CIDR == e.CIDR {
+				if !expired {
+					return domain.ErrDuplicate
+				}
+				if _, err := s.ExecCtx(ctx, "DELETE FROM botguard_list_entry WHERE id = ?", row.ID); err != nil {
+					return err
+				}
+				continue
+			}
+			if !expired {
+				active++
+			}
+		}
+		if active >= domain.MaxListEntries {
+			return ErrTooManyListEntries
+		}
+		if _, err := s.ExecCtx(ctx,
+			"INSERT INTO botguard_list_entry (app_id, cidr, effect, remark, expires_at) VALUES (?, ?, ?, ?, ?)",
+			id, e.CIDR, e.Effect, e.Remark, nullTime(e.ExpiresAt)); err != nil {
+			if r.conn.IsDuplicate(err) {
+				return domain.ErrDuplicate
+			}
+			return err
+		}
+		if err := bumpPolicy(ctx, s, id); err != nil {
+			return err
+		}
+		return writeAudit(ctx, s, appKey)
+	})
+}
+
+func (r *AppAdmin) RemoveListEntry(ctx context.Context, appKey, cidr string) error {
+	return r.conn.TransactCtx(ctx, func(ctx context.Context, s sqlx.Session) error {
+		id, err := r.appIDForUpdate(ctx, s, appKey)
+		if err != nil {
+			return err
+		}
+		res, err := s.ExecCtx(ctx, "DELETE FROM botguard_list_entry WHERE app_id = ? AND cidr = ?", id, cidr)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return domain.ErrNotFound
+		}
+		if err := bumpPolicy(ctx, s, id); err != nil {
+			return err
+		}
+		return writeAudit(ctx, s, appKey)
+	})
 }
 
 // SetUI stores how the app's widgets look; an empty setting clears it.

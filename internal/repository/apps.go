@@ -42,6 +42,9 @@ type KeyLister interface {
 type SQLApps struct {
 	conn   *store.DB
 	sealer *sealer.Sealer
+	// Now filters expired IP list entries at load time when non-nil; MatchIP
+	// also checks expiry against the request clock.
+	Now func() time.Time
 }
 
 func NewSQLApps(conn *store.DB, s *sealer.Sealer) *SQLApps {
@@ -57,16 +60,26 @@ type appRow struct {
 	BgBuiltin     bool           `db:"background_builtin"`
 	BgVersion     int64          `db:"background_version"`
 	UI            sql.NullString `db:"ui_config"`
+	RiskMedium    int            `db:"risk_medium"`
+	RiskHigh      int            `db:"risk_high"`
+}
+
+type listEntryRow struct {
+	CIDR      string       `db:"cidr"`
+	Effect    string       `db:"effect"`
+	ExpiresAt sql.NullTime `db:"expires_at"`
 }
 
 type actionRow struct {
-	Action     string `db:"action"`
-	Enabled    bool   `db:"enabled"`
-	Mode       string `db:"challenge_mode"`
-	Kinds      string `db:"challenge_kinds"`
-	Client     bool   `db:"client_select"`
-	Puzzles    int    `db:"pow_puzzles"`
-	Difficulty uint64 `db:"pow_difficulty"`
+	Action         string `db:"action"`
+	Enabled        bool   `db:"enabled"`
+	Mode           string `db:"challenge_mode"`
+	Kinds          string `db:"challenge_kinds"`
+	Client         bool   `db:"client_select"`
+	Puzzles        int    `db:"pow_puzzles"`
+	Difficulty     uint64 `db:"pow_difficulty"`
+	RequireIntent  bool   `db:"require_intent"`
+	DurableConsume bool   `db:"durable_consume"`
 }
 
 type secretRow struct {
@@ -83,7 +96,7 @@ const secretColumns = "secret_id, app_id, secret_ciphertext, kek_id, status, exp
 func (r *SQLApps) AppByKey(ctx context.Context, appKey string) (*domain.App, error) {
 	var row appRow
 	err := r.conn.QueryRowCtx(ctx, &row,
-		"SELECT id, app_key, status, active_policy_version, background_mode, background_builtin, background_version, ui_config FROM botguard_app WHERE app_key = ?", appKey)
+		"SELECT id, app_key, status, active_policy_version, background_mode, background_builtin, background_version, ui_config, risk_medium, risk_high FROM botguard_app WHERE app_key = ?", appKey)
 	if errors.Is(err, sqlx.ErrNotFound) {
 		return nil, domain.ErrNotFound
 	}
@@ -100,7 +113,12 @@ func (r *SQLApps) AppByKey(ctx context.Context, appKey string) (*domain.App, err
 	}
 	var actions []actionRow
 	if err := r.conn.QueryRowsCtx(ctx, &actions,
-		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty FROM botguard_app_action WHERE app_id = ?", row.ID); err != nil {
+		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume FROM botguard_app_action WHERE app_id = ?", row.ID); err != nil {
+		return nil, err
+	}
+	var listRows []listEntryRow
+	if err := r.conn.QueryRowsCtx(ctx, &listRows,
+		"SELECT cidr, effect, expires_at FROM botguard_list_entry WHERE app_id = ? ORDER BY id", row.ID); err != nil {
 		return nil, err
 	}
 	app := &domain.App{
@@ -110,6 +128,31 @@ func (r *SQLApps) AppByKey(ctx context.Context, appKey string) (*domain.App, err
 		PolicyVersion: row.PolicyVersion,
 		Actions:       make(map[string]domain.ActionPolicy, len(actions)),
 		Background:    domain.Background{Mode: row.BgMode, NoBuiltin: !row.BgBuiltin, Uploads: uploads, Version: row.BgVersion},
+	}
+	if row.RiskMedium > 0 && row.RiskHigh > row.RiskMedium && row.RiskHigh <= 101 {
+		app.RiskMedium, app.RiskHigh = row.RiskMedium, row.RiskHigh
+	} else if row.RiskMedium != 0 || row.RiskHigh != 0 {
+		logx.WithContext(ctx).Errorf("app %d has invalid risk thresholds (%d/%d), using gateway defaults", row.ID, row.RiskMedium, row.RiskHigh)
+	}
+	var now time.Time
+	if r.Now != nil {
+		now = r.Now()
+	}
+	for _, lr := range listRows {
+		if lr.ExpiresAt.Valid && !now.IsZero() && !lr.ExpiresAt.Time.After(now) {
+			continue
+		}
+		prefix, ok := domain.NormalizeCIDR(lr.CIDR)
+		if !ok || prefix.String() != lr.CIDR || !domain.ValidListEffect(lr.Effect) {
+			logx.WithContext(ctx).Errorf("app %d has invalid list entry %q (%s), ignored", row.ID, lr.CIDR, lr.Effect)
+			continue
+		}
+		var exp *time.Time
+		if lr.ExpiresAt.Valid {
+			t := lr.ExpiresAt.Time.UTC()
+			exp = &t
+		}
+		app.IPList = append(app.IPList, domain.ListEntry{Prefix: prefix, Effect: lr.Effect, ExpiresAt: exp})
 	}
 	if row.UI.Valid && row.UI.String != "" {
 		if err := json.Unmarshal([]byte(row.UI.String), &app.UI); err != nil {
@@ -136,7 +179,8 @@ func (r *SQLApps) AppByKey(ctx context.Context, appKey string) (*domain.App, err
 			logx.WithContext(ctx).Errorf("app %d action %s has unknown mode %q, using adaptive", row.ID, a.Action, a.Mode)
 		}
 		app.Actions[a.Action] = domain.ActionPolicy{Enabled: a.Enabled, Mode: mode, Kinds: kinds,
-			Puzzles: a.Puzzles, Difficulty: a.Difficulty, ClientSelect: a.Client}
+			Puzzles: a.Puzzles, Difficulty: a.Difficulty, ClientSelect: a.Client,
+			RequireIntent: a.RequireIntent, DurableConsume: a.DurableConsume}
 	}
 	return app, nil
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"net/http"
 	"net/netip"
 	"runtime"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/gridcount"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
 	"github.com/dkeepersun/BotGuard/internal/service/mirror"
 	"github.com/dkeepersun/BotGuard/internal/service/pow"
@@ -52,7 +54,28 @@ const (
 	// minHumanSolve is the least time between issuing an image challenge and
 	// its answer that a person needs to see the picture and act on it.
 	minHumanSolve = 800 * time.Millisecond
+	// maxClickPathPoints bounds downsampled pointer path samples on click/grid answers.
+	maxClickPathPoints = 200
 )
+
+var errIPForbidden = errx.New(http.StatusForbidden, "IP_FORBIDDEN", "当前网络已被限制访问")
+
+func (g *Gateway) powLimiter() *pow.VerifierLimiter {
+	if g.PowLimiter != nil {
+		return g.PowLimiter
+	}
+	g.limiterOnce.Do(func() {
+		g.defaultLimiter = pow.NewVerifierLimiter(g.Settings.Argon2idMaxConcurrent, int64(g.Settings.Argon2idMaxMemoryMB)*1024)
+	})
+	return g.defaultLimiter
+}
+
+func (g *Gateway) riskThresholds(app *domain.App) (medium, high int) {
+	if app != nil && app.RiskMedium > 0 && app.RiskHigh > app.RiskMedium {
+		return app.RiskMedium, app.RiskHigh
+	}
+	return g.Settings.RiskMedium, g.Settings.RiskHigh
+}
 
 // failSubject is the failure-counter subject for a whole network prefix; the
 // bare IP bucket is the other one.
@@ -75,9 +98,10 @@ type sealedState struct {
 	// What the gateway saw at issue, compared on solve: the pointer the
 	// widget was activated with, the client's network prefix and the issue
 	// time in unix milliseconds. Challenges from older gateways lack them.
-	Pointer  string `json:"p,omitempty"`
-	Prefix   string `json:"n,omitempty"`
-	IssuedMs int64  `json:"i,omitempty"`
+	Pointer    string `json:"p,omitempty"`
+	Prefix     string `json:"n,omitempty"`
+	IssuedMs   int64  `json:"i,omitempty"`
+	IntentHash string `json:"h,omitempty"`
 }
 
 type gridState struct {
@@ -91,12 +115,21 @@ type gridState struct {
 type IssueInput struct {
 	AppKey   string
 	Action   string
+	Intent   string
 	Origin   string
 	ClientIP netip.Addr
 	HeaderUA string
-	// Signals is nil when the client sent none.
-	Signals  *risk.Signals
-	Fallback bool
+	// Signals is nil when the client sent none; SignalsSealed, when valid,
+	// overrides Signals with the unsealed payload.
+	Signals       *risk.Signals
+	SignalsSealed string
+	Fallback      bool
+	// Trusted-proxy TLS fingerprint and browser Client Hints / Fetch headers.
+	TLSFingerprint  string
+	SecCHUA         string
+	SecCHUAPlatform string
+	SecCHUAMobile   string
+	SecFetchMode    string
 	// Select is the page's requested kinds or ladder; zero leaves the
 	// choice to the action policy.
 	Select Selection
@@ -377,6 +410,7 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		appID       int64
 		kind, level string
 		reasons     []string
+		sealed      bool
 	}
 	defer func() {
 		if st.appID == 0 {
@@ -394,6 +428,9 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 				fields = append(fields, FieldWidgetCurrent)
 			} else {
 				fields = append(fields, FieldWidgetOutdated)
+			}
+			if st.sealed {
+				fields = append(fields, FieldSignalsSealed)
 			}
 			fields = append(fields, signalFields(in.Signals, risk.CleanUA(in.HeaderUA))...)
 		}
@@ -441,12 +478,39 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 	if !app.AllowsOrigin(origin) {
 		return nil, "", errx.ErrOriginNotAllowed
 	}
+	now := g.Now()
+	ipEffect := app.MatchIP(in.ClientIP, now)
+	if ipEffect == domain.ListBlock {
+		return nil, origin, errIPForbidden
+	}
 	if err := in.Select.Validate(); err != nil {
 		return nil, origin, err
 	}
 	policy, ok := app.Actions[in.Action]
 	if !ok || !policy.Enabled {
 		return nil, origin, errx.ErrActionForbidden
+	}
+	var intentHash string
+	if policy.RequireIntent && in.Intent == "" {
+		return nil, origin, errx.ErrIntentRequired
+	}
+	if in.Intent != "" {
+		ticket, perr := intent.Parse(in.Intent)
+		if perr != nil || !ticket.ValidWindow(now, g.Settings.ClockSkew) {
+			return nil, origin, errx.ErrIntentInvalid
+		}
+		pair, serr := g.Apps.SecretPair(ctx, ticket.SecretID)
+		if errors.Is(serr, domain.ErrNotFound) {
+			return nil, origin, errx.ErrIntentInvalid
+		}
+		if serr != nil {
+			logx.WithContext(ctx).Errorf("intent secret pair lookup: %v", serr)
+			return nil, origin, errx.ErrUnavailable
+		}
+		if pair.AppID != app.ID || !pair.Usable(now) || !ticket.Verify(pair.SecretKey, app.AppKey, in.Action) {
+			return nil, origin, errx.ErrIntentInvalid
+		}
+		intentHash = ticket.IntentHash
 	}
 	lang := prompt.Lang(in.Lang)
 	policy = readable(policy, lang)
@@ -458,59 +522,102 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		in.Select = Selection{}
 	}
 
+	if in.SignalsSealed != "" {
+		if sig, ok := g.OpenSealedSignals(in.SignalsSealed, in.AppKey, in.Action); ok {
+			in.Signals = sig
+			st.sealed = true
+		}
+	}
+	unsealedScore := 0
+	if !st.sealed && in.Signals != nil && g.Settings.UnsealedSignalsScore > 0 {
+		unsealedScore = g.Settings.UnsealedSignalsScore
+	}
 	if in.Signals != nil {
 		s := *in.Signals
 		s.PointerType = risk.NormalizePointer(s.PointerType)
 		in.Signals = &s
 	}
-	failures, err := g.State.Failures(ctx, ipBucket)
-	if err != nil {
-		logx.WithContext(ctx).Errorf("read failures: %v", err)
-		return nil, origin, errx.ErrUnavailable
-	}
-	prefixFailures, err := g.State.Failures(ctx, failSubject(prefix))
-	if err != nil {
-		logx.WithContext(ctx).Errorf("read failures: %v", err)
-		return nil, origin, errx.ErrUnavailable
-	}
-	// Past this many failures a new challenge is only another guess: answer
-	// 429 until the failures age out of the window.
-	if limit := g.Settings.FailureBlockThreshold; limit > 0 && failures >= limit {
-		return nil, origin, errx.RateLimited(int(rateWindow / time.Second))
-	}
-	assessment := risk.Assess(in.Signals, risk.Facts{
-		RecentFailures: failures,
-		PrefixFailures: prefixFailures,
-		NearRateLimit:  near,
-		HeaderUA:       risk.CleanUA(in.HeaderUA),
-		Fallback:       in.Fallback && policy.Mode != domain.ModeInvisible,
-	})
-	level := risk.Level(assessment.Score, g.Settings.RiskMedium, g.Settings.RiskHigh)
-	// Under attack every client is treated one level worse: low risk sees a
-	// puzzle, medium the hardest kind. PoW gets harder for everyone (below),
-	// since the level alone changes nothing for low risk on an action that
-	// always, or never, shows a picture.
-	attacked := g.underAttack(ctx, app.ID)
-	if attacked {
-		level = risk.Raise(level)
-		assessment = assessment.Add(risk.Assessment{Reasons: []string{risk.ReasonAppUnderAttack}})
-	}
-	// Invisible mode never shows a picture, whatever the page asks.
-	ladder := in.Select.ladder() && policy.Mode != domain.ModeInvisible
-	rung := 0
-	if ladder {
-		rung = g.ladderRung(ctx, app.ID, ipBucket)
-	}
-	// A widget that started on its own (inline mode) showed no human click,
-	// so it never passes invisibly: low risk picks a kind as medium would.
-	// The recorded level stays.
-	pick := level
-	if in.Signals.AutoStart() && level == risk.LevelLow {
-		pick = risk.LevelMedium
-	}
-	kind, factor := g.chooseKind(policy, pick, in.Fallback, in.Select.candidates(policy, pick, rung), rand.IntN)
-	if attacked {
-		factor = max(factor, g.Settings.HighDifficultyFactor)
+
+	var (
+		assessment risk.Assessment
+		level      string
+		attacked   bool
+		ladder     bool
+		kind       string
+		factor     uint64
+	)
+	if ipEffect == domain.ListAllow {
+		assessment = risk.Assess(in.Signals, risk.Facts{
+			HeaderUA:             risk.CleanUA(in.HeaderUA),
+			Origin:               origin,
+			Fallback:             in.Fallback && policy.Mode != domain.ModeInvisible,
+			TLSFingerprint:       in.TLSFingerprint,
+			SecCHUA:              in.SecCHUA,
+			SecCHUAPlatform:      in.SecCHUAPlatform,
+			SecCHUAMobile:        in.SecCHUAMobile,
+			SecFetchMode:         in.SecFetchMode,
+			UnsealedSignalsScore: unsealedScore,
+		}).Add(risk.Assessment{Reasons: []string{risk.ReasonIPAllowlisted}})
+		assessment.Score = 0
+		level, kind, factor = risk.LevelLow, domain.KindInvisible, 1
+	} else {
+		failures, err := g.State.Failures(ctx, ipBucket)
+		if err != nil {
+			logx.WithContext(ctx).Errorf("read failures: %v", err)
+			return nil, origin, errx.ErrUnavailable
+		}
+		prefixFailures, err := g.State.Failures(ctx, failSubject(prefix))
+		if err != nil {
+			logx.WithContext(ctx).Errorf("read failures: %v", err)
+			return nil, origin, errx.ErrUnavailable
+		}
+		// Past this many failures a new challenge is only another guess: answer
+		// 429 until the failures age out of the window.
+		if limit := g.Settings.FailureBlockThreshold; limit > 0 && failures >= limit {
+			return nil, origin, errx.RateLimited(int(rateWindow / time.Second))
+		}
+		assessment = risk.Assess(in.Signals, risk.Facts{
+			RecentFailures:       failures,
+			PrefixFailures:       prefixFailures,
+			NearRateLimit:        near,
+			HeaderUA:             risk.CleanUA(in.HeaderUA),
+			Origin:               origin,
+			Fallback:             in.Fallback && policy.Mode != domain.ModeInvisible,
+			TLSFingerprint:       in.TLSFingerprint,
+			SecCHUA:              in.SecCHUA,
+			SecCHUAPlatform:      in.SecCHUAPlatform,
+			SecCHUAMobile:        in.SecCHUAMobile,
+			SecFetchMode:         in.SecFetchMode,
+			UnsealedSignalsScore: unsealedScore,
+		})
+		riskMed, riskHigh := g.riskThresholds(app)
+		level = risk.Level(assessment.Score, riskMed, riskHigh)
+		// Under attack every client is treated one level worse: low risk sees a
+		// puzzle, medium the hardest kind. PoW gets harder for everyone (below),
+		// since the level alone changes nothing for low risk on an action that
+		// always, or never, shows a picture.
+		attacked = g.underAttack(ctx, app.ID)
+		if attacked {
+			level = risk.Raise(level)
+			assessment = assessment.Add(risk.Assessment{Reasons: []string{risk.ReasonAppUnderAttack}})
+		}
+		// Invisible mode never shows a picture, whatever the page asks.
+		ladder = in.Select.ladder() && policy.Mode != domain.ModeInvisible
+		rung := 0
+		if ladder {
+			rung = g.ladderRung(ctx, app.ID, ipBucket)
+		}
+		// A widget that started on its own (inline mode) showed no human click,
+		// so it never passes invisibly: low risk picks a kind as medium would.
+		// The recorded level stays.
+		pick := level
+		if in.Signals.AutoStart() && level == risk.LevelLow {
+			pick = risk.LevelMedium
+		}
+		kind, factor = g.chooseKind(policy, pick, in.Fallback, in.Select.candidates(policy, pick, rung), rand.IntN)
+		if attacked {
+			factor = max(factor, g.Settings.HighDifficultyFactor)
+		}
 	}
 	var puzzle any
 	degraded := false
@@ -531,24 +638,49 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 	}
 	st.kind, st.level, st.reasons = kind, level, assessment.Reasons
 
-	difficulty := min(policy.Difficulty*factor, g.Settings.MaxDifficulty)
-	if degraded {
-		// A multiple of a small action difficulty is still nearly free for
-		// native code; the degraded path gets an absolute floor as well.
-		difficulty = min(max(difficulty, g.Settings.DegradedMinDifficulty), g.Settings.MaxDifficulty)
+	alg := pow.AlgSHA256Target
+	var params pow.Params
+	if g.Settings.Argon2idEnabled && ipEffect != domain.ListAllow && (level == risk.LevelHigh || attacked) {
+		alg = pow.AlgArgon2idTarget
+		aPuzzles := g.Settings.Argon2idPuzzles
+		if aPuzzles <= 0 {
+			aPuzzles = 4
+		}
+		aDiff := g.Settings.Argon2idDifficulty
+		if aDiff == 0 {
+			aDiff = 4
+		}
+		if g.Settings.MaxDifficulty > 0 {
+			aDiff = min(aDiff, g.Settings.MaxDifficulty)
+		}
+		aMem := g.Settings.Argon2idMemoryKiB
+		if aMem <= 0 {
+			aMem = 4096
+		}
+		aIter := g.Settings.Argon2idIterations
+		if aIter <= 0 {
+			aIter = 2
+		}
+		params, err = pow.NewArgon2idParams(aPuzzles, aDiff, aMem, aIter)
+	} else {
+		difficulty := min(policy.Difficulty*factor, g.Settings.MaxDifficulty)
+		if degraded {
+			// A multiple of a small action difficulty is still nearly free for
+			// native code; the degraded path gets an absolute floor as well.
+			difficulty = min(max(difficulty, g.Settings.DegradedMinDifficulty), g.Settings.MaxDifficulty)
+		}
+		params, err = pow.NewParams(policy.Puzzles, difficulty)
 	}
-	params, err := pow.NewParams(policy.Puzzles, difficulty)
 	if err != nil {
-		logx.WithContext(ctx).Errorf("app %d action %s has invalid pow policy", app.ID, in.Action)
+		logx.WithContext(ctx).Errorf("app %d action %s has invalid pow policy: %v", app.ID, in.Action, err)
 		return nil, origin, errx.ErrUnavailable
 	}
 	id, err := challenge.NewID()
 	if err != nil {
 		return nil, origin, errx.ErrUnavailable
 	}
-	now := g.Now()
 	state := sealedState{Score: assessment.Score, Reasons: assessment.Reasons, Ladder: ladder,
-		Pointer: risk.PointerMouse, Prefix: prefix, IssuedMs: now.UnixMilli()}
+		Pointer: risk.PointerMouse, Prefix: prefix, IssuedMs: now.UnixMilli(), IntentHash: intentHash}
 	if in.Signals != nil {
 		state.Pointer = in.Signals.PointerType
 		// A start without a click reports "mouse" for want of a pointer; the
@@ -594,7 +726,7 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		AppKey:        app.AppKey,
 		Action:        in.Action,
 		Origin:        origin,
-		Algorithm:     pow.AlgSHA256Target,
+		Algorithm:     alg,
 		Params:        params,
 		PolicyVersion: app.PolicyVersion,
 		IssuedAt:      now.Unix(),
@@ -621,6 +753,9 @@ type SliderAnswer struct {
 	Trajectory   [][3]float64 `json:"trajectory"`
 	Clicks       [][3]float64 `json:"clicks"`
 	MovesBetween []int        `json:"moves_between"`
+	// Path carries optional downsampled pointer movements ([ms, x, y]) on click
+	// and grid challenges for Fitts's Law and synthetic path analysis.
+	Path [][3]float64 `json:"path,omitempty"`
 	// Swap is the jigsaw answer: the dragged tile and the one it was dropped
 	// on; Trajectory then holds the drag in image coordinates.
 	Swap []int `json:"swap"`
@@ -628,14 +763,15 @@ type SliderAnswer struct {
 
 type SolveInput struct {
 	// HeaderUA is the request's User-Agent header, for the event list only.
-	HeaderUA  string
-	AppKey    string
-	Challenge string
-	Nonces    []string
-	Origin    string
-	ClientIP  netip.Addr
-	Answer    *SliderAnswer
-	Signals   *risk.Signals
+	HeaderUA      string
+	AppKey        string
+	Challenge     string
+	Nonces        []string
+	Origin        string
+	ClientIP      netip.Addr
+	Answer        *SliderAnswer
+	Signals       *risk.Signals
+	SignalsSealed string
 }
 
 type SolveOutput struct {
@@ -768,7 +904,8 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		return nil, "", err
 	}
 	st.appID, st.action, st.kind = app.ID, p.Action, p.Kind
-	st.level = risk.Level(state.Score, g.Settings.RiskMedium, g.Settings.RiskHigh)
+	riskMed, riskHigh := g.riskThresholds(app)
+	st.level = risk.Level(state.Score, riskMed, riskHigh)
 	st.reasons = state.Reasons
 	origin, ok := domain.NormalizeOrigin(in.Origin)
 	if !ok || !app.AllowsOrigin(origin) {
@@ -776,6 +913,11 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	}
 	if origin != p.Origin {
 		return nil, origin, errx.ErrOriginNotAllowed
+	}
+	now := g.Now()
+	ipEffect := app.MatchIP(in.ClientIP, now)
+	if ipEffect == domain.ListBlock {
+		return nil, origin, errIPForbidden
 	}
 	// Before the time checks: replaying an expired challenge must run into
 	// the limit too.
@@ -785,7 +927,6 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	}
 	// Time checks come after the origin is known, so the widget can read
 	// CHALLENGE_EXPIRED and fetch a new challenge.
-	now := g.Now()
 	skew := int64(g.Settings.ClockSkew / time.Second)
 	if p.IssuedAt > now.Unix()+skew {
 		return nil, origin, errx.ErrChallengeInvalid
@@ -796,7 +937,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if policy, ok := app.Actions[p.Action]; !ok || !policy.Enabled {
 		return nil, origin, errx.ErrActionForbidden
 	}
-	if p.Algorithm != pow.AlgSHA256Target {
+	if p.Algorithm != pow.AlgSHA256Target && p.Algorithm != pow.AlgArgon2idTarget {
 		return nil, origin, errx.ErrChallengeInvalid
 	}
 	if err := pow.CheckNonces(p.Params, in.Nonces); err != nil {
@@ -806,14 +947,14 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	isClick := domain.ClickKind(p.Kind)
 	isJigsaw := p.Kind == domain.KindJigsaw
 	isGrid := domain.GridKind(p.Kind)
-	if isGrid && (in.Answer == nil || len(in.Answer.Clicks) > grid.MaxClicks || len(in.Answer.MovesBetween) > grid.MaxClicks) {
-		return nil, origin, errx.InvalidRequest("选格题需要 answer.clicks，且不超过 24 次点击")
+	if isGrid && (in.Answer == nil || len(in.Answer.Clicks) > grid.MaxClicks || len(in.Answer.MovesBetween) > grid.MaxClicks || len(in.Answer.Path) > maxClickPathPoints) {
+		return nil, origin, errx.InvalidRequest("选格题需要 answer.clicks，不超过 24 次点击且轨迹不超过 200 个点")
 	}
 	if isJigsaw && (in.Answer == nil || len(in.Answer.Swap) != 2 || len(in.Answer.Trajectory) > jigsaw.MaxPoints) {
 		return nil, origin, errx.InvalidRequest("拼图题需要 answer.swap，且轨迹不超过 400 个点")
 	}
-	if isClick && (in.Answer == nil || len(in.Answer.Clicks) > click.MaxClicks || len(in.Answer.MovesBetween) > click.MaxClicks) {
-		return nil, origin, errx.InvalidRequest("点选题需要 answer.clicks，且不超过 8 次点击")
+	if isClick && (in.Answer == nil || len(in.Answer.Clicks) > click.MaxClicks || len(in.Answer.MovesBetween) > click.MaxClicks || len(in.Answer.Path) > maxClickPathPoints) {
+		return nil, origin, errx.InvalidRequest("点选题需要 answer.clicks，不超过 8 次点击且轨迹不超过 200 个点")
 	}
 	if domain.DragKind(p.Kind) {
 		if in.Answer == nil || len(in.Answer.Trajectory) > slider.MaxPoints {
@@ -823,6 +964,16 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 			points = append(points, slider.Point{T: t[0], X: t[1], Y: t[2]})
 		}
 	}
+	releasePow, err := g.powLimiter().Acquire(p.Algorithm, p.Params)
+	if errors.Is(err, pow.ErrVerifySaturated) {
+		g.Monitor.Argon2idSaturated()
+		return nil, origin, errx.ErrUnavailable
+	}
+	if err != nil {
+		return nil, origin, errx.ErrChallengeInvalid
+	}
+	defer releasePow()
+
 	// Another replica's clock may run up to skew behind ours and still accept
 	// the challenge through the whole of its own second exp+skew, so the mark
 	// lives until that second is over: one more than the two margins.
@@ -849,11 +1000,26 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		}
 		return g.fail(ctx, in.ClientIP, e)
 	}
-	if err := pow.Verify(p.Algorithm, p.ChallengeID, p.Params, in.Nonces); err != nil {
-		if errors.Is(err, pow.ErrProofInvalid) {
+	verifyErr := pow.Verify(p.Algorithm, p.ChallengeID, p.Params, in.Nonces)
+	releasePow()
+	if verifyErr != nil {
+		if errors.Is(verifyErr, pow.ErrProofInvalid) {
+			if p.Algorithm == pow.AlgArgon2idTarget {
+				g.Monitor.Argon2idVerified()
+			}
 			return nil, origin, fail(errx.ErrProofInvalid)
 		}
 		return nil, origin, errx.ErrChallengeInvalid
+	}
+	if p.Algorithm == pow.AlgArgon2idTarget {
+		g.Monitor.Argon2idVerified()
+	}
+	sealedOK := false
+	if in.SignalsSealed != "" {
+		if sig, ok := g.OpenSealedSignals(in.SignalsSealed, p.AppKey, p.Action); ok {
+			in.Signals = sig
+			sealedOK = true
+		}
 	}
 	input := risk.PointerMouse
 	if in.Signals != nil {
@@ -931,6 +1097,9 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 
 	// Behaviour during the interaction can only add risk, never remove it.
 	final := risk.Assessment{Score: state.Score, Reasons: state.Reasons}
+	if !sealedOK && in.Signals != nil && g.Settings.UnsealedSignalsScore > 0 && !slices.Contains(state.Reasons, risk.ReasonUnsealedSignals) {
+		final = final.Add(risk.Assessment{Score: g.Settings.UnsealedSignalsScore, Reasons: []string{risk.ReasonUnsealedSignals}})
+	}
 	if in.Signals != nil && in.Signals.UntrustedEvent {
 		final = final.Add(risk.Assessment{Score: risk.Weights[risk.ReasonUntrustedEvent], Reasons: []string{risk.ReasonUntrustedEvent}})
 	}
@@ -950,6 +1119,11 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 			observed = append(observed, risk.ReasonTrajectorySmooth)
 		}
 	}
+	if (isClick || isGrid) && input != risk.PointerKeyboard && input != risk.PointerTouch {
+		if click.FittsSuspicious(in.Answer.Clicks, in.Answer.Path, input) {
+			observed = append(observed, risk.ReasonClickPathSuspicious)
+		}
+	}
 	if state.Prefix != "" && clientip.Prefix(in.ClientIP) != state.Prefix {
 		observed = append(observed, risk.ReasonIPChanged)
 	}
@@ -966,12 +1140,18 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		return nil, origin, errx.ErrUnavailable
 	}
 	exp := now.Add(g.Settings.TokenTTL).Unix()
-	st.level = risk.Level(final.Score, g.Settings.RiskMedium, g.Settings.RiskHigh)
+	solveLevel := risk.Level(final.Score, riskMed, riskHigh)
+	if ipEffect == domain.ListAllow {
+		final = final.Add(risk.Assessment{Reasons: []string{risk.ReasonIPAllowlisted}})
+		solveLevel = risk.LevelLow
+	}
+	st.level = solveLevel
 	st.reasons, st.added = final.Reasons, newReasons(state.Reasons, final.Reasons)
 	// Keep the record past expiry so verify can say EXPIRED/CONSUMED, not INVALID.
 	keyTTL := g.Settings.TokenTTL + g.Settings.ResultTTL
 	rec := repository.TokenRecord{Action: p.Action, Origin: p.Origin, ExpiresAt: exp, Kind: p.Kind,
-		RiskLevel: risk.Level(final.Score, g.Settings.RiskMedium, g.Settings.RiskHigh), Reasons: final.Reasons}
+		RiskLevel: solveLevel, Reasons: final.Reasons,
+		Prefix: clientip.Prefix(in.ClientIP), IntentHash: state.IntentHash}
 	if err := g.State.PutToken(ctx, app.ID, hashToken(token), rec, keyTTL); err != nil {
 		// The challenge is already marked; failing here issues fewer tokens, never more.
 		logx.WithContext(ctx).Errorf("store token: %v", err)

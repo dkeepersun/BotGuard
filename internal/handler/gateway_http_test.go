@@ -3,10 +3,20 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,7 +29,9 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/challenge"
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
+	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/pow"
+	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/signature"
 	"github.com/zeromicro/go-zero/core/stores/redis"
 	"github.com/zeromicro/go-zero/rest"
@@ -33,8 +45,11 @@ func (apps) AppByKey(_ context.Context, k string) (*domain.App, error) {
 		return nil, domain.ErrNotFound
 	}
 	return &domain.App{ID: 1, AppKey: k, Enabled: true, Origins: []string{"https://a.example", "app://com.example.shop"},
-		Actions: map[string]domain.ActionPolicy{"login": {Enabled: true, Mode: domain.ModeInvisible, Puzzles: 2, Difficulty: 8}},
-		UI:      domain.AppUI{Lang: "en", Theme: "dark", Texts: map[string]string{"idle": "Prove you are human"}}}, nil
+		Actions: map[string]domain.ActionPolicy{
+			"login": {Enabled: true, Mode: domain.ModeInvisible, Puzzles: 2, Difficulty: 8},
+			"pay":   {Enabled: true, Mode: domain.ModeInvisible, Puzzles: 2, Difficulty: 8, RequireIntent: true},
+		},
+		UI: domain.AppUI{Lang: "en", Theme: "dark", Texts: map[string]string{"idle": "Prove you are human"}}}, nil
 }
 
 func (apps) SecretPair(_ context.Context, id string) (*domain.SecretPair, error) {
@@ -52,16 +67,25 @@ type envelope struct {
 }
 
 func newServer(t *testing.T, verifyQuota int) http.Handler {
+	return newServerWithProxies(t, verifyQuota, nil, 0)
+}
+
+func newServerWithProxies(t *testing.T, verifyQuota int, trustedProxies []string, unsealedScore int) http.Handler {
 	mr := miniredis.RunT(t)
 	rds := redis.New(mr.Addr(), redis.WithIdentity())
-	keys, _ := challenge.NewKeyring([]challenge.Key{{ID: "k1", Secret: bytes.Repeat([]byte("s"), 32), Active: true}})
-	ips, _ := clientip.New(nil)
+	secret := bytes.Repeat([]byte("s"), 32)
+	keys, _ := challenge.NewKeyring([]challenge.Key{{ID: "k1", Secret: secret, Active: true}})
+	ips, err := clientip.New(trustedProxies)
+	if err != nil {
+		t.Fatal(err)
+	}
 	g := &Gateway{
 		Logic: &logic.Gateway{Apps: apps{}, State: repository.NewState(rds), Limiter: repository.NewRateLimiter(rds), Keys: keys,
 			Settings: logic.Settings{ChallengeTTL: 2 * time.Minute, TokenTTL: time.Minute, ResultTTL: 10 * time.Minute, SignatureWindow: 5 * time.Minute,
 				ClockSkew: 5 * time.Second, MaxDifficulty: 1 << 20, ChallengePerIPPerMinute: 100, SolvePerIPPerMinute: 100,
 				VerifyPerKeyPerMinute: verifyQuota, RiskMedium: 30, RiskHigh: 70, HighDifficultyFactor: 4, FallbackDifficultyFactor: 8,
-				FallbackPerIPPerMinute: 5, FailureWindow: 10 * time.Minute, SliderTolerance: 4},
+				FallbackPerIPPerMinute: 5, FailureWindow: 10 * time.Minute, SliderTolerance: 4,
+				UnsealedSignalsScore: unsealedScore, SignalSealKey: secret},
 			Now: time.Now},
 		IPs:   ips,
 		Ready: func(context.Context) string { return "" },
@@ -277,6 +301,66 @@ func TestUIEndpoint(t *testing.T) {
 	}
 }
 
+func TestIntentHTTPFlowAndCORSHeaders(t *testing.T) {
+	h := newServer(t, 100)
+	const origin = "https://a.example"
+
+	// Missing intent on pay -> 403 INTENT_REQUIRED with CORS header for allowed origin.
+	w, env := call(t, h, http.MethodPost, "/v1/challenges", "text/plain", origin, "", `{"app_key":"app_public","action":"pay"}`)
+	if w.Code != http.StatusForbidden || env.Code != "INTENT_REQUIRED" || w.Header().Get("Access-Control-Allow-Origin") != origin {
+		t.Fatalf("INTENT_REQUIRED: %d %+v %v", w.Code, env, w.Header())
+	}
+
+	// Bad intent on pay -> 400 INTENT_INVALID with CORS header for allowed origin.
+	w, env = call(t, h, http.MethodPost, "/v1/challenges", "text/plain", origin, "", `{"app_key":"app_public","action":"pay","intent":"bgi1.bad"}`)
+	if w.Code != http.StatusBadRequest || env.Code != "INTENT_INVALID" || w.Header().Get("Access-Control-Allow-Origin") != origin {
+		t.Fatalf("INTENT_INVALID: %d %+v %v", w.Code, env, w.Header())
+	}
+
+	// Disallowed origin gets 403 ORIGIN_NOT_ALLOWED without CORS header even when intent is missing.
+	w, env = call(t, h, http.MethodPost, "/v1/challenges", "text/plain", "https://evil.example", "", `{"app_key":"app_public","action":"pay"}`)
+	if w.Code != http.StatusForbidden || env.Code != "ORIGIN_NOT_ALLOWED" || w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("disallowed origin: %d %+v %v", w.Code, env, w.Header())
+	}
+
+	// Full HTTP round-trip with valid bgi1 ticket and verify intent_hash.
+	const subject = "order:42:user:alice"
+	ticket, err := intent.Sign("app_public", "key_public", []byte("s3cret"), "pay", subject, 5*time.Minute, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issueBody, _ := json.Marshal(map[string]string{"app_key": "app_public", "action": "pay", "intent": ticket})
+	w, env = call(t, h, http.MethodPost, "/v1/challenges", "text/plain", origin, "", string(issueBody))
+	if w.Code != http.StatusOK || env.Code != "OK" || w.Header().Get("Access-Control-Allow-Origin") != origin {
+		t.Fatalf("valid intent challenge: %d %+v", w.Code, env)
+	}
+	var ch logic.IssueOutput
+	_ = json.Unmarshal(env.Data, &ch)
+	nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
+	solveBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "challenge": ch.Challenge, "nonces": nonces})
+	w, env = call(t, h, http.MethodPost, "/v1/solutions", "application/json", origin, "", string(solveBody))
+	if w.Code != http.StatusOK {
+		t.Fatalf("solve: %d %+v", w.Code, env)
+	}
+	var sol logic.SolveOutput
+	_ = json.Unmarshal(env.Data, &sol)
+
+	// Verify without intent_hash -> 200 INTENT_MISMATCH.
+	vMissing, _ := json.Marshal(map[string]string{"app_key": "app_public", "token": sol.Token, "action": "pay", "request_id": "http-intent-1"})
+	w, env = call(t, h, http.MethodPost, "/v1/verify", "application/json", "", "s3cret", string(vMissing))
+	if w.Code != http.StatusOK || string(env.Data) != `{"success":false,"reason":"INTENT_MISMATCH"}` {
+		t.Fatalf("verify missing intent_hash: %d %s", w.Code, env.Data)
+	}
+
+	// Verify with matching intent_hash -> 200 PASS.
+	ih, _ := intent.HashSubject(subject)
+	vOK, _ := json.Marshal(map[string]string{"app_key": "app_public", "token": sol.Token, "action": "pay", "request_id": "http-intent-2", "intent_hash": ih})
+	w, env = call(t, h, http.MethodPost, "/v1/verify", "application/json", "", "s3cret", string(vOK))
+	if w.Code != http.StatusOK || !strings.Contains(string(env.Data), `"success":true`) {
+		t.Fatalf("verify matching intent_hash: %d %s", w.Code, env.Data)
+	}
+}
+
 // A visitor who closes the page is no reason to alert; a deadline that ran
 // out is, and so are the visitor's own errors counted as before.
 func TestLeft(t *testing.T) {
@@ -291,5 +375,171 @@ func TestLeft(t *testing.T) {
 		left(at(context.Background()), routeSolutions, errx.ErrUnavailable) || left(at(gone), routeSolutions, errx.InvalidRequest("x")) ||
 		left(at(gone), routeVerify, errx.ErrUnavailable) {
 		t.Fatal("wrong requests counted")
+	}
+}
+
+func sealSignalsHTTP(t *testing.T, bucket, keyHex, appKey, action string, sig risk.Signals) string {
+	t.Helper()
+	key, err := hex.DecodeString(keyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := json.Marshal(sig)
+	nonce := []byte("abcdefghijkl")
+	cipherText := make([]byte, len(plain))
+	var blockIn [28]byte
+	copy(blockIn[:12], "bg-seal-enc\x00")
+	copy(blockIn[12:24], nonce)
+	for off, counter := 0, uint32(0); off < len(plain); off, counter = off+32, counter+1 {
+		binary.BigEndian.PutUint32(blockIn[24:28], counter)
+		m := hmac.New(sha256.New, key)
+		m.Write(blockIn[:])
+		stream := m.Sum(nil)
+		for i := off; i < min(len(plain), off+32); i++ {
+			cipherText[i] = plain[i] ^ stream[i-off]
+		}
+	}
+	header := "v1." + bucket + "." + base64.RawURLEncoding.EncodeToString(nonce) + "." + base64.RawURLEncoding.EncodeToString(cipherText)
+	m := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(m, "bg-seal-mac\x00%s\x00%d:%s\x00%d:%s", header, len(appKey), appKey, len(action), action)
+	return header + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
+	h := newServerWithProxies(t, 100, []string{"10.0.0.0/8"}, 30)
+	const origin = "https://a.example"
+	const chromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
+
+	// 1. GET /sdk/v1/signals.js injects hourly rotating SEAL_CONFIG.
+	sdkReq := httptest.NewRequest(http.MethodGet, "/sdk/v1/signals.js", nil)
+	sdkW := httptest.NewRecorder()
+	h.ServeHTTP(sdkW, sdkReq)
+	if sdkW.Code != 200 || sdkW.Header().Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("signals.js: %d %v", sdkW.Code, sdkW.Header())
+	}
+	re := regexp.MustCompile(`const SEAL_CONFIG = \{"bucket":"(\d+)","key":"([0-9a-f]{64})"\};`)
+	m := re.FindStringSubmatch(sdkW.Body.String())
+	if m == nil {
+		t.Fatalf("SEAL_CONFIG not injected in /sdk/v1/signals.js")
+	}
+	bucket, keyHex := m[1], m[2]
+
+	cleanSig := risk.Signals{UserAgent: chromeUA, MsToClick: 1800, PointerMovesBeforeClick: 20, PointerType: "mouse"}
+	sealed := sealSignalsHTTP(t, bucket, keyHex, "app_public", "login", cleanSig)
+
+	// 2. Untrusted peer sending X-BG-TLS-Fingerprint=bot is IGNORED.
+	issueAndVerifyReasons := func(remote, xff, tlsFP, secCHUA, verifyClientIP, reqID string) ([]string, int, string) {
+		t.Helper()
+		issueBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "action": "login", "signals_sealed": sealed})
+		req := httptest.NewRequest(http.MethodPost, "/v1/challenges", bytes.NewReader(issueBody))
+		req.RemoteAddr = remote
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		req.Header.Set("User-Agent", chromeUA)
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		if tlsFP != "" {
+			req.Header.Set(HeaderTLSFingerprint, tlsFP)
+		}
+		if secCHUA != "" {
+			req.Header.Set("Sec-CH-UA", secCHUA)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var env envelope
+		_ = json.Unmarshal(w.Body.Bytes(), &env)
+		var ch logic.IssueOutput
+		_ = json.Unmarshal(env.Data, &ch)
+
+		nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
+		solveBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "challenge": ch.Challenge, "nonces": nonces, "signals_sealed": sealed})
+		sreq := httptest.NewRequest(http.MethodPost, "/v1/solutions", bytes.NewReader(solveBody))
+		sreq.RemoteAddr = remote
+		if xff != "" {
+			sreq.Header.Set("X-Forwarded-For", xff)
+		}
+		sreq.Header.Set("Content-Type", "application/json")
+		sreq.Header.Set("Origin", origin)
+		sreq.Header.Set("User-Agent", chromeUA)
+		sw := httptest.NewRecorder()
+		h.ServeHTTP(sw, sreq)
+		_ = json.Unmarshal(sw.Body.Bytes(), &env)
+		var sol logic.SolveOutput
+		_ = json.Unmarshal(env.Data, &sol)
+
+		vmap := map[string]string{"app_key": "app_public", "token": sol.Token, "action": "login", "request_id": reqID}
+		if verifyClientIP != "" {
+			vmap["client_ip"] = verifyClientIP
+		}
+		vb, _ := json.Marshal(vmap)
+		vw, venv := call(t, h, http.MethodPost, "/v1/verify", "application/json", "", "s3cret", string(vb))
+		if vw.Code != 200 {
+			return nil, vw.Code, venv.Code
+		}
+		var vout logic.VerifyOutput
+		_ = json.Unmarshal(venv.Data, &vout)
+		return vout.RiskReasons, vw.Code, venv.Code
+	}
+
+	// Untrusted peer (192.0.2.10 not in 10.0.0.0/8) sends X-BG-TLS-Fingerprint: bot -> ignored!
+	reasons, status, _ := issueAndVerifyReasons("192.0.2.10:5000", "", "bot", "", "192.0.2.55", "r-untrusted-fp")
+	if status != 200 || len(reasons) != 0 {
+		t.Fatalf("untrusted peer TLS header must be ignored and same /24 clean: %d %v", status, reasons)
+	}
+
+	// Trusted proxy (10.0.0.2) forwards JA4 without ALPN + HeadlessChrome Sec-CH-UA, and verify reports different /24!
+	reasons, status, _ = issueAndVerifyReasons("10.0.0.2:5000", "192.0.2.10", "t13d151600_8daaf6152771_b0da82dd1658", `"HeadlessChrome";v="140"`, "203.0.113.9", "r-trusted-fp")
+	if status != 200 || !slices.Contains(reasons, risk.ReasonTLSUAMismatch) ||
+		!slices.Contains(reasons, risk.ReasonClientHintsMismatch) ||
+		!slices.Contains(reasons, risk.ReasonVerifyIPChanged) {
+		t.Fatalf("expected TLS_UA_MISMATCH, CLIENT_HINTS_MISMATCH, VERIFY_IP_CHANGED: %d %v", status, reasons)
+	}
+
+	// Malformed client_ip on /v1/verify returns 400 INVALID_REQUEST.
+	_, badStatus, badCode := issueAndVerifyReasons("192.0.2.10:5000", "", "", "", "192.0.2.10:8080", "r-bad-client-ip")
+	if badStatus != 400 || badCode != "INVALID_REQUEST" {
+		t.Fatalf("malformed client_ip: %d %s", badStatus, badCode)
+	}
+
+	// Cross-language round-trip: execute the actual served /sdk/v1/signals.js
+	// in Node WebCrypto and verify Go opens the sealed output.
+	if node, err := exec.LookPath("node"); err == nil {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "signals.mjs"), sdkW.Body.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Stub spawn.js so signals.mjs loads standalone without spinning up a worker.
+		if err := os.WriteFile(filepath.Join(dir, "spawn.js"), []byte("export const spawnWorker = () => null;\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		patched := strings.Replace(sdkW.Body.String(), "'./spawn.js'", "'./spawn.js'", 1)
+		_ = os.WriteFile(filepath.Join(dir, "signals.mjs"), []byte(patched), 0o600)
+		script := `import { sealSignals } from './signals.mjs';
+const s = await sealSignals({ user_agent: ` + strconv.Quote(chromeUA) + `, ms_to_click: 1900, pointer_moves_before_click: 24, pointer_type: 'mouse', worker_mismatch: true }, 'app_public', 'login');
+process.stdout.write(s || '');`
+		cmd := exec.Command(node, "--input-type=module", "-e", script)
+		cmd.Dir = dir
+		jsOut, err := cmd.CombinedOutput()
+		if err != nil || !strings.HasPrefix(string(jsOut), "v1."+bucket+".") {
+			t.Fatalf("node sealSignals failed: %v %q", err, string(jsOut))
+		}
+		jsSealed := string(jsOut)
+		issueBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "action": "login", "signals_sealed": jsSealed})
+		_, env := call(t, h, http.MethodPost, "/v1/challenges", "application/json", origin, "", string(issueBody))
+		var ch logic.IssueOutput
+		_ = json.Unmarshal(env.Data, &ch)
+		nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
+		solveBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "challenge": ch.Challenge, "nonces": nonces, "signals_sealed": jsSealed})
+		_, env = call(t, h, http.MethodPost, "/v1/solutions", "application/json", origin, "", string(solveBody))
+		var sol logic.SolveOutput
+		_ = json.Unmarshal(env.Data, &sol)
+		vb, _ := json.Marshal(map[string]string{"app_key": "app_public", "token": sol.Token, "action": "login", "request_id": "r-js-go"})
+		_, venv := call(t, h, http.MethodPost, "/v1/verify", "application/json", "", "s3cret", string(vb))
+		var vout logic.VerifyOutput
+		_ = json.Unmarshal(venv.Data, &vout)
+		if !vout.Success || !slices.Contains(vout.RiskReasons, risk.ReasonWorkerMismatch) || slices.Contains(vout.RiskReasons, risk.ReasonUnsealedSignals) {
+			t.Fatalf("js->go sealed round-trip: %+v", vout)
+		}
 	}
 }

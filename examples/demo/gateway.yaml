@@ -24,6 +24,15 @@ Challenge:
       Active: true
   TTLSeconds: 120
   MaxDifficulty: 1000000
+  # Demo-friendly memory-hard Argon2id PoW for high-risk challenges (~50-100 ms).
+  Argon2id:
+    Enabled: true
+    MemoryKiB: 1024
+    Iterations: 2
+    Puzzles: 4
+    Difficulty: 4
+    MaxConcurrent: 4
+    MaxMemoryMB: 64
 
 SecretKEK: ${BOTGUARD_SECRET_KEK}
 SecretKEKPrevious: []

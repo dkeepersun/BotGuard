@@ -25,14 +25,20 @@ var reasonNames = map[string]string{
 	"NO_INTERACTION": "没有交互记录", "DESKTOP_TOUCH": "桌面系统声称触摸", "PREFIX_RECENT_FAILURES": "同网段近期失败",
 	"IP_CHANGED": "签发与提交不在同一网段", "SOLVE_TOO_FAST": "作答过快", "POINTER_MISMATCH": "输入方式前后不一致",
 	"CDP": "调试协议控制（Puppeteer / Playwright 或打开了开发者工具）", "NATIVE_TAMPERED": "浏览器原生函数被改写",
-	"TRAJECTORY_SMOOTH": "拖动速度过于平滑", "APP_UNDER_ATTACK": "应用处于被刷模式",
+	"TRAJECTORY_SMOOTH": "拖动速度过于平滑", "CLICK_PATH_SUSPICIOUS": "点击轨迹异常", "APP_UNDER_ATTACK": "应用处于被刷模式",
+	"WORKER_MISMATCH": "Worker 环境不一致", "MEDIA_MISMATCH": "媒体与屏幕特征矛盾", "CANVAS_TAMPERED": "Canvas 读数被篡改",
+	"WORKER_NO_WEBDRIVER": "Worker 环境矛盾但无 WebDriver", "CANVAS_NO_WEBDRIVER": "Canvas 被改写但无 WebDriver",
+	"CLIENT_HINTS_MISMATCH": "请求头特征矛盾",
+	"TLS_UA_MISMATCH":       "TLS 指纹与浏览器不符", "UNSEALED_SIGNALS": "信号未封装",
+	"VERIFY_IP_CHANGED": "核验网段变化", "IP_ALLOWLISTED": "IP 白名单放行",
 	// Verify rejections.
 	"TOKEN_INVALID": "token 无效", "TOKEN_EXPIRED": "token 过期", "TOKEN_CONSUMED": "token 已被使用",
-	"ACTION_MISMATCH": "action 不符", "ORIGIN_NOT_ALLOWED": "来源不允许", "APP_MISMATCH": "应用不符",
+	"ACTION_MISMATCH": "action 不符", "ORIGIN_NOT_ALLOWED": "来源不允许", "APP_MISMATCH": "应用不符", "INTENT_MISMATCH": "业务意图不符",
 	// Browser-side errors.
 	"PROOF_INVALID": "PoW 证明错误", "ANSWER_INVALID": "答案或轨迹未通过", "CHALLENGE_USED": "challenge 重复提交",
 	"CHALLENGE_EXPIRED": "challenge 过期", "CHALLENGE_INVALID": "challenge 无效", "RATE_LIMITED": "触发限流",
-	"INVALID_REQUEST": "请求格式错误", "ACTION_FORBIDDEN": "action 未启用", "APP_FORBIDDEN": "应用已停用",
+	"INVALID_REQUEST": "请求格式错误", "ACTION_FORBIDDEN": "action 未启用", "APP_FORBIDDEN": "应用已停用", "IP_FORBIDDEN": "IP 已被封禁",
+	"INTENT_REQUIRED": "缺少业务意图凭证", "INTENT_INVALID": "业务意图凭证无效",
 	"UNAVAILABLE": "服务不可用", "UNAUTHORIZED": "签名无效", "TIMESTAMP_EXPIRED": "时间戳过期",
 	"NONCE_REUSED": "请求重放", "IDEMPOTENCY_CONFLICT": "request_id 冲突", "pass": "通过",
 }
@@ -248,14 +254,16 @@ var kindOrder = append([]string{domain.KindInvisible}, append(append([]string{},
 type DetailItem struct{ Label, Value string }
 
 var detailLabels = map[string]string{
-	"action": "action", "enabled": "状态", "mode": "出题方式", "kinds": "题型", "client_select": "页面指定题型", "puzzles": "PoW 子题数", "difficulty": "每题难度",
-	"origin": "来源", "name": "名称", "remark": "备注", "role": "角色", "username": "用户名", "new_secret_id": "新密钥对",
+	"action": "action", "enabled": "状态", "mode": "出题方式", "kinds": "题型", "client_select": "页面指定题型", "require_intent": "业务意图绑定", "durable_consume": "持久化防双花账本", "puzzles": "PoW 子题数", "difficulty": "每题难度",
+	"origin": "来源", "cidr": "IP / 网段", "effect": "动作", "risk_medium": "中风险阈值", "risk_high": "高风险阈值",
+	"snapshot_id": "快照编号", "pre_snapshot_id": "回滚前快照", "policy_version": "策略版本", "target_version": "目标策略版本", "note": "备注", "request_id": "请求 ID",
+	"name": "名称", "remark": "备注", "role": "角色", "username": "用户名", "new_secret_id": "新密钥对",
 	"grace": "宽限期", "expires_at": "过期时间", "totp": "动态码", "mfa": "动态码", "reason": "原因", "display_name": "显示名称", "app_key": "应用",
 	"kind": "渠道类型", "host": "发送到", "address_changed": "更换地址",
 }
 
-var detailOrder = []string{"username", "name", "action", "origin", "enabled", "mode", "kinds", "client_select", "puzzles", "difficulty", "role",
-	"display_name", "remark", "app_key", "new_secret_id", "grace", "expires_at", "totp", "mfa", "reason"}
+var detailOrder = []string{"username", "name", "action", "origin", "cidr", "effect", "risk_medium", "risk_high", "snapshot_id", "target_version", "pre_snapshot_id", "policy_version", "note", "enabled", "mode", "kinds", "client_select", "require_intent", "durable_consume", "puzzles", "difficulty", "role",
+	"display_name", "remark", "app_key", "new_secret_id", "grace", "expires_at", "totp", "mfa", "reason", "request_id"}
 
 var detailReasons = map[string]string{"unknown_user": "用户不存在", "bad_password": "密码错误", "disabled": "账号已停用",
 	"bad_otp": "动态码错误", "otp_reused": "动态码重复使用"}
@@ -307,7 +315,11 @@ func auditDetail(raw string) []DetailItem {
 				val = map[bool]string{true: "已验证", false: "未使用"}[v]
 			}
 		case float64:
-			val = formatNum(v)
+			if (k == "risk_medium" || k == "risk_high") && v == 0 {
+				val = "默认"
+			} else {
+				val = formatNum(v)
+			}
 		case []any:
 			var parts []string
 			for _, x := range v {
@@ -323,6 +335,13 @@ func auditDetail(raw string) []DetailItem {
 		default:
 			val = fmt.Sprint(v)
 			switch k {
+			case "effect":
+				switch val {
+				case domain.ListBlock:
+					val = "封禁"
+				case domain.ListAllow:
+					val = "放行"
+				}
 			case "kind":
 				if n, ok := alertKinds[val]; ok {
 					val = n
@@ -347,3 +366,24 @@ func auditDetail(raw string) []DetailItem {
 }
 
 var pointerNames = map[string]string{"mouse": "鼠标", "touch": "触摸", "pen": "触控笔", "keyboard": "键盘"}
+
+var stealthEnvSignals = []string{"WORKER_MISMATCH", "MEDIA_MISMATCH", "CANVAS_TAMPERED"}
+
+var extraComboNotes = map[string]string{
+	"WORKER_NO_WEBDRIVER": "隐身补丁改写了主线程 navigator，却遗漏了 DedicatedWorker",
+	"CANVAS_NO_WEBDRIVER": "反检测浏览器或指纹随机化插件篡改了 Canvas 读数，同时隐藏了 webdriver",
+}
+
+// StealthEnv returns the stealth-browser environment signal rows shown on /signals.
+func (c Counts) StealthEnv() []SignalRow {
+	signals := c.Signals()
+	return signalRows(c, "reason:", stealthEnvSignals, func(string) int64 { return signals })
+}
+
+// ComboNote returns existing when non-empty, or the explanation for newer contradictions.
+func (Counts) ComboNote(code, existing string) string {
+	if existing != "" {
+		return existing
+	}
+	return extraComboNotes[code]
+}

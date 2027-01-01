@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/password"
 	"github.com/dkeepersun/BotGuard/internal/store"
 	"github.com/dkeepersun/BotGuard/internal/testdb"
@@ -66,6 +67,14 @@ func TestUsageErrorsNeedNoDatabase(t *testing.T) {
 	r.run(2, "app", "explode")
 	r.run(2, "app", "create")
 	r.run(2, "origin", "add", "-app", "pk_x")
+	r.run(2, "list", "add", "-app", "pk_x", "-ip", "203.0.113.5")
+	r.run(2, "list", "remove", "-app", "pk_x")
+	r.run(2, "list", "show")
+	r.run(2, "app", "risk")
+	r.run(2, "policy", "save")
+	r.run(2, "policy", "list")
+	r.run(2, "policy", "rollback", "-app", "pk_x")
+	r.run(2, "policy", "rollback", "-app", "pk_x", "-id", "0")
 	r.run(2, "app", "list", "extra")
 	r.run(2, "action", "set", "-app", "pk_x", "-action", "login", "-mode", "slider", "-kinds", "click_text")
 	if out := r.run(1, "app", "list"); !strings.Contains(out, DriverEnv) {
@@ -272,5 +281,130 @@ func TestBackupAndRestoreCommands(t *testing.T) {
 	my := newRunner(t, store.Config{Driver: "mysql", DataSource: "u:p@tcp(127.0.0.1:1)/x"})
 	if out := my.run(3, "data", "backup", "-out", filepath.Join(dir, "x.db")); !strings.Contains(out, "mysqldump") {
 		t.Fatal(out)
+	}
+}
+
+func TestListAndRiskCommands(t *testing.T) {
+	dsn, _ := testdb.Open(t)
+	r := newRunner(t, dsn)
+	clock := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	r.app.Now = func() time.Time { return clock }
+
+	app := field(t, r.run(0, "app", "create", "-name", "风控测试"), "app_key")
+
+	if out := r.run(0, "list", "show", "-app", app); !strings.Contains(out, "无名单规则") {
+		t.Fatalf("empty list show: %s", out)
+	}
+	if out := r.run(0, "list", "add", "-app", app, "-ip", "203.0.113.5", "-effect", "block", "-ttl", "24h", "-remark", "scanner"); !strings.Contains(out, "203.0.113.5/32") || !strings.Contains(out, "2027-01-01T10:00:00Z") {
+		t.Fatalf("list add ip: %s", out)
+	}
+	if out := r.run(0, "list", "add", "-app", app, "-ip", "2001:DB8::7/48", "-effect", "allow", "-remark", "corp-v6"); !strings.Contains(out, "2001:db8::/48") || !strings.Contains(out, "永久生效") {
+		t.Fatalf("list add v6: %s", out)
+	}
+	r.run(1, "list", "add", "-app", app, "-ip", "203.0.113.5/32", "-effect", "block")
+	r.run(1, "list", "add", "-app", app, "-ip", "not-an-ip", "-effect", "block")
+	r.run(1, "list", "add", "-app", app, "-ip", "192.0.2.1", "-effect", "invalid")
+
+	shown := strings.Join(strings.Fields(r.run(0, "list", "show", "-app", app)), " ")
+	for _, want := range []string{"203.0.113.5/32 block 生效 2027-01-01T10:00:00Z", "scanner", "2001:db8::/48 allow 生效 永不", "corp-v6"} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("list show missing %q: %s", want, shown)
+		}
+	}
+
+	// Advance past expiry: list show marks it expired, and remove by bare IP deletes /32.
+	clock = clock.Add(25 * time.Hour)
+	if out := strings.Join(strings.Fields(r.run(0, "list", "show", "-app", app)), " "); !strings.Contains(out, "203.0.113.5/32 block 已过期") {
+		t.Fatalf("expired list show: %s", out)
+	}
+	if out := r.run(0, "list", "remove", "-app", app, "-ip", "203.0.113.5"); !strings.Contains(out, "203.0.113.5/32") {
+		t.Fatalf("list remove: %s", out)
+	}
+	r.run(1, "list", "remove", "-app", app, "-ip", "203.0.113.5")
+
+	// Per-app risk threshold overrides via CLI.
+	r.run(1, "app", "risk", "-app", app, "-medium", "70", "-high", "30")
+	r.run(1, "app", "risk", "-app", app, "-medium", "30")
+	if out := r.run(0, "app", "risk", "-app", app, "-medium", "25", "-high", "65"); !strings.Contains(out, "medium=25，high=65") {
+		t.Fatalf("app risk set: %s", out)
+	}
+	if out := r.run(0, "app", "risk", "-app", app, "-high", "80"); !strings.Contains(out, "medium=25，high=80") {
+		t.Fatalf("app risk partial update: %s", out)
+	}
+	if out := r.run(0, "app", "show", "-app", app); !strings.Contains(out, "风险阈值：medium=25, high=80") {
+		t.Fatalf("app show risk: %s", out)
+	}
+	if out := r.run(0, "app", "risk", "-app", app, "-medium", "0", "-high", "0"); !strings.Contains(out, "使用网关默认配置") {
+		t.Fatalf("app risk reset: %s", out)
+	}
+}
+
+func TestPolicySnapshotsAndActionSwitchesCLI(t *testing.T) {
+	dsn, db := testdb.Open(t)
+	r := newRunner(t, dsn)
+	clock := time.Date(2026, 12, 31, 18, 0, 0, 0, time.UTC)
+	r.app.Now = func() time.Time { return clock }
+
+	app := field(t, r.run(0, "app", "create", "-name", "快照测试"), "app_key")
+	r.run(0, "origin", "add", "-app", app, "-origin", "https://snap.example")
+	r.run(0, "app", "risk", "-app", app, "-medium", "20", "-high", "60")
+	r.run(0, "list", "add", "-app", app, "-ip", "203.0.113.77", "-effect", "block", "-remark", "bot")
+	if out := r.run(0, "action", "set", "-app", app, "-action", "pay", "-mode", "interactive", "-kinds", "rotate,spatial", "-require-intent", "-durable-consume"); !strings.Contains(out, "意图绑定 启用，防双花账本 启用") {
+		t.Fatalf("action set switches: %s", out)
+	}
+	// Unspecified flags preserve require-intent and durable-consume.
+	if out := r.run(0, "action", "set", "-app", app, "-action", "pay", "-difficulty", "5000"); !strings.Contains(out, "意图绑定 启用，防双花账本 启用") {
+		t.Fatalf("action set did not preserve switches: %s", out)
+	}
+	show := strings.Join(strings.Fields(r.run(0, "app", "show", "-app", app)), " ")
+	if !strings.Contains(show, "pay 启用 interactive rotate,spatial 不允许 8 5000 启用 启用") {
+		t.Fatalf("app show missing action switches: %s", show)
+	}
+
+	if out := r.run(0, "policy", "list", "-app", app); !strings.Contains(out, "无策略快照") {
+		t.Fatalf("empty policy list: %s", out)
+	}
+	saveOut := r.run(0, "policy", "save", "-app", app, "-note", "v1-baseline")
+	if !strings.Contains(saveOut, "已保存策略快照 #1") {
+		t.Fatalf("policy save: %s", saveOut)
+	}
+	listOut := strings.Join(strings.Fields(r.run(0, "policy", "list", "-app", app)), " ")
+	if !strings.Contains(listOut, "1 6") || !strings.Contains(listOut, "v1-baseline") {
+		t.Fatalf("policy list: %s", listOut)
+	}
+
+	// Modify configuration, then roll back to snapshot #1.
+	r.run(0, "action", "set", "-app", app, "-action", "pay", "-require-intent=false", "-durable-consume=false")
+	r.run(0, "app", "risk", "-app", app, "-medium", "0", "-high", "0")
+	r.run(0, "list", "remove", "-app", app, "-ip", "203.0.113.77")
+
+	rbOut := r.run(0, "policy", "rollback", "-app", app, "-id", "1")
+	if !strings.Contains(rbOut, "已回滚应用 "+app+" 到策略快照 #1") {
+		t.Fatalf("policy rollback: %s", rbOut)
+	}
+	restoredShow := strings.Join(strings.Fields(r.run(0, "app", "show", "-app", app)), " ")
+	if !strings.Contains(restoredShow, "风险阈值：medium=20, high=60") || !strings.Contains(restoredShow, "pay 启用 interactive rotate,spatial 不允许 8 5000 启用 启用") {
+		t.Fatalf("restored app show: %s", restoredShow)
+	}
+	restoredList := r.run(0, "list", "show", "-app", app)
+	if !strings.Contains(restoredList, "203.0.113.77/32") {
+		t.Fatalf("restored ip list: %s", restoredList)
+	}
+	// Pre-rollback snapshot was automatically recorded as #2.
+	afterList := r.run(0, "policy", "list", "-app", app)
+	if !strings.Contains(afterList, "回滚前自动快照") {
+		t.Fatalf("missing auto pre-rollback snapshot: %s", afterList)
+	}
+	r.run(1, "policy", "rollback", "-app", app, "-id", "999")
+
+	// Also verify data purge cleans expired consumed tokens.
+	if err := repository.NewTokenLedger(db).Record(context.Background(), repository.ConsumedToken{
+		AppID: 1, TokenHash: strings.Repeat("f", 64), RequestID: "cli-r1", RequestDigest: strings.Repeat("e", 64),
+		Outcome: "PASS:1", ConsumedAt: clock.Unix() - 120, ExpiresAt: clock.Unix() - 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.run(0, "data", "purge"); !strings.Contains(out, "过期消费记录 1 条") {
+		t.Fatalf("data purge consumed tokens: %s", out)
 	}
 }

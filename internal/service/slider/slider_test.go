@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/imagegen/photos"
 	"image/jpeg"
 	"image/png"
 	"math"
 	"math/rand/v2"
+	"os"
 	"strings"
 	"testing"
 )
@@ -44,7 +46,7 @@ func TestGenerate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.X < PieceSize+20 || p.X > Width-PieceSize || p.Y < 4 || p.Y > Height-PieceSize-4 {
+		if p.X < minX || p.X >= maxX || p.Y < 4 || p.Y > Height-PieceSize-4 {
 			t.Fatalf("seed %d: answer out of range %d,%d", i, p.X, p.Y)
 		}
 		bg, err := jpeg.Decode(bytes.NewReader(decode(t, p.Background, "data:image/jpeg;base64,")))
@@ -55,6 +57,14 @@ func TestGenerate(t *testing.T) {
 		if err != nil || pc.Bounds().Dx() != PieceSize {
 			t.Fatalf("piece: %v", err)
 		}
+	}
+	if dir := os.Getenv("SLIDER_SAMPLE_DIR"); dir != "" {
+		p1, _ := Generate(seeded(7), imagegen.Source{})
+		_ = os.WriteFile(dir+"/slider_proc_bg.jpg", decode(t, p1.Background, "data:image/jpeg;base64,"), 0o644)
+		_ = os.WriteFile(dir+"/slider_proc_piece.png", decode(t, p1.Piece, "data:image/png;base64,"), 0o644)
+		p2, _ := Generate(seeded(12), imagegen.Source{Photos: photos.Library(), Share: 1})
+		_ = os.WriteFile(dir+"/slider_photo_bg.jpg", decode(t, p2.Background, "data:image/jpeg;base64,"), 0o644)
+		_ = os.WriteFile(dir+"/slider_photo_piece.png", decode(t, p2.Piece, "data:image/png;base64,"), 0o644)
 	}
 }
 
@@ -164,14 +174,155 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// One decoy always fits on the row, inside the answer range and clear of the
-// real slot, wherever that is.
+// Decoys (2) always fit on the row, inside the answer range and pairwise clear
+// of the real slot and each other, wherever the real slot is placed.
 func TestDecoyFits(t *testing.T) {
 	r := seeded(3)
 	for x := minX; x < maxX; x++ {
-		d := decoyX(r, []int{x})
-		if d < minX || d >= maxX || overlaps(d, x) {
-			t.Fatalf("slot at %d: decoy at %d", x, d)
+		taken, ok := placeDecoys(r, x)
+		if !ok || len(taken) != 1+Decoys || taken[0] != x {
+			t.Fatalf("slot at %d: failed to place %d decoys: %v", x, Decoys, taken)
 		}
+		for i, a := range taken {
+			if a < minX || a >= maxX {
+				t.Fatalf("slot at %d: position %d out of [%d, %d)", x, a, minX, maxX)
+			}
+			for j := i + 1; j < len(taken); j++ {
+				if overlaps(a, taken[j]) {
+					t.Fatalf("slot at %d: %d overlaps %d", x, a, taken[j])
+				}
+			}
+		}
+	}
+}
+
+func cubicBezierEase(u, x1, y1, x2, y2 float64) float64 {
+	lo, hi, s := 0.0, 1.0, u
+	for range 18 {
+		om := 1 - s
+		bx := 3*om*om*s*x1 + 3*om*s*s*x2 + s*s*s
+		if bx < u {
+			lo = s
+		} else {
+			hi = s
+		}
+		s = 0.5 * (lo + hi)
+	}
+	om := 1 - s
+	return 3*om*om*s*y1 + 3*om*s*s*y2 + s*s*s
+}
+
+func TestSmooth(t *testing.T) {
+	// Human 1: recorded-style drag with overshoot correction (existing fixture).
+	if Smooth(humanDrag(180)) {
+		t.Error("humanDrag with overshoot alignment must not be flagged Smooth")
+	}
+
+	// Human 2: hand tremor + sensor pixel rounding without reversal.
+	r := seeded(202)
+	var handTremor []Point
+	tm := 0.0
+	for i := 0; i <= 30; i++ {
+		p := float64(i) / 30
+		u := math.Pow(p, 0.72)
+		e := u * u * (3 - 2*u)
+		tremor := (r.Float64() - 0.5) * 2.4
+		if i == 0 || i == 30 {
+			tremor = 0
+		}
+		handTremor = append(handTremor, Point{
+			T: tm,
+			X: math.Round(e*175 + tremor),
+			Y: math.Round(math.Sin(p*2.6)*3 + (r.Float64()-0.5)*1.5),
+		})
+		tm += 14 + float64(r.IntN(8))
+	}
+	if Smooth(handTremor) {
+		t.Error("human drag with natural hand tremor must not be flagged Smooth")
+	}
+
+	// Human 3: ballistic primary submovement followed by slow alignment submovements in final 20%.
+	var ballistic []Point
+	tm, x, y := 0.0, 0.0, 0.0
+	ballistic = append(ballistic, Point{0, 0, 0})
+	for i := 1; i <= 15; i++ {
+		tm += 15 + float64(r.IntN(6))
+		p := float64(i) / 15
+		x = min(180*0.86, x+math.Round(math.Sin(p*math.Pi)*15*(0.8+0.4*r.Float64())))
+		y += math.Round((r.Float64() - 0.45) * 1.3)
+		ballistic = append(ballistic, Point{tm, x, y})
+	}
+	for x < 180 {
+		tm += 18 + float64(r.IntN(22))
+		x = min(180, x+math.Round(0.7+r.Float64()*2.5))
+		y += math.Round((r.Float64() - 0.5) * 1.0)
+		ballistic = append(ballistic, Point{tm, x, y})
+	}
+	if Smooth(ballistic) {
+		t.Error("human ballistic + late alignment drag must not be flagged Smooth")
+	}
+
+	// Bot 1: easeInOutQuad evaluated at jittered timestamps dt in [9, 27] ms.
+	makeJitteredTimestamps := func(seed uint64, n int) []float64 {
+		rng := seeded(seed)
+		ts := make([]float64, n+1)
+		for i := 1; i <= n; i++ {
+			ts[i] = ts[i-1] + 9 + rng.Float64()*18
+		}
+		return ts
+	}
+	tsQuad := makeJitteredTimestamps(71, 26)
+	var botQuad []Point
+	for _, tVal := range tsQuad {
+		u := tVal / tsQuad[len(tsQuad)-1]
+		var e float64
+		if u < 0.5 {
+			e = 2 * u * u
+		} else {
+			e = 1 - math.Pow(-2*u+2, 2)/2
+		}
+		botQuad = append(botQuad, Point{T: tVal, X: e * 180, Y: math.Sin(u*math.Pi) * 3})
+	}
+	if Check(180, 180, 4, botQuad, "mouse") != "" {
+		t.Fatal("botQuad should pass hard Check so Smooth is what flags it")
+	}
+	if !Smooth(botQuad) {
+		t.Error("easeInOutQuad + timing jitter bot must be flagged Smooth")
+	}
+
+	// Bot 2: CSS cubic-bezier(0.42, 0, 0.58, 1) + timing jitter (22 steps).
+	tsBezier := makeJitteredTimestamps(83, 22)
+	var botBezier []Point
+	for _, tVal := range tsBezier {
+		u := tVal / tsBezier[len(tsBezier)-1]
+		e := cubicBezierEase(u, 0.42, 0, 0.58, 1)
+		botBezier = append(botBezier, Point{T: tVal, X: e * 170, Y: math.Sin(u*2.8) * 2.5})
+	}
+	if !Smooth(botBezier) {
+		t.Error("cubic-bezier(0.42,0,0.58,1) + timing jitter bot must be flagged Smooth")
+	}
+
+	// Bot 3: asymmetric CSS ease cubic-bezier(0.25, 0.1, 0.25, 1) + timing jitter.
+	tsAsym := makeJitteredTimestamps(91, 25)
+	var botAsym []Point
+	for _, tVal := range tsAsym {
+		u := tVal / tsAsym[len(tsAsym)-1]
+		e := cubicBezierEase(u, 0.25, 0.1, 0.25, 1.0)
+		botAsym = append(botAsym, Point{T: tVal, X: e * 185, Y: math.Sin(u*math.Pi) * 2.2})
+	}
+	if !Smooth(botAsym) {
+		t.Error("asymmetric cubic-bezier(0.25,0.1,0.25,1) + timing jitter bot must be flagged Smooth")
+	}
+
+	// Bot 4: sinusoidal ease-in-out at 19 points + timing jitter.
+	tsSine := makeJitteredTimestamps(109, 19)
+	var botSine []Point
+	for _, tVal := range tsSine {
+		u := tVal / tsSine[len(tsSine)-1]
+		e := -(math.Cos(math.Pi*u) - 1) / 2
+		botSine = append(botSine, Point{T: tVal, X: e * 165, Y: math.Sin(u*3.1) * 2.8})
+	}
+	if !Smooth(botSine) {
+		t.Error("sinusoidal ease-in-out + timing jitter bot must be flagged Smooth")
 	}
 }

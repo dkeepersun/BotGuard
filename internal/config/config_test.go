@@ -63,6 +63,13 @@ func TestAdminConfigValidation(t *testing.T) {
 	if c.Validate() == nil {
 		t.Fatal("Alert.IntervalSeconds 1 accepted")
 	}
+	var shipped AdminConfig
+	if err := conf.Load("../../configs/admin-web.yaml", &shipped, conf.UseEnv()); err != nil {
+		t.Fatal(err)
+	}
+	if shipped.Alert.AllowPrivateWebhook {
+		t.Fatal("AllowPrivateWebhook must default to false in admin-web.yaml")
+	}
 }
 
 // The shipped configuration must validate, and MaxDifficulty 0 must not:
@@ -103,6 +110,16 @@ func TestShippedGatewayConfigValidates(t *testing.T) {
 	c.Challenge.MaxDifficulty = 0
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "MaxDifficulty") {
 		t.Fatalf("MaxDifficulty 0: %v", err)
+	}
+	c.Challenge.MaxDifficulty = 1000000
+	if c.Challenge.Argon2id.Enabled || c.Challenge.Argon2id.MemoryKiB != 4096 || c.Challenge.Argon2id.Iterations != 2 ||
+		c.Challenge.Argon2id.Puzzles != 4 || c.Challenge.Argon2id.Difficulty != 4 || c.Challenge.Argon2id.MaxMemoryMB != 256 {
+		t.Fatalf("unexpected Argon2id defaults: %+v", c.Challenge.Argon2id)
+	}
+	badArgon := c
+	badArgon.Challenge.Argon2id.MemoryKiB = 66
+	if err := badArgon.Validate(); err == nil || !strings.Contains(err.Error(), "Argon2id.MemoryKiB") {
+		t.Fatalf("unaligned Argon2id.MemoryKiB accepted: %v", err)
 	}
 }
 

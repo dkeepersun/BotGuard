@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // Every question names a unique shape whose neighbour in that direction is
@@ -42,19 +43,54 @@ func TestQuestionsAreUnambiguous(t *testing.T) {
 }
 
 func TestGenerate(t *testing.T) {
-	for seed := uint64(1); seed <= 50; seed++ {
+	variants := map[string]bool{}
+	for seed := uint64(1); seed <= 120; seed++ {
 		p, err := Generate(rand.New(rand.NewPCG(seed, 9)), imagegen.Source{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Targets) != 2 || !strings.Contains(p.Prompt, "①") || !strings.Contains(p.Prompt, "紧挨着的图形") {
-			t.Fatalf("%q", p.Prompt)
+		if len(p.Targets) != 2 {
+			t.Fatalf("seed %d: got %d targets", seed, len(p.Targets))
 		}
+		for _, lang := range prompt.Langs {
+			if p.Prompts[lang] == "" {
+				t.Fatalf("seed %d: empty %s prompt", seed, lang)
+			}
+		}
+		for _, c := range p.Prompts[prompt.En] {
+			if unicode.Is(unicode.Han, c) {
+				t.Fatalf("seed %d: English prompt %q contains Han", seed, p.Prompts[prompt.En])
+			}
+		}
+		switch {
+		case strings.HasPrefix(p.Prompt, "依次点击：") && strings.Contains(p.Prompt, "紧挨着的图形"):
+			variants["v0"] = true
+		case strings.HasPrefix(p.Prompt, "先点击") && strings.Contains(p.Prompt, "相邻的那个图形"):
+			variants["v1"] = true
+		case strings.HasPrefix(p.Prompt, "请按顺序点选：1)") && strings.Contains(p.Prompt, "紧靠"):
+			variants["v2"] = true
+		case strings.HasPrefix(p.Prompt, "按先后顺序找出：") && strings.Contains(p.Prompt, "紧邻处的图形"):
+			variants["v3"] = true
+		default:
+			t.Fatalf("seed %d: unexpected prompt %q", seed, p.Prompt)
+		}
+	}
+	if len(variants) != 4 {
+		t.Fatalf("expected all 4 spatial prompt variants, got %v", variants)
 	}
 	if dir := os.Getenv("KIND_SAMPLE_DIR"); dir != "" {
 		p, _ := Generate(rand.New(rand.NewPCG(7, 7)), imagegen.Source{})
 		b, _ := base64.StdEncoding.DecodeString(p.Image[strings.Index(p.Image, ",")+1:])
 		_ = os.WriteFile(dir+"/spatial.jpg", b, 0o644)
 		_ = os.WriteFile(dir+"/spatial.txt", []byte(p.Prompt), 0o644)
+	}
+}
+
+func BenchmarkGenerate(b *testing.B) {
+	r := rand.New(rand.NewPCG(7, 9))
+	for b.Loop() {
+		if _, err := Generate(r, imagegen.Source{}); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

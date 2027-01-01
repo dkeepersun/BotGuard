@@ -42,6 +42,17 @@ return [
     // validation rules. Empty checks nothing.
     'origins' => array_values(array_filter(array_map('trim', explode(',', (string) env('BOTGUARD_ORIGINS', ''))))),
 
+    // Forward $request->ip() as client_ip on /v1/verify so the gateway can
+    // flag tokens solved on one network prefix (IPv4 /24, IPv6 /48) and
+    // submitted from another (VERIFY_IP_CHANGED in risk_reasons). Enable only
+    // after configuring Laravel's TrustProxies middleware accurately.
+    'send_client_ip' => env('BOTGUARD_SEND_CLIENT_IP', false),
+
+    // When true, passes() and the validation rules treat a network-prefix
+    // change (IP_CHANGED or VERIFY_IP_CHANGED) as a failure. Off by default
+    // because mobile visitors may switch between Wi-Fi and cellular.
+    'reject_ip_change' => env('BOTGUARD_REJECT_IP_CHANGE', false),
+
     'accept' => [
         'fallback' => env('BOTGUARD_ACCEPT_FALLBACK', false),
         'degraded' => env('BOTGUARD_ACCEPT_DEGRADED', false),

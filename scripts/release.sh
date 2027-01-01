@@ -17,11 +17,15 @@ usage() {
   版本   vX.Y.Z 或 vX.Y.Z-rc.1，与 git 标签一致
   平台   GOOS/GOARCH，默认 $DEFAULT_TARGETS
 
-输出 dist/botguard_<版本>_<系统>_<架构>.tar.gz、Linux 的 .deb / .rpm 和 dist/checksums.txt。
+输出 dist/botguard_<版本>_<系统>_<架构>.tar.gz、Linux 的 .deb / .rpm 和 dist/checksums.txt
+（配置了 BOTGUARD_RELEASE_SIGNING_KEY 时另生成版本绑定的 Ed25519 签名 dist/checksums.txt.sig）。
 
 环境变量:
-  BOTGUARD_REQUIRE_PACKAGES=1  找不到 nfpm 时报错（发布工作流这样设置）；默认只打 tar.gz
-  NFPM_RPM_KEY_FILE           可选，签名 rpm 的 GPG 私钥文件（口令放 NFPM_RPM_PASSPHRASE）
+  BOTGUARD_REQUIRE_PACKAGES=1     找不到 nfpm 时报错（发布工作流这样设置）；默认只打 tar.gz
+  BOTGUARD_RELEASE_SIGNING_KEY    可选，Ed25519 发布签名私钥（格式 id:base64，由 tools/releasesign keygen 生成）
+  BOTGUARD_RELEASE_PUBKEY         可选，校验签名用的发布公钥（未设时自动由私钥导出核验）
+  BOTGUARD_REQUIRE_SIGN=1         未设置 BOTGUARD_RELEASE_SIGNING_KEY 时报错退出
+  NFPM_RPM_KEY_FILE               可选，签名 rpm 的 GPG 私钥文件（口令放 NFPM_RPM_PASSPHRASE）
 USAGE
 }
 
@@ -45,6 +49,9 @@ shift
 TARGETS="${*:-$DEFAULT_TARGETS}"
 
 command -v go >/dev/null 2>&1 || die "找不到 go 命令"
+if [[ "${BOTGUARD_REQUIRE_SIGN:-}" == 1 && -z "${BOTGUARD_RELEASE_SIGNING_KEY:-}" ]]; then
+  die "BOTGUARD_REQUIRE_SIGN=1 但未设置 BOTGUARD_RELEASE_SIGNING_KEY"
+fi
 NFPM=""
 if command -v nfpm >/dev/null 2>&1; then
   NFPM=nfpm
@@ -60,7 +67,7 @@ sha256() {
 
 # 包里的文件属主统一为 root，不带打包机器上的用户名。
 pack() {
-  if tar --version 2>/dev/null | grep -q GNU; then
+  if [[ "$(tar --version 2>/dev/null || true)" == *GNU* ]]; then
     tar --owner=0 --group=0 --numeric-owner -czf "$@"
   else
     COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --no-xattrs --no-mac-metadata -czf "$@"
@@ -122,3 +129,11 @@ done
 (cd "$DIST_DIR" && sha256 "${files[@]}" | sed 's| \./| |' > checksums.txt)
 echo
 cat "$DIST_DIR/checksums.txt"
+
+if [[ -n "${BOTGUARD_RELEASE_SIGNING_KEY:-}" ]]; then
+  go run ./tools/releasesign sign -version "$VERSION" -in "$DIST_DIR/checksums.txt" -out "$DIST_DIR/checksums.txt.sig"
+  verify_pubkey="${BOTGUARD_RELEASE_PUBKEY:-$(go run ./tools/releasesign pubkey)}"
+  go run ./tools/releasesign verify -version "$VERSION" -in "$DIST_DIR/checksums.txt" -sig "$DIST_DIR/checksums.txt.sig" -pubkey "$verify_pubkey"
+  echo
+  cat "$DIST_DIR/checksums.txt.sig"
+fi

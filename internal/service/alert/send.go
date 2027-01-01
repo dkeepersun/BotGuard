@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -59,8 +60,39 @@ type Target struct {
 	Secret string `json:"secret,omitempty"`
 }
 
-// Check validates a target; the error text is shown to the admin.
+// ErrBlockedAddress reports a webhook destination rejected by SSRF policy.
+var ErrBlockedAddress = errors.New("目标地址不允许访问")
+
+type blockedAddrError struct {
+	msg string
+}
+
+func (e *blockedAddrError) Error() string { return e.msg }
+func (e *blockedAddrError) Unwrap() error { return ErrBlockedAddress }
+
+var (
+	errBlockedAlways  = &blockedAddrError{msg: "不允许使用链路本地（云元数据）、广播或未指定地址"}
+	errBlockedPrivate = &blockedAddrError{msg: "默认不允许将 Webhook 发送到本机或内网地址"}
+
+	prefixZeroV4     = netip.MustParsePrefix("0.0.0.0/8")
+	prefixCGNAT      = netip.MustParsePrefix("100.64.0.0/10")
+	prefixBenchmark  = netip.MustParsePrefix("198.18.0.0/15")
+	prefixReservedV4 = netip.MustParsePrefix("240.0.0.0/4")
+	prefixNAT64      = netip.MustParsePrefix("64:ff9b::/96")
+	prefixNAT64Local = netip.MustParsePrefix("64:ff9b:1::/48")
+	prefix6to4       = netip.MustParsePrefix("2002::/16")
+	prefixV4Compat   = netip.MustParsePrefix("::/96")
+)
+
+// Check validates a target with private webhook addresses disallowed; the
+// error text is shown to the admin.
 func (t Target) Check(kind string) error {
+	return t.CheckWith(kind, false)
+}
+
+// CheckWith validates a target; allowPrivate permits loopback and private
+// networks for KindWebhook while keeping link-local / metadata blocked.
+func (t Target) CheckWith(kind string, allowPrivate bool) error {
 	if len(t.URL) > maxURL || len(t.Secret) > maxSecret {
 		return errors.New("地址或密钥过长")
 	}
@@ -75,7 +107,7 @@ func (t Target) Check(kind string) error {
 		if u.Scheme != "https" && u.Scheme != "http" {
 			return errors.New("地址必须以 https:// 或 http:// 开头")
 		}
-		return nil
+		return checkWebhookHost(u, allowPrivate)
 	}
 	r, ok := robots[kind]
 	if !ok {
@@ -94,6 +126,133 @@ func (t Target) Check(kind string) error {
 	}
 	if kind == KindWeCom && t.Secret != "" {
 		return errors.New("企业微信机器人没有签名密钥，请留空")
+	}
+	return nil
+}
+
+func checkWebhookHost(u *url.URL, allowPrivate bool) error {
+	if strings.Contains(u.Host, "%") {
+		return errors.New("地址格式不正确，应为完整的 https:// 地址")
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		if !strings.HasSuffix(u.Host, "]") {
+			if _, _, err := net.SplitHostPort(u.Host); err != nil {
+				return errors.New("地址格式不正确，应为完整的 https:// 地址")
+			}
+		}
+	} else if strings.Contains(u.Host, ":") {
+		if _, _, err := net.SplitHostPort(u.Host); err != nil {
+			return errors.New("地址格式不正确，应为完整的 https:// 地址")
+		}
+	}
+	if port := u.Port(); port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return errors.New("地址格式不正确，端口无效")
+		}
+	}
+	host := u.Hostname()
+	clean := strings.ToLower(strings.TrimSuffix(host, "."))
+	if clean == "" {
+		return errors.New("地址格式不正确，应为完整的 https:// 地址")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return checkAddr(ip, allowPrivate)
+	}
+	if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") {
+		return errors.New("地址格式不正确，应为完整的 https:// 地址")
+	}
+	if isNonCanonicalIPv4(clean) {
+		return errors.New("地址格式不正确，IP 地址请使用标准十进制格式")
+	}
+	if !allowPrivate && isLocalhostName(clean) {
+		return errBlockedPrivate
+	}
+	return nil
+}
+
+func isLocalhostName(clean string) bool {
+	return clean == "localhost" || strings.HasSuffix(clean, ".localhost")
+}
+
+// isNonCanonicalIPv4 reports hostnames that are empty-labelled, end in an
+// all-numeric TLD (impossible in DNS per RFC 3696, used by octal/short/dword
+// IPv4 forms like 0177.0.0.1, 127.1, 2130706433), or consist solely of
+// decimal/hex numeric labels (like 0x7f000001 or 0x7f.1).
+func isNonCanonicalIPv4(clean string) bool {
+	labels := strings.Split(clean, ".")
+	allNumOrHex := true
+	for _, l := range labels {
+		if l == "" {
+			return true
+		}
+		if !isAllDigits(l) && !isHexLabel(l) {
+			allNumOrHex = false
+		}
+	}
+	return allNumOrHex || isAllDigits(labels[len(labels)-1])
+}
+
+func isAllDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func isHexLabel(s string) bool {
+	if len(s) < 3 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X') {
+		return false
+	}
+	for i := 2; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func checkAddr(addr netip.Addr, allowPrivate bool) error {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return errBlockedAlways
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		switch {
+		case prefixNAT64.Contains(addr):
+			b := addr.As16()
+			return checkAddr(netip.AddrFrom4([4]byte(b[12:16])), allowPrivate)
+		case prefixNAT64Local.Contains(addr):
+			b := addr.As16()
+			if err := checkAddr(netip.AddrFrom4([4]byte{b[6], b[7], b[9], b[10]}), allowPrivate); err != nil {
+				return err
+			}
+			if !allowPrivate {
+				return errBlockedPrivate
+			}
+		case prefix6to4.Contains(addr):
+			b := addr.As16()
+			if err := checkAddr(netip.AddrFrom4([4]byte(b[2:6])), allowPrivate); err != nil {
+				return err
+			}
+		case prefixV4Compat.Contains(addr) && !addr.IsUnspecified() && !addr.IsLoopback():
+			b := addr.As16()
+			return checkAddr(netip.AddrFrom4([4]byte(b[12:16])), allowPrivate)
+		}
+	}
+	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+		return errBlockedAlways
+	}
+	if addr.Is4() && (prefixZeroV4.Contains(addr) || prefixReservedV4.Contains(addr)) {
+		return errBlockedAlways
+	}
+	if !allowPrivate {
+		if addr.IsLoopback() || addr.IsPrivate() || prefixCGNAT.Contains(addr) || prefixBenchmark.Contains(addr) || !addr.IsGlobalUnicast() {
+			return errBlockedPrivate
+		}
 	}
 	return nil
 }
@@ -193,19 +352,134 @@ func clip(s string, n int) string {
 	return s[:n] + "…"
 }
 
+// Resolver looks up IP addresses for a hostname; nil uses net.DefaultResolver.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+type allowPrivateKey struct{}
+
 // Sender posts messages. Errors never contain the target's address.
 type Sender struct {
 	Client *http.Client
 	Now    func() time.Time
 	// Site names the deployment in every message.
 	Site string
+	// AllowPrivate lets webhook channels target loopback and private
+	// networks; link-local / cloud metadata addresses stay blocked.
+	AllowPrivate bool
+	// Resolver looks up target hosts; nil uses net.DefaultResolver.
+	Resolver Resolver
 }
 
-// NewSender returns a sender that gives up after timeout and follows no
-// redirect: the address was checked, where it points to was not.
+// NewSender returns a sender that blocks private/loopback webhook addresses,
+// gives up after timeout and follows no redirect.
 func NewSender(site string, timeout time.Duration) *Sender {
-	return &Sender{Site: site, Now: time.Now, Client: &http.Client{Timeout: timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return NewSenderWithOptions(site, timeout, false)
+}
+
+// NewSenderWithOptions returns a sender configured with allowPrivate for
+// KindWebhook channels and a DNS-rebinding-proof transport.
+func NewSenderWithOptions(site string, timeout time.Duration, allowPrivate bool) *Sender {
+	s := &Sender{Site: site, Now: time.Now, AllowPrivate: allowPrivate}
+	s.Client = &http.Client{
+		Timeout:       timeout,
+		Transport:     s.newTransport(),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return s
+}
+
+// SetAllowPrivate toggles whether KindWebhook channels may target loopback and
+// private networks, dropping any idle connections when changed.
+func (s *Sender) SetAllowPrivate(allow bool) {
+	s.AllowPrivate = allow
+	if s.Client != nil {
+		s.Client.CloseIdleConnections()
+	}
+}
+
+func (s *Sender) newTransport() *http.Transport {
+	return &http.Transport{
+		DialContext:           s.dialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+func (s *Sender) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	allowPrivate := s.AllowPrivate
+	if v, ok := ctx.Value(allowPrivateKey{}).(bool); ok {
+		allowPrivate = v
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(host, "%") {
+		return nil, errBlockedAlways
+	}
+	clean := strings.ToLower(strings.TrimSuffix(host, "."))
+	if clean == "" {
+		return nil, errBlockedAlways
+	}
+	if !allowPrivate && isLocalhostName(clean) {
+		return nil, errBlockedPrivate
+	}
+	var ips []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		if isNonCanonicalIPv4(clean) {
+			return nil, errBlockedPrivate
+		}
+		res := s.Resolver
+		if res == nil {
+			res = net.DefaultResolver
+		}
+		ips, err = res.LookupNetIP(ctx, "ip", clean)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		}
+	}
+	for _, ip := range ips {
+		if err := checkAddr(ip, allowPrivate); err != nil {
+			return nil, err
+		}
+	}
+	var portNum uint16
+	if p, err := strconv.ParseUint(port, 10, 16); err == nil && p > 0 {
+		portNum = uint16(p)
+	} else {
+		n, err := net.LookupPort(network, port)
+		if err != nil || n < 1 || n > 65535 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("invalid port %q", port)
+		}
+		portNum = uint16(n)
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		ap := netip.AddrPortFrom(ip.Unmap(), portNum)
+		conn, err := dialer.DialContext(ctx, network, ap.String())
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
 }
 
 type textBody struct {
@@ -214,7 +488,14 @@ type textBody struct {
 
 // Send delivers notices as one message.
 func (s *Sender) Send(ctx context.Context, kind string, t Target, notices []Notice) error {
-	if err := t.Check(kind); err != nil {
+	return s.SendWith(ctx, kind, t, notices, s.AllowPrivate)
+}
+
+// SendWith delivers notices as one message, honouring allowPrivate for
+// KindWebhook channels.
+func (s *Sender) SendWith(ctx context.Context, kind string, t Target, notices []Notice, allowPrivate bool) error {
+	effectiveAllow := (allowPrivate || s.AllowPrivate) && kind == KindWebhook
+	if err := t.CheckWith(kind, effectiveAllow); err != nil {
 		return err
 	}
 	text := Text(s.Site, notices)
@@ -256,14 +537,23 @@ func (s *Sender) Send(ctx context.Context, kind string, t Target, notices []Noti
 		header.Set("X-BotGuard-Timestamp", ts)
 		header.Set("X-BotGuard-Signature", hex.EncodeToString(sign(t.Secret, ts+"\n"+string(raw))))
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(raw))
+	reqCtx := context.WithValue(ctx, allowPrivateKey{}, effectiveAllow)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, target, bytes.NewReader(raw))
 	if err != nil {
 		return errors.New("地址格式不正确")
 	}
 	header.Set("Content-Type", "application/json; charset=utf-8")
 	header.Set("User-Agent", "BotGuard-Alert")
 	req.Header = header
-	resp, err := s.Client.Do(req)
+	client := s.Client
+	if client == nil {
+		client = &http.Client{
+			Timeout:       8 * time.Second,
+			Transport:     s.newTransport(),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return transportError(err)
 	}
@@ -311,9 +601,12 @@ func robotError(answer []byte) error {
 // transportError describes a failed request. net/http's own error quotes
 // the whole address, token included, so only its cause is looked at.
 func transportError(err error) error {
+	var blocked *blockedAddrError
 	var ne net.Error
 	var dns *net.DNSError
 	switch {
+	case errors.As(err, &blocked):
+		return blocked
 	case errors.As(err, &dns):
 		return errors.New("无法解析对方的域名")
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():

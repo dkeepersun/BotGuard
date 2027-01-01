@@ -32,25 +32,31 @@ final class BotGuard
     /** @var array<string, VerifyResult|BotGuardException> */
     private array $memo = [];
     private VerifyResult|BotGuardException|null $last = null;
+    private ?string $lastStepUp = null;
 
     /**
      * @param Client|\Closure(): Client $client a client, or a resolver that is
      *   only called on the first verify; it throws CallerErrorException
      *   (NOT_CONFIGURED) when BotGuard is not configured, so booting the app
      *   and rendering pages never fail for that reason.
-     */
-    /**
      * @param array{fallback?: bool, degraded?: bool, high_risk?: bool} $accept
      *   step-up classes passes() lets through; all off by default.
      * @param list<string> $origins page origins a pass must come from, exact
      *   (https://shop.example.com) or https://*.example.com for any
      *   subdomain; empty checks nothing. See config('botguard.origins').
+     * @param (\Closure(): ?string)|string|null $clientIp visitor IP (or lazy
+     *   resolver for $request->ip()) sent when config('botguard.send_client_ip')
+     *   is enabled; values that are not valid IPs are omitted safely.
+     * @param bool $rejectIpChange when true, passes() treats $result->ipChanged()
+     *   as a failure.
      */
     public function __construct(
         private Client|\Closure $client,
         private readonly LoggerInterface $log,
         private readonly array $accept = [],
         array $origins = [],
+        private readonly \Closure|string|null $clientIp = null,
+        private readonly bool $rejectIpChange = false,
     ) {
         foreach ($origins as $o) {
             $o = rtrim(strtolower(trim((string) $o)), '/');
@@ -68,21 +74,65 @@ final class BotGuard
     private array $badOrigins = [];
 
     /**
-     * Full result: returns Passed/Rejected, throws CallerErrorException
-     * (including NOT_CONFIGURED and a malformed action) or
-     * UnknownResultException. Use this when you want to branch on each case.
-     *
-     * $token is the raw submitted value: null, arrays and other non-strings,
-     * like malformed strings, are a local TOKEN_INVALID rejection that never
-     * reaches the gateway.
+     * Computes the 64-character lowercase hex SHA-256 digest of $subject's exact
+     * UTF-8 bytes (1–512 bytes, without trimming whitespace).
      */
-    public function verify(mixed $token, string $action, ?string $requestId = null): VerifyResult
+    public static function hashIntent(string $subject): string
     {
+        return Client::hashIntent($subject);
+    }
+
+    /**
+     * Pre-signs an offline bgi1 business intent ticket for $action and $subject
+     * using the configured app_key, secret_id, and secret_key.
+     */
+    public function signIntent(
+        string $action,
+        string $subject,
+        int $ttlSeconds = Client::DEFAULT_INTENT_TTL,
+        ?int $now = null,
+    ): string {
+        return $this->client()->signIntent($action, $subject, $ttlSeconds, $now);
+    }
+
+    /**
+     * Full result: returns Passed/Rejected, throws CallerErrorException
+     * (including NOT_CONFIGURED and a malformed action, explicit clientIp, or
+     * invalid intent/intentHash) or UnknownResultException.
+     *
+     * @param string|array{request_id?: ?string, requestId?: ?string, client_ip?: ?string, clientIp?: ?string, intent?: ?string, intent_hash?: ?string, intentHash?: ?string}|null $requestId
+     */
+    public function verify(
+        mixed $token,
+        string $action,
+        string|array|null $requestId = null,
+        ?string $clientIp = null,
+        ?string $intent = null,
+        ?string $intentHash = null,
+    ): VerifyResult {
         $token = is_string($token) ? $token : '';
-        $key = $action . '|' . $token;
+        if (is_array($requestId)) {
+            $opts = $requestId;
+            $clientIp = array_key_exists('client_ip', $opts) ? $opts['client_ip'] : ($opts['clientIp'] ?? $clientIp);
+            $intent = array_key_exists('intent', $opts) ? $opts['intent'] : $intent;
+            $intentHash = array_key_exists('intent_hash', $opts) ? $opts['intent_hash'] : ($opts['intentHash'] ?? $intentHash);
+            $requestId = array_key_exists('request_id', $opts) ? $opts['request_id'] : ($opts['requestId'] ?? null);
+        }
+        $ip = $clientIp ?? $this->resolveClientIp();
+        $intentKey = is_scalar($intent) ? (string) $intent : get_debug_type($intent);
+        $hashKey = is_scalar($intentHash) ? (string) $intentHash : get_debug_type($intentHash);
+        $key = $action . '|' . ($ip ?? '') . '|' . $intentKey . '|' . $hashKey . '|' . $token;
         if (!array_key_exists($key, $this->memo)) {
             try {
-                $this->memo[$key] = $this->client()->verifyToken($token, $action, $requestId);
+                if (
+                    ($clientIp !== null && !is_string($clientIp))
+                    || ($intent !== null && !is_string($intent))
+                    || ($intentHash !== null && !is_string($intentHash))
+                    || ($requestId !== null && !is_string($requestId))
+                ) {
+                    throw new \BotGuard\Exception\CallerErrorException('BotGuard 请求未发送，参数类型错误', 0, 'INVALID_REQUEST');
+                }
+                $this->memo[$key] = $this->client()->verifyToken($token, $action, $requestId, $ip, $intent, $intentHash);
             } catch (BotGuardException $e) {
                 $this->memo[$key] = $e;
             }
@@ -100,10 +150,11 @@ final class BotGuard
      * closed) but are logged as errors, so they are not mistaken for users
      * failing the check.
      */
-    public function passes(mixed $token, string $action): bool
+    public function passes(mixed $token, string $action, ?string $intent = null, ?string $intentHash = null): bool
     {
+        $this->lastStepUp = null;
         try {
-            $result = $this->verify($token, $action);
+            $result = $this->verify($token, $action, null, null, $intent, $intentHash);
             if (!$result->passed()) {
                 return false;
             }
@@ -117,8 +168,15 @@ final class BotGuard
                 ]);
                 return false;
             }
+            if ($this->rejectIpChange && $result->ipChanged()) {
+                $this->log->info('BotGuard pass switched network prefixes, treated as a failure', [
+                    'action' => $action, 'risk_reasons' => $result->riskReasons,
+                ]);
+                return false;
+            }
             $why = self::stepUp($result);
             if ($why !== null && !$this->accepts($why)) {
+                $this->lastStepUp = $why;
                 $this->log->info('BotGuard pass needs a step-up, treated as a failure: ' . $why, [
                     'action' => $action, 'challenge_kind' => $result->challengeKind, 'risk_level' => $result->riskLevel,
                 ]);
@@ -191,11 +249,19 @@ final class BotGuard
      */
     public function lastStepUp(): ?string
     {
-        if (!$this->last instanceof VerifyResult) {
+        return $this->lastStepUp;
+    }
+
+    private function resolveClientIp(): ?string
+    {
+        if ($this->clientIp === null) {
             return null;
         }
-        $why = self::stepUp($this->last);
-        return $why !== null && !$this->accepts($why) ? $why : null;
+        $ip = $this->clientIp instanceof \Closure ? ($this->clientIp)() : $this->clientIp;
+        if (!is_string($ip) || $ip === '' || strlen($ip) > 64 || filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return null;
+        }
+        return $ip;
     }
 
     private function accepts(string $why): bool

@@ -33,13 +33,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
       - run: make check
-      - run: shellcheck -S warning scripts/install.sh scripts/botguard.sh scripts/release.sh scripts/build-repo.sh scripts/test/*.sh deploy/nfpm/*.sh
+      - run: shellcheck -S warning scripts/install.sh scripts/botguard.sh scripts/release.sh scripts/build-repo.sh scripts/test/*.sh deploy/nfpm/*.sh packages/java/test.sh
       # macOS 的 bash 3.2 在非 UTF-8 环境下把 "$VAR（" 里全角字符的字节读成变量名的一部分，
       # 变量后面紧跟中文时要写成 ${VAR}。
       - name: No $VAR directly followed by non-ASCII
         run: |
-          if grep -nP '\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f])' scripts/*.sh scripts/test/*.sh deploy/nfpm/*.sh; then
+          if grep -nP '\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f])' scripts/*.sh scripts/test/*.sh deploy/nfpm/*.sh packages/java/test.sh; then
             echo "::error::变量后面紧跟非 ASCII 字符，请改成 \${VAR}"
             exit 1
           fi
@@ -48,9 +55,12 @@ jobs:
           BOTGUARD_TEST_MYSQL_DSN: root:root@tcp(127.0.0.1:3306)/botguard_test
           BOTGUARD_TEST_REDIS_ADDR: 127.0.0.1:6379
       - run: make test-sdk
+        env:
+          BOTGUARD_REQUIRE_JAVA: "1"
       - run: composer validate --strict --no-check-publish packages/php/composer.json
       - run: composer validate --strict --no-check-publish packages/laravel/composer.json
       - run: cd packages/browser && npm publish --dry-run
+      - run: cd packages/node && npm publish --dry-run
 
   # The Go SDK promises Go >= 1.22; the main job runs the server's Go only.
   # The adapters resolve the core through packages/go/go.work.
@@ -86,6 +96,50 @@ jobs:
       - run: php packages/php/tests/run.php
       - run: php packages/laravel/tests/stepup.php
       - run: find packages/php packages/laravel -name '*.php' -print0 | xargs -0 -n1 php -l
+
+  # The Node.js SDK promises Node.js >= 18; the main job runs 22 only.
+  node-sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["18", "22"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test packages/node/test/*.test.mjs
+
+  # The Python SDK promises Python >= 3.10; the main job runs 3.12 only.
+  python-sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=packages/python/src python3 -B -W error -m unittest discover -s packages/python/tests
+      - run: python3 -m compileall -q packages/python/src
+
+  # The Java SDK promises Java >= 17; the main job runs 21 only.
+  java-sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        java: ["17", "21"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - run: ./packages/java/test.sh
+        env:
+          BOTGUARD_REQUIRE_JAVA: "1"
+      - run: mvn -B -f packages/java/pom.xml package
 
   # The installation methods end to end on a fresh runner (systemd, sudo, no
   # Redis; macOS is in install-macos.yml): packages and the image are built from

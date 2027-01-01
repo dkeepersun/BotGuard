@@ -1,6 +1,6 @@
 {
     "name": "botguard/php-sdk",
-    "description": "BotGuard 服务端核验 SDK：签名调用 /v1/verify，按 Passed / Rejected / CallerError / Unknown 返回结果",
+    "description": "BotGuard 服务端核验与意图预签发 SDK：签名调用 /v1/verify、离线签发 bgi1 业务意图凭证，按 Passed / Rejected / CallerError / Unknown 返回结果",
     "type": "library",
     "license": "MIT",
     "require": {
@@ -27,7 +27,7 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "0.1.x-dev"
+            "dev-main": "0.2.x-dev"
         }
     }
 }

@@ -51,6 +51,11 @@ func TestRulesAndCaps(t *testing.T) {
 		"ipad touch":          {func(s *Signals, _ *Facts) { s.PointerType, s.PointerMovesBeforeClick = "touch", 0 }, 0, nil},
 		"prefix failures":     {func(_ *Signals, f *Facts) { f.PrefixFailures = 10 }, 15, []string{ReasonPrefixFailures}},
 		"few prefix failures": {func(_ *Signals, f *Facts) { f.PrefixFailures = 9 }, 0, nil},
+		"media mismatch":      {func(s *Signals, _ *Facts) { s.MediaMismatch = true }, 25, []string{ReasonMediaMismatch}},
+		"canvas tampered":     {func(s *Signals, _ *Facts) { s.CanvasTampered = true }, 30, []string{ReasonCanvasTampered}},
+		"stealth anti-detect": {func(s *Signals, _ *Facts) {
+			s.MediaMismatch, s.CanvasTampered = true, true
+		}, 55, []string{ReasonCanvasTampered, ReasonMediaMismatch}},
 		"headless stack": {func(s *Signals, _ *Facts) {
 			s.Webdriver, s.HeadlessUA, s.SoftwareGL = true, true, true
 		}, 100, []string{ReasonHeadlessUA, ReasonSoftwareGL, ReasonWebdriver}},
@@ -111,6 +116,13 @@ func TestContradictions(t *testing.T) {
 		{"cdp without webdriver", func(s *Signals) { s.CDP = true }, ua, []string{ComboCDPNoWebdriver}},
 		{"cdp with webdriver", func(s *Signals) { s.CDP, s.Webdriver = true, true }, ua, nil},
 		{"tampered without webdriver", func(s *Signals) { s.NativeTampered = true }, ua, []string{ComboTamperedNoWebdriver}},
+		{"worker mismatch without webdriver", func(s *Signals) { s.WorkerMismatch = true }, ua, []string{ComboWorkerNoWebdriver}},
+		{"worker mismatch with webdriver", func(s *Signals) { s.WorkerMismatch, s.Webdriver = true, true }, ua, nil},
+		{"canvas tampered without webdriver", func(s *Signals) { s.CanvasTampered = true }, ua, []string{ComboCanvasNoWebdriver}},
+		{"canvas tampered with webdriver", func(s *Signals) { s.CanvasTampered, s.Webdriver = true, true }, ua, nil},
+		{"flagged canvas, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.CanvasTampered = 0, true }, ua, []string{ComboCanvasNoWebdriver}},
+		{"flagged media, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.MediaMismatch = 0, true }, ua, nil},
+		{"flagged worker, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.WorkerMismatch = 0, true }, ua, []string{ComboWorkerNoWebdriver}},
 		{"clean, no move", func(s *Signals) { s.PointerMovesBeforeClick = 0 }, ua, []string{ComboCleanNoMove}},
 		{"touch, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.PointerType = 0, PointerTouch }, ua, nil},
 		{"auto start, no move", func(s *Signals) { s.PointerMovesBeforeClick, s.Activation = 0, ActivationAuto }, ua, nil},
@@ -129,5 +141,113 @@ func TestContradictions(t *testing.T) {
 	}
 	if Contradictions(nil, ua) != nil {
 		t.Error("nil signals")
+	}
+}
+
+func TestWorkerMismatchAndUnsealedSignals(t *testing.T) {
+	s := human()
+	s.WorkerMismatch = true
+	if !s.EnvFlagged() {
+		t.Fatal("WorkerMismatch must flag EnvFlagged")
+	}
+	if a := Assess(s, Facts{HeaderUA: ua}); a.Score != 45 || !reflect.DeepEqual(a.Reasons, []string{ReasonWorkerMismatch}) {
+		t.Fatalf("worker mismatch: %+v", a)
+	}
+	sm := human()
+	sm.MediaMismatch = true
+	if !sm.EnvFlagged() {
+		t.Fatal("MediaMismatch must flag EnvFlagged")
+	}
+	sc := human()
+	sc.CanvasTampered = true
+	if !sc.EnvFlagged() {
+		t.Fatal("CanvasTampered must flag EnvFlagged")
+	}
+	if a := Assess(human(), Facts{HeaderUA: ua, UnsealedSignalsScore: 30}); a.Score != 30 || !reflect.DeepEqual(a.Reasons, []string{ReasonUnsealedSignals}) {
+		t.Fatalf("unsealed signals: %+v", a)
+	}
+	// Missing signals already score NO_SIGNALS (40) without adding UNSEALED_SIGNALS.
+	if a := Assess(nil, Facts{HeaderUA: ua, UnsealedSignalsScore: 30}); a.Score != 40 || !reflect.DeepEqual(a.Reasons, []string{ReasonNoSignals}) {
+		t.Fatalf("nil signals with unsealed score: %+v", a)
+	}
+}
+
+func TestClientHintsMismatch(t *testing.T) {
+	winUA := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
+	macUA := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
+	andUA := "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36"
+	iosUA := "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"
+
+	cleanCases := []Facts{
+		{HeaderUA: macUA}, // Safari / Firefox / unit tests without Sec-CH-UA headers
+		{HeaderUA: winUA, SecCHUA: `"Chromium";v="140", "Google Chrome";v="140"`, SecCHUAPlatform: `"Windows"`, SecCHUAMobile: "?0", SecFetchMode: "cors"},
+		{HeaderUA: macUA, SecCHUAPlatform: `"macOS"`, SecCHUAMobile: "?0", SecFetchMode: "same-origin"},
+		{HeaderUA: andUA, SecCHUAPlatform: `"Android"`, SecCHUAMobile: "?1", SecFetchMode: "cors"},
+		{HeaderUA: iosUA, SecFetchMode: "cors"},
+	}
+	for i, f := range cleanCases {
+		s := human()
+		s.UserAgent = f.HeaderUA
+		if a := Assess(s, f); a.Score != 0 {
+			t.Errorf("clean case %d: %+v", i, a)
+		}
+	}
+
+	badCases := map[string]Facts{
+		"headless ch-ua":       {HeaderUA: winUA, SecCHUA: `"Chromium";v="140", "HeadlessChrome";v="140"`},
+		"phantom ch-ua":        {HeaderUA: winUA, SecCHUA: `"PhantomJS";v="2"`},
+		"linux hint on win ua": {HeaderUA: winUA, SecCHUAPlatform: `"Linux"`},
+		"win hint on mac ua":   {HeaderUA: macUA, SecCHUAPlatform: `"Windows"`},
+		"linux hint on and ua": {HeaderUA: andUA, SecCHUAPlatform: `"Linux"`},
+		"macos hint on ios ua": {HeaderUA: iosUA, SecCHUAPlatform: `"macOS"`},
+		"mobile hint desktop":  {HeaderUA: winUA, SecCHUAMobile: "?1"},
+		"navigate fetch mode":  {HeaderUA: winUA, SecFetchMode: "navigate"},
+	}
+	for name, f := range badCases {
+		s := human()
+		s.UserAgent = f.HeaderUA
+		if a := Assess(s, f); a.Score != 35 || !reflect.DeepEqual(a.Reasons, []string{ReasonClientHintsMismatch}) {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
+}
+
+func TestTLSUAMismatch(t *testing.T) {
+	chromeUA := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
+	const browserJA4 = "t13d1516h2_8daaf6152771_b0da82dd1658"
+
+	for name, f := range map[string]Facts{
+		"no fingerprint":        {HeaderUA: chromeUA, Origin: "https://a.example"},
+		"normal browser ja4":    {HeaderUA: chromeUA, Origin: "https://a.example", TLSFingerprint: browserJA4},
+		"quic browser ja4":      {HeaderUA: chromeUA, Origin: "https://a.example", TLSFingerprint: "q13d0612h3_8daaf6152771_b0da82dd1658"},
+		"ip origin with sni i":  {HeaderUA: chromeUA, Origin: "https://192.0.2.1:8443", TLSFingerprint: "t13i1516h2_8daaf6152771_b0da82dd1658"},
+		"app origin with sni i": {HeaderUA: chromeUA, Origin: "app://com.example.shop", TLSFingerprint: "t13i1516h2_8daaf6152771_b0da82dd1658"},
+		"proxy says browser":    {HeaderUA: chromeUA, Origin: "https://a.example", TLSFingerprint: "browser"},
+		"non-browser ua":        {HeaderUA: "Go-http-client/2.0", Origin: "https://a.example", TLSFingerprint: "bot"},
+	} {
+		s := human()
+		s.UserAgent = f.HeaderUA
+		if a := Assess(s, f); a.Score != 0 {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
+
+	for name, fp := range map[string]string{
+		"no alpn":         "t13d151600_8daaf6152771_b0da82dd1658",
+		"few ciphers":     "t13d0416h2_8daaf6152771_b0da82dd1658",
+		"few extensions":  "t13d1504h2_8daaf6152771_b0da82dd1658",
+		"tls 1.0":         "t10d1516h2_8daaf6152771_b0da82dd1658",
+		"tls 1.1":         "t11d1516h2_8daaf6152771_b0da82dd1658",
+		"ip sni domain":   "t13i1516h2_8daaf6152771_b0da82dd1658",
+		"token bot":       "bot",
+		"token script":    "script",
+		"token non-brows": "non-browser",
+	} {
+		s := human()
+		s.UserAgent = chromeUA
+		a := Assess(s, Facts{HeaderUA: chromeUA, Origin: "https://a.example", TLSFingerprint: fp})
+		if a.Score != 45 || !reflect.DeepEqual(a.Reasons, []string{ReasonTLSUAMismatch}) {
+			t.Errorf("%s (%s): %+v", name, fp, a)
+		}
 	}
 }

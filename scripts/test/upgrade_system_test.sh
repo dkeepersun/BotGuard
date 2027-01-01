@@ -149,7 +149,10 @@ $SUDO botguard restore "$(basename "$(backups auto | head -n 1)")" -y --no-start
 if [[ "$METHOD" == deb ]]; then
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades /tmp/from.deb
 else
-  $SUDO botguard upgrade "$FROM"
+  case "$FROM" in
+    v0.[0-8].*) $SUDO env BOTGUARD_RELEASE_PUBKEY=none botguard upgrade "$FROM" ;;
+    *) $SUDO botguard upgrade "$FROM" ;;
+  esac
 fi
 check "$FROM"
 echo

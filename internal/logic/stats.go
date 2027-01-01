@@ -70,6 +70,9 @@ const (
 	//
 	// FieldSignalsFlagged counts those with any environment signal set.
 	FieldSignalsFlagged = "signals_flagged"
+	// FieldSignalsSealed counts issues whose signals arrived sealed under
+	// the rotating /sdk/v1/signals.js key.
+	FieldSignalsSealed = "signals_sealed"
 	// FieldCombo prefixes risk.Combos ("combo:<code>"); FieldComboAny
 	// counts issues with at least one, since one issue can match several.
 	FieldCombo    = "combo"
@@ -87,9 +90,15 @@ const (
 )
 
 // signalFields are the counter fields for one issue's signals. s has its
-// pointer normalised; headerUA has been through risk.CleanUA.
+// pointer normalised; headerUA has been through risk.CleanUA. Environment
+// flags (including worker_mismatch, media_mismatch and canvas_tampered) roll
+// into FieldSignalsFlagged, and contradictions (such as CANVAS_NO_WEBDRIVER)
+// emit FieldCombo:<code> plus FieldComboAny.
 func signalFields(s *risk.Signals, headerUA string) []string {
-	out := []string{FieldPointer + ":" + s.PointerType}
+	if s == nil {
+		return nil
+	}
+	out := []string{FieldPointer + ":" + risk.NormalizePointer(s.PointerType)}
 	if s.EnvFlagged() {
 		out = append(out, FieldSignalsFlagged)
 	}

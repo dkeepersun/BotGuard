@@ -620,3 +620,36 @@ func (c *Console) SetAdminRole(ctx context.Context, actor *Principal, ip string,
 	}
 	return c.Admins.SetRole(repository.Audited(withActor(ctx, actor, ip), "admin.role", "", map[string]any{"role": role}), id, role)
 }
+
+// SavePolicySnapshot records a policy snapshot for appKey and logs to the audit table.
+func (c *Console) SavePolicySnapshot(ctx context.Context, appKey, note, actor, clientIP, reqID string) (*repository.PolicySnapshot, error) {
+	if !domain.ValidAppKey(appKey) {
+		return nil, invalid("app_key 格式错误")
+	}
+	clean, err := validSnapshotNote(note)
+	if err != nil {
+		return nil, err
+	}
+	return c.Audit.SavePolicySnapshot(ctx, appKey, clean, actor, clientIP, reqID)
+}
+
+// ListPolicySnapshots returns all retained policy snapshots for appKey, newest first.
+func (c *Console) ListPolicySnapshots(ctx context.Context, appKey string) ([]repository.PolicySnapshot, error) {
+	if !domain.ValidAppKey(appKey) {
+		return nil, invalid("app_key 格式错误")
+	}
+	return c.Audit.ListPolicySnapshots(ctx, appKey)
+}
+
+// RollbackPolicySnapshot atomically records a pre-rollback snapshot ("回滚前自动快照"),
+// restores appKey's policy configuration from snapshotID, increments active_policy_version,
+// and logs an audit entry.
+func (c *Console) RollbackPolicySnapshot(ctx context.Context, appKey string, snapshotID int64, actor, clientIP, reqID string) error {
+	if !domain.ValidAppKey(appKey) {
+		return invalid("app_key 格式错误")
+	}
+	if snapshotID <= 0 {
+		return invalid("快照编号须为正整数")
+	}
+	return c.Audit.RollbackPolicySnapshot(ctx, appKey, snapshotID, actor, clientIP, reqID)
+}

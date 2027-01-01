@@ -3,8 +3,10 @@ package logic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -78,8 +80,10 @@ func newAlertEnv(t *testing.T) *alertEnv {
 	}
 	e.mk = func() *Alerts {
 		return &Alerts{Channels: repository.NewAlertChannels(db), Store: repository.NewAlertStore(e.rds), Health: repository.NewHealthStore(e.rds),
-			State: repository.NewState(e.rds), Apps: repository.NewAppAdmin(db), Sealer: seal, Sender: alert.NewSender("", 2*time.Second),
-			Checks: func(context.Context) []Dependency { return e.deps }, RedisName: "Redis", Interval: 30 * time.Second, Remind: 6 * time.Hour,
+			State: repository.NewState(e.rds), Apps: repository.NewAppAdmin(db), Sealer: seal,
+			Sender:              alert.NewSenderWithOptions("", 2*time.Second, true),
+			AllowPrivateWebhook: true,
+			Checks:              func(context.Context) []Dependency { return e.deps }, RedisName: "Redis", Interval: 30 * time.Second, Remind: 6 * time.Hour,
 			Now: func() time.Time { return e.now }}
 	}
 	e.a = e.mk()
@@ -445,4 +449,78 @@ func TestAlertFailedReadKeepsState(t *testing.T) {
 	e.deps = nil
 	e.run(7*time.Minute, other)
 	h.want(t, "resolved dependency:MySQL")
+}
+
+type staticResolver map[string][]netip.Addr
+
+func (r staticResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	return r[host], nil
+}
+
+func TestAlertWebhookSSRF(t *testing.T) {
+	e, h := newAlertEnv(t), newHook(t)
+	e.a.AllowPrivateWebhook = false
+	e.a.Sender = alert.NewSender("", 2*time.Second)
+	e.a.Sender.Resolver = staticResolver{
+		"private.example": {netip.MustParseAddr("10.0.0.1")},
+		"loop.example":    {netip.MustParseAddr("127.0.0.1")},
+		"meta.example":    {netip.MustParseAddr("169.254.169.254")},
+	}
+	ctx := context.Background()
+
+	// Blocked by default at SaveChannel time.
+	for _, bad := range []string{
+		h.url,
+		"http://127.0.0.1:9000/hook",
+		"http://localhost:9000/hook",
+		"http://api.localhost/hook",
+		"http://10.0.0.1/hook",
+		"http://192.168.1.1/hook",
+		"http://100.64.0.1/hook",
+		"http://[::1]:9000/hook",
+		"http://169.254.169.254/latest/meta-data/",
+	} {
+		err := e.a.SaveChannel(ctx, ChannelInput{Name: "运维群", Kind: alert.KindWebhook, URL: bad, Rules: alert.Rules, Enabled: true})
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("SaveChannel(%s) with AllowPrivateWebhook=false: got %v, want ErrInvalid", bad, err)
+		}
+	}
+
+	// A hostname passes SaveChannel syntax validation, but DNS resolution to private/metadata IPs is blocked at send time.
+	for _, host := range []string{"private.example", "loop.example", "meta.example"} {
+		if err := e.a.SaveChannel(ctx, ChannelInput{Name: host, Kind: alert.KindWebhook, URL: "http://" + host + "/hook", Rules: alert.Rules, Enabled: true}); err != nil {
+			t.Fatalf("SaveChannel(%s): %v", host, err)
+		}
+	}
+	list, err := e.a.Channels.List(ctx)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("channels: %v %v", list, err)
+	}
+	for _, ch := range list {
+		if err := e.a.TestChannel(ctx, ch.ID); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "本机或内网") && !strings.Contains(err.Error(), "云元数据") {
+			t.Fatalf("TestChannel(%s) should be blocked: %v", ch.Name, err)
+		}
+	}
+
+	// With AllowPrivateWebhook enabled, loopback works, while 169.254.169.254 stays blocked at both save and send time.
+	e.a.AllowPrivateWebhook = true
+	e.a.Sender.SetAllowPrivate(true)
+	if err := e.a.SaveChannel(ctx, ChannelInput{Name: "metadata", Kind: alert.KindWebhook, URL: "http://169.254.169.254/latest/meta-data/", Rules: alert.Rules, Enabled: true}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("SaveChannel(169.254.169.254) with AllowPrivateWebhook=true: got %v, want ErrInvalid", err)
+	}
+	for _, ch := range list {
+		if ch.Name == "meta.example" {
+			if err := e.a.TestChannel(ctx, ch.ID); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "云元数据") {
+				t.Fatalf("TestChannel(meta.example) with AllowPrivateWebhook=true: got %v", err)
+			}
+		}
+	}
+	if err := e.a.SaveChannel(ctx, ChannelInput{Name: "本地接收端", Kind: alert.KindWebhook, URL: h.url, Rules: alert.Rules, Enabled: true}); err != nil {
+		t.Fatalf("SaveChannel(local) with AllowPrivateWebhook=true: %v", err)
+	}
+	list, _ = e.a.Channels.List(ctx)
+	if err := e.a.TestChannel(ctx, list[len(list)-1].ID); err != nil {
+		t.Fatalf("TestChannel(local) with AllowPrivateWebhook=true: %v", err)
+	}
+	h.want(t, "firing test")
 }

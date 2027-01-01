@@ -27,6 +27,9 @@ LOG_DIR="$ROOT_DIR/logs"
 TEMPLATE_FILE="$ROOT_DIR/deploy/systemd/botguard.service.tmpl"
 UNIT_DIR=/etc/systemd/system
 RELEASE_BASE="${BOTGUARD_RELEASE_BASE:-https://github.com/dkeepersun/BotGuard/releases}"
+# 维护者可在此固定官方发布公钥（<key_id>:<base64>，多把用逗号分隔）；
+# 也可通过环境变量 BOTGUARD_RELEASE_PUBKEY 或 /etc/botguard/release-pubkey 配置。
+DEFAULT_RELEASE_PUBKEY="rel2027:+Cow9yC+PZa9GTKjUCmddh5vm6M5bkzehi6x/NZzWwk="
 OS="$(uname -s)"
 # init 生成的配置和 SQLite 数据目录。Linux 是系统级安装；macOS 按当前用户安装，
 # 都放在程序目录里，服务注册为 launchd 的 LaunchAgent（登录后自动运行）。
@@ -130,6 +133,9 @@ usage() {
   BOTGUARD_SKIP_BACKUP=1  update/upgrade 时跳过备份
   BOTGUARD_SKIP_MIGRATE=1 rebuild/update/upgrade 时跳过迁移
   BOTGUARD_RELEASE_BASE   upgrade 的下载地址，默认 $RELEASE_BASE
+  BOTGUARD_RELEASE_PUBKEY upgrade 校验 checksums.txt.sig 的 Ed25519 公钥（id:base64，或写在 $ETC_DIR/release-pubkey）
+  BOTGUARD_REQUIRE_SIGNATURE=1
+                          upgrade 时强制要求校验发布签名
   GO_BUILD_FLAGS          额外的 go build 参数
 USAGE
 }
@@ -572,14 +578,60 @@ sha256_check() {
   fi
 }
 
+resolve_release_pubkey() {
+  local kf content=""
+  if [[ "${BOTGUARD_RELEASE_PUBKEY:-}" == "none" ]]; then
+    return 0
+  fi
+  if [[ -n "${BOTGUARD_RELEASE_PUBKEY:-}" ]]; then
+    printf '%s' "$BOTGUARD_RELEASE_PUBKEY"
+    return 0
+  fi
+  if [[ -r "$BOTGUARD_ENV_FILE" ]]; then
+    content="$(env_value "$BOTGUARD_ENV_FILE" BOTGUARD_RELEASE_PUBKEY)"
+    if [[ "$content" == "none" ]]; then
+      return 0
+    fi
+    if [[ -n "$content" ]]; then
+      printf '%s' "$content"
+      return 0
+    fi
+  fi
+  for kf in "$ETC_DIR/release-pubkey" "$BOTGUARD_CONF_DIR/release-pubkey" /etc/botguard/release-pubkey; do
+    if [[ -f "$kf" && -r "$kf" ]]; then
+      content="$(sed -e 's/#.*//' "$kf" | tr '\r\n' ',,' | sed -e 's/^[[:space:],]*//' -e 's/[[:space:],]*$//' -e 's/,,*/,/g')"
+      if [[ -n "$content" ]]; then
+        printf '%s' "$content"
+        return 0
+      fi
+    fi
+  done
+  if [[ "$RELEASE_BASE" == "https://github.com/dkeepersun/BotGuard/releases" ]]; then
+    printf '%s' "$DEFAULT_RELEASE_PUBKEY"
+  fi
+}
+
+resolve_require_signature() {
+  local v="${BOTGUARD_REQUIRE_SIGNATURE:-}"
+  if [[ -z "$v" && -r "$BOTGUARD_ENV_FILE" ]]; then
+    v="$(env_value "$BOTGUARD_ENV_FILE" BOTGUARD_REQUIRE_SIGNATURE)"
+  fi
+  printf '%s' "$v"
+}
+
 upgrade() {
-  local want="${1:-latest}" os arch tag current name tmp f
+  local want="${1:-latest}" os arch tag current name tmp f pubkey require_sig
   [[ "$FROM_SOURCE" -eq 0 ]] || die "这是源码目录，升级用 scripts/botguard.sh update（git pull 后重新编译）"
   if [[ -f "$ROOT_DIR/PACKAGED" ]]; then
     die "这是 deb/rpm 包安装的，用系统包管理器升级：sudo apt-get install --only-upgrade botguard 或 sudo dnf upgrade botguard"
   fi
   [[ -w "$ROOT_DIR" ]] || die "没有写 $ROOT_DIR 的权限，请用 sudo 执行"
   command -v curl >/dev/null 2>&1 || die "需要 curl"
+  pubkey="$(resolve_release_pubkey)"
+  require_sig="$(resolve_require_signature)"
+  if [[ "$require_sig" == 1 && -z "$pubkey" ]]; then
+    die "已开启强制签名校验（BOTGUARD_REQUIRE_SIGNATURE=1），但未配置发布公钥（BOTGUARD_RELEASE_PUBKEY 或 $ETC_DIR/release-pubkey），已放弃升级"
+  fi
   case "$OS" in
     Linux) os=linux ;;
     Darwin) os=darwin ;;
@@ -617,6 +669,11 @@ upgrade() {
   trap "rm -rf '$tmp'" EXIT
   curl -fL --progress-bar -o "$tmp/$name.tar.gz" "$RELEASE_BASE/download/$tag/$name.tar.gz" || die "下载失败: $RELEASE_BASE/download/$tag/$name.tar.gz"
   curl -fsSL -o "$tmp/checksums.txt" "$RELEASE_BASE/download/$tag/checksums.txt" || die "下载 checksums.txt 失败"
+  if [[ -n "$pubkey" ]]; then
+    [[ -x "$BIN_DIR/botguard-ctl" ]] || die "程序不存在: $BIN_DIR/botguard-ctl，无法校验发布包签名，已放弃升级"
+    curl -fsSL -o "$tmp/checksums.txt.sig" "$RELEASE_BASE/download/$tag/checksums.txt.sig" || die "下载 checksums.txt.sig 失败，已放弃升级，没有改动任何文件"
+    "$BIN_DIR/botguard-ctl" verify-release -version "$tag" -file "$tmp/checksums.txt" -sig "$tmp/checksums.txt.sig" -pubkey "$pubkey" >/dev/null || die "发布包签名校验未通过，已放弃升级，没有改动任何文件"
+  fi
   (cd "$tmp" && grep " $name.tar.gz\$" checksums.txt | sha256_check) || die "校验和不符，已放弃升级，没有改动任何文件"
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
   for f in $UPGRADE_FILES; do

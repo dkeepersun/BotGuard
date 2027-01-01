@@ -34,7 +34,11 @@ func inPoly(pts ...[2]float64) shape {
 }
 
 func disc(cx, cy, r float64) shape {
-	return func(x, y float64) bool { return math.Hypot(x-cx, y-cy) <= r }
+	r2 := r * r
+	return func(x, y float64) bool {
+		dx, dy := x-cx, y-cy
+		return dx*dx+dy*dy <= r2
+	}
 }
 
 func union(parts ...shape) shape {
@@ -91,14 +95,14 @@ var icons = []struct {
 		inPoly([2]float64{-0.05, -0.12}, [2]float64{0.95, -0.12}, [2]float64{0.95, 0.12}, [2]float64{-0.05, 0.12}),
 		inPoly([2]float64{0.55, 0.1}, [2]float64{0.72, 0.1}, [2]float64{0.72, 0.45}, [2]float64{0.55, 0.45}),
 		inPoly([2]float64{0.8, 0.1}, [2]float64{0.95, 0.1}, [2]float64{0.95, 0.35}, [2]float64{0.8, 0.35}))},
-	{"umbrella", union(func(x, y float64) bool { return y <= 0 && math.Hypot(x, y+0.05) <= 0.95 },
+	{"umbrella", union(func(x, y float64) bool { return y <= 0 && x*x+(y+0.05)*(y+0.05) <= 0.95*0.95 },
 		inPoly([2]float64{-0.07, -0.05}, [2]float64{0.07, -0.05}, [2]float64{0.07, 0.8}, [2]float64{-0.07, 0.8}),
 		minus(disc(0.22, 0.8, 0.22), disc(0.22, 0.8, 0.09)))},
 	{"flag", union(inPoly([2]float64{-0.75, -0.95}, [2]float64{-0.58, -0.95}, [2]float64{-0.58, 0.95}, [2]float64{-0.75, 0.95}),
 		inPoly([2]float64{-0.58, -0.9}, [2]float64{0.9, -0.62}, [2]float64{-0.58, -0.1}))},
 	{"leaf", func(x, y float64) bool {
 		u, v := (x+y)/math.Sqrt2, (y-x)/math.Sqrt2
-		return math.Hypot(u, v-0.62) <= 1.0 && math.Hypot(u, v+0.62) <= 1.0
+		return u*u+(v-0.62)*(v-0.62) <= 1.0 && u*u+(v+0.62)*(v+0.62) <= 1.0
 	}},
 	{"ring", minus(disc(0, 0, 0.92), disc(0, 0, 0.5))},
 }
@@ -188,9 +192,11 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 			}
 		}
 		imagegen.Clutter(r, bg, false)
+		fg := imagegen.NewLayer(Width, Height)
 		for _, o := range objs {
-			draw(bg, o.icon, o.x, o.y, o.r, o.rot, o.color, photo && r.IntN(2) == 0)
+			draw(fg, o.icon, o.x, o.y, o.r, o.rot, o.color, photo && r.IntN(2) == 0)
 		}
+		imagegen.CompositeWarped(r, bg, fg, 2.2)
 		imagegen.Finish(r, bg)
 		url, err := imagegen.JPEG(r, bg)
 		if err != nil {

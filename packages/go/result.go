@@ -18,6 +18,7 @@ const (
 	ReasonAppMismatch      = "APP_MISMATCH"
 	ReasonActionMismatch   = "ACTION_MISMATCH"
 	ReasonOriginNotAllowed = "ORIGIN_NOT_ALLOWED"
+	ReasonIntentMismatch   = "INTENT_MISMATCH"
 )
 
 // Step-up reasons. The gateway passed these tokens, but how they were earned
@@ -39,6 +40,16 @@ const (
 	RiskCapacityDegraded = "CAPACITY_DEGRADED"
 )
 
+// Network-change risk reasons. ReasonIPChanged means the solve came from a
+// different network prefix (IPv4 /24, IPv6 /48) than issue;
+// ReasonVerifyIPChanged means VerifyRequest.ClientIP is in a different
+// network prefix than solve. When RejectIPChange is enabled on a Guard,
+// ReasonVerifyIPChanged is also used as Result.Reason on rejection.
+const (
+	ReasonIPChanged       = "IP_CHANGED"
+	ReasonVerifyIPChanged = "VERIFY_IP_CHANGED"
+)
+
 // VerifyRequest is one verify call. Keep RequestID stable for the whole
 // business operation: retries after an unknown result must reuse it, never
 // mint a new one.
@@ -49,6 +60,22 @@ type VerifyRequest struct {
 	// Action is fixed by the handler, never taken from the browser.
 	Action    string
 	RequestID string
+	// ClientIP is the visitor's IPv4 or IPv6 address (optional, without port).
+	// When non-empty, the gateway compares its network prefix (IPv4 /24,
+	// IPv6 /48) against the address that solved the challenge and adds
+	// ReasonVerifyIPChanged to RiskReasons on mismatch. When empty, the field
+	// is omitted from the signed JSON body.
+	ClientIP string
+	// Intent is the raw UTF-8 business subject (1–512 bytes, optional), such
+	// as "user:alice@example.com" or an order+phone tuple. When non-empty, the
+	// SDK hashes its exact UTF-8 bytes locally with HashIntent and sends only
+	// intent_hash to the gateway, so raw PII never leaves the business server.
+	// Mutually exclusive with IntentHash.
+	Intent string
+	// IntentHash is a pre-computed 64-character lowercase hex SHA-256 subject
+	// digest (optional, mutually exclusive with Intent). When both Intent and
+	// IntentHash are empty, intent_hash is omitted from the signed JSON body.
+	IntentHash string
 }
 
 // NewRequestID returns a UUID v4, suitable as a request_id.
@@ -115,6 +142,16 @@ func (r *Result) StepUp() string {
 // IsStepUp reports whether reason is one of the step-up reasons.
 func IsStepUp(reason string) bool {
 	return reason == ReasonStepUpFallback || reason == ReasonStepUpDegraded || reason == ReasonStepUpHighRisk
+}
+
+// IPChanged reports whether a passed token switched network prefixes
+// (IPv4 /24, IPv6 /48) between issue and solve (ReasonIPChanged) or between
+// solve and verify (ReasonVerifyIPChanged, when VerifyRequest.ClientIP was
+// provided). StepUp leaves this off by default because mobile visitors may
+// switch between Wi-Fi and cellular; check it explicitly or enable
+// RejectIPChange on Guard.
+func (r *Result) IPChanged() bool {
+	return r.Passed && (slices.Contains(r.RiskReasons, ReasonVerifyIPChanged) || slices.Contains(r.RiskReasons, ReasonIPChanged))
 }
 
 // CallerError is a mistake the caller has to fix in code or configuration:

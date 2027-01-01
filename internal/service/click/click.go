@@ -142,3 +142,161 @@ func Overlaps(placed []Target, x, y, r, gap float64) bool {
 	}
 	return false
 }
+
+// FittsSuspicious analyses downsampled pointer path telemetry ([ms, x, y])
+// alongside clicks ([ms, x, y]) for mouse/pen answers. Older widgets without
+// path samples, touch/keyboard inputs, and single-click answers return false.
+// It flags two synthetic solver patterns:
+//
+//  1. Superhuman Fitts's Law leaps: across multiple hops with distance D > 80 px
+//     and index of difficulty ID = log2(1 + D/20), movement time dt < 45 + 38*ID ms.
+//  2. Laser-collinear or un-decelerated synthetic multi-hop paths: every hop
+//     with D > 50 px has >= 4 intermediate samples within < 0.35 px perpendicular
+//     deviation of a straight line, or across >= 3 clicks every such hop jumps
+//     straight to the click coordinates / exhibits zero late-phase deceleration
+//     (final 25% of approach faster than or un-decelerated relative to middle 50%).
+func FittsSuspicious(clicks [][3]float64, path [][3]float64, input string) bool {
+	if (input != "mouse" && input != "pen") || len(path) < 4 || len(clicks) < 2 {
+		return false
+	}
+	for _, c := range clicks {
+		if math.IsNaN(c[0]) || math.IsNaN(c[1]) || math.IsNaN(c[2]) ||
+			math.IsInf(c[0], 0) || math.IsInf(c[1], 0) || math.IsInf(c[2], 0) {
+			return false
+		}
+	}
+	for _, p := range path {
+		if math.IsNaN(p[0]) || math.IsNaN(p[1]) || math.IsNaN(p[2]) ||
+			math.IsInf(p[0], 0) || math.IsInf(p[1], 0) || math.IsInf(p[2], 0) {
+			return false
+		}
+	}
+
+	// 1. Superhuman Fitts's Law violation across multiple hops.
+	fittsViolations := 0
+	for i := 1; i < len(clicks); i++ {
+		d := math.Hypot(clicks[i][1]-clicks[i-1][1], clicks[i][2]-clicks[i-1][2])
+		dt := clicks[i][0] - clicks[i-1][0]
+		if d > 80 {
+			id := math.Log2(1 + d/20)
+			if dt >= 0 && dt < 45+38*id {
+				fittsViolations++
+			}
+		}
+	}
+	if fittsViolations >= 2 {
+		return true
+	}
+
+	// 2. Laser-collinear multi-segment path and zero-deceleration / jump-to-click analysis.
+	longHops := 0
+	allCollinear := true
+	allUndecelerated := true
+
+	for i := 1; i < len(clicks); i++ {
+		a, b := clicks[i-1], clicks[i]
+		dx, dy := b[1]-a[1], b[2]-a[2]
+		d := math.Hypot(dx, dy)
+		if d <= 50 {
+			continue
+		}
+		longHops++
+
+		// Collect intermediate samples (strictly between click timestamps) and
+		// hop samples in (a.t, b.t] for approach velocity / jump analysis.
+		var mid, hop [][3]float64
+		for _, p := range path {
+			if p[0] > a[0] && p[0] < b[0] {
+				mid = append(mid, p)
+			}
+			if p[0] > a[0] && p[0] <= b[0] {
+				if len(hop) == 0 || p[0] >= hop[len(hop)-1][0] {
+					hop = append(hop, p)
+				}
+			}
+		}
+
+		// Laser-collinear check: >= 4 intermediate samples with max perpendicular deviation < 0.35 px.
+		if len(mid) < 4 {
+			allCollinear = false
+		} else {
+			maxPerp := 0.0
+			for _, p := range mid {
+				perp := math.Abs(dx*(a[2]-p[2])-(a[1]-p[1])*dy) / d
+				maxPerp = math.Max(maxPerp, perp)
+			}
+			if maxPerp >= 0.35 {
+				allCollinear = false
+			}
+		}
+
+		// Un-decelerated / jump-to-click check on this hop.
+		if len(hop) == 0 {
+			// Path telemetry ended earlier (e.g. hit sample cap); do not penalize.
+			allUndecelerated = false
+			continue
+		}
+		if !hopUndeceleratedOrJump(a, b, d, hop) {
+			allUndecelerated = false
+		}
+	}
+
+	if longHops > 0 && allCollinear {
+		return true
+	}
+	if len(clicks) >= 3 && longHops >= 2 && allUndecelerated {
+		return true
+	}
+	return false
+}
+
+// hopUndeceleratedOrJump reports whether the pointer path between click a and
+// click b (separated by distance d > 50 px) either teleports directly to the
+// click coordinates or fails to decelerate in the final 25% of approach
+// compared with the middle 50%.
+func hopUndeceleratedOrJump(a, b [3]float64, d float64, hop [][3]float64) bool {
+	pts := make([][3]float64, 0, len(hop)+2)
+	pts = append(pts, a)
+	pts = append(pts, hop...)
+	if last := pts[len(pts)-1]; last[0] < b[0] || math.Hypot(last[1]-b[1], last[2]-b[2]) > 0.5 {
+		pts = append(pts, b)
+	}
+
+	cum := make([]float64, len(pts))
+	maxStep := 0.0
+	for k := 1; k < len(pts); k++ {
+		step := math.Hypot(pts[k][1]-pts[k-1][1], pts[k][2]-pts[k-1][2])
+		cum[k] = cum[k-1] + step
+		maxStep = math.Max(maxStep, step)
+	}
+	totalLen := cum[len(cum)-1]
+	if totalLen <= 0 {
+		return false
+	}
+	// Direct jump across > 75% of the hop distance in a single interval.
+	if maxStep > 0.75*d {
+		return true
+	}
+
+	tAt := func(targetS float64) float64 {
+		for k := 1; k < len(pts); k++ {
+			if cum[k] >= targetS && cum[k] > cum[k-1] {
+				alpha := (targetS - cum[k-1]) / (cum[k] - cum[k-1])
+				return pts[k-1][0] + alpha*(pts[k][0]-pts[k-1][0])
+			}
+		}
+		return pts[len(pts)-1][0]
+	}
+
+	t25 := tAt(0.25 * totalLen)
+	t75 := tAt(0.75 * totalLen)
+	tEnd := b[0]
+	dtMid := t75 - t25
+	dtFinal := tEnd - t75
+	if dtMid <= 0 || dtFinal <= 0 {
+		return dtFinal <= 0 && dtMid > 0
+	}
+	vMid := (0.50 * totalLen) / dtMid
+	vFinal := (0.25 * totalLen) / dtFinal
+	return vFinal > vMid || vFinal >= 0.96*vMid
+}

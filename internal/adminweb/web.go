@@ -157,10 +157,12 @@ func (s *Server) page(perm string, h func(w http.ResponseWriter, r *http.Request
 func sameOrigin(r *http.Request) bool {
 	if o := r.Header.Get("Origin"); o != "" {
 		u, err := url.Parse(o)
-		return err == nil && u.Host == r.Host
+		return err == nil && u.Host != "" && u.Host == r.Host
 	}
-	site := r.Header.Get("Sec-Fetch-Site")
-	return site == "" || site == "same-origin"
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+		return site == "same-origin"
+	}
+	return r.Method != http.MethodPost
 }
 
 // returnPath is where an action sends the browser afterwards: an explicit
@@ -207,6 +209,10 @@ func (s *Server) form(perm string, limit int64, h func(w http.ResponseWriter, r 
 		}
 		if p == nil {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		if p.Admin.MustChangePassword && r.URL.Path != "/profile/password" && r.URL.Path != "/logout" {
+			http.Error(w, "请先修改初始密码", http.StatusForbidden)
 			return
 		}
 		parse := r.ParseForm

@@ -81,11 +81,27 @@ test('inlined worker solves the shared PoW fixtures like the Go gateway', async 
   const fixtures = JSON.parse(await readFile(new URL('../../api/fixtures/pow-sha256-target-v1.json', root), 'utf8'));
   const c = fixtures.find((f) => f.name.startsWith('solved'));
   const messages = [];
-  const self = { postMessage: (m) => messages.push(m) };
-  vm.runInNewContext(source, { self, crypto: globalThis.crypto, TextEncoder, Uint8Array, DataView, Promise, Math, String, Number, Error, parseInt, Object, Array, JSON });
+  const self = {
+    navigator: { userAgent: 'Mozilla/5.0 Chrome/140', platform: 'MacIntel', hardwareConcurrency: 8, languages: ['zh-CN', 'en'], webdriver: false },
+    postMessage: (m) => messages.push(m),
+  };
+  vm.runInNewContext(source, { self, crypto: globalThis.crypto, TextEncoder, Uint8Array, Uint32Array, Int16Array, DataView, Promise, Math, String, Number, Error, parseInt, Object, Array, JSON });
+  await self.onmessage({ data: { type: 'env' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(messages[0])), {
+    type: 'env', ua: 'Mozilla/5.0 Chrome/140', platform: 'MacIntel', hc: 8, langs: ['zh-CN', 'en'], webdriver: false,
+  });
   await self.onmessage({
-    data: { type: 'solve', algorithm: c.algorithm, challengeId: c.challenge_id, target: c.params.target, indices: [...c.nonces.keys()] },
+    data: { type: 'solve', algorithm: c.algorithm, challengeId: c.challenge_id, target: c.params.target, params: c.params, indices: [...c.nonces.keys()] },
   });
   const solved = messages.filter((m) => m.type === 'solved').map((m) => m.nonce);
   assert.deepEqual(solved, c.nonces);
+
+  const argonFixtures = JSON.parse(await readFile(new URL('../../api/fixtures/pow-argon2id-target-v1.json', root), 'utf8'));
+  const ac = argonFixtures.find((f) => f.name.startsWith('solved'));
+  messages.length = 0;
+  await self.onmessage({
+    data: { type: 'solve', algorithm: ac.algorithm, challengeId: ac.challenge_id, target: ac.params.target, params: ac.params, indices: [...ac.nonces.keys()] },
+  });
+  const argonSolved = messages.filter((m) => m.type === 'solved').map((m) => m.nonce);
+  assert.deepEqual(argonSolved, ac.nonces);
 });

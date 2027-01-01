@@ -52,6 +52,9 @@ type Alerts struct {
 	// Sealer is nil without a KEK: no channel can be saved then.
 	Sealer *sealer.Sealer
 	Sender *alert.Sender
+	// AllowPrivateWebhook lets KindWebhook channels target loopback and
+	// private networks; link-local / cloud metadata stays blocked.
+	AllowPrivateWebhook bool
 	// Checks reports the dependencies. RedisName is Redis's name in it.
 	Checks    func(ctx context.Context) []Dependency
 	RedisName string
@@ -127,7 +130,7 @@ func (a *Alerts) SaveChannel(ctx context.Context, in ChannelInput) error {
 			return invalid("修改签名密钥时，请把地址也重新填写一遍")
 		}
 	} else {
-		if err := t.Check(c.Kind); err != nil {
+		if err := t.CheckWith(c.Kind, a.allowPrivateWebhook()); err != nil {
 			return invalid("%s", err.Error())
 		}
 		raw, err := json.Marshal(t)
@@ -180,8 +183,8 @@ func (a *Alerts) TestChannel(ctx context.Context, id int64) error {
 	}
 	t, err := a.open(*c)
 	if err == nil {
-		err = a.Sender.Send(ctx, c.Kind, t, []alert.Notice{{Status: alert.Firing, Rule: "test", Key: "test", Title: "测试消息",
-			Detail: "收到这条消息说明告警渠道「" + c.Name + "」可以正常使用，不需要处理。", StartedAt: a.Now().Unix()}})
+		err = a.Sender.SendWith(ctx, c.Kind, t, []alert.Notice{{Status: alert.Firing, Rule: "test", Key: "test", Title: "测试消息",
+			Detail: "收到这条消息说明告警渠道「" + c.Name + "」可以正常使用，不需要处理。", StartedAt: a.Now().Unix()}}, a.allowPrivateWebhook())
 	}
 	if err != nil {
 		return invalid("测试消息没有发出去：%s", err.Error())
@@ -401,7 +404,12 @@ func (a *Alerts) reseal(ctx context.Context, all []repository.AlertChannel) {
 	}
 }
 
+func (a *Alerts) allowPrivateWebhook() bool {
+	return a.AllowPrivateWebhook || (a.Sender != nil && a.Sender.AllowPrivate)
+}
+
 func (a *Alerts) send(ctx context.Context, now time.Time, channels []repository.AlertChannel) {
+	allowPrivate := a.allowPrivateWebhook()
 	dests := make([]alert.Channel, len(channels))
 	for i, c := range channels {
 		dests[i] = alert.Channel{ID: c.ID, Version: c.Version, Muted: map[string]bool{}}
@@ -422,7 +430,7 @@ func (a *Alerts) send(ctx context.Context, now time.Time, channels []repository.
 			defer wg.Done()
 			t, err := a.open(c)
 			if err == nil {
-				err = a.Sender.Send(ctx, c.Kind, t, due[i])
+				err = a.Sender.SendWith(ctx, c.Kind, t, due[i], allowPrivate)
 			}
 			errs[i] = err
 		}()

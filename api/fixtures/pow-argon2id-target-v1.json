@@ -1,0 +1,199 @@
+[
+  {
+    "name": "solved k=2 difficulty=4 mem=64 t=2",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 2,
+      "target": "4000000000000000000000000000000000000000000000000000000000000000",
+      "memory_kib": 64,
+      "iterations": 2
+    },
+    "nonces": [
+      "8",
+      "8"
+    ],
+    "valid": true
+  },
+  {
+    "name": "solved k=1 difficulty=4 mem=256 t=2",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "4000000000000000000000000000000000000000000000000000000000000000",
+      "memory_kib": 256,
+      "iterations": 2
+    },
+    "nonces": [
+      "2"
+    ],
+    "valid": true
+  },
+  {
+    "name": "one wrong nonce",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 2,
+      "target": "4000000000000000000000000000000000000000000000000000000000000000",
+      "memory_kib": 64,
+      "iterations": 2
+    },
+    "nonces": [
+      "8",
+      "18446744073709551612"
+    ],
+    "valid": false
+  },
+  {
+    "name": "digest equals target",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "f6fbee48e933330eeb7ae350ebf39962d3469d4a29771a1597aba6b216eec9e0",
+      "memory_kib": 64,
+      "iterations": 2
+    },
+    "nonces": [
+      "0"
+    ],
+    "valid": false
+  },
+  {
+    "name": "digest one below target",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "f6fbee48e933330eeb7ae350ebf39962d3469d4a29771a1597aba6b216eec9e1",
+      "memory_kib": 64,
+      "iterations": 2
+    },
+    "nonces": [
+      "0"
+    ],
+    "valid": true
+  },
+  {
+    "name": "k=1 difficulty=1 nonce=0",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "memory_kib": 64,
+      "iterations": 1
+    },
+    "nonces": [
+      "0"
+    ],
+    "valid": true
+  },
+  {
+    "name": "20 digit nonce",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "memory_kib": 64,
+      "iterations": 1
+    },
+    "nonces": [
+      "18446744073709551615"
+    ],
+    "valid": true
+  },
+  {
+    "name": "leading zero nonce",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "memory_kib": 64,
+      "iterations": 1
+    },
+    "nonces": [
+      "01"
+    ],
+    "valid": false
+  },
+  {
+    "name": "21 digit nonce",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "memory_kib": 64,
+      "iterations": 1
+    },
+    "nonces": [
+      "100000000000000000000"
+    ],
+    "valid": false
+  },
+  {
+    "name": "nonce count mismatch",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 2,
+      "target": "4000000000000000000000000000000000000000000000000000000000000000",
+      "memory_kib": 64,
+      "iterations": 2
+    },
+    "nonces": [
+      "8"
+    ],
+    "valid": false
+  },
+  {
+    "name": "invalid salt length",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQF",
+    "params": {
+      "puzzles": 1,
+      "target": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "memory_kib": 64,
+      "iterations": 1
+    },
+    "nonces": [
+      "0"
+    ],
+    "valid": false
+  },
+  {
+    "name": "memory_kib below minimum",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "memory_kib": 32,
+      "iterations": 1
+    },
+    "nonces": [
+      "0"
+    ],
+    "valid": false
+  },
+  {
+    "name": "memory_kib not multiple of 4",
+    "algorithm": "argon2id-target-v1",
+    "challenge_id": "AAECAwQFBgcICQoLDA0ODw",
+    "params": {
+      "puzzles": 1,
+      "target": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "memory_kib": 66,
+      "iterations": 1
+    },
+    "nonces": [
+      "0"
+    ],
+    "valid": false
+  }
+]

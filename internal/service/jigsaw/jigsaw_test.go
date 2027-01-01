@@ -3,6 +3,7 @@ package jigsaw
 import (
 	"encoding/base64"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"image"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -66,10 +67,85 @@ func TestGenerate(t *testing.T) {
 	if TileAt(0, 0) != 0 || TileAt(319, 199) != 7 || TileAt(-1, 5) != -1 {
 		t.Fatal("TileAt")
 	}
+
+	// Verify per-tile colour jitter and 2 px inner-border feathering break
+	// exact pixel equality across unswapped tile seams.
+	flat := image.NewRGBA(image.Rect(0, 0, Width, Height))
+	for i := 0; i < len(flat.Pix); i += 4 {
+		flat.Pix[i], flat.Pix[i+1], flat.Pix[i+2], flat.Pix[i+3] = 140, 140, 140, 255
+	}
+	hardenTiles(rand.New(rand.NewPCG(11, 13)), flat)
+	seamDiff := 0
+	for y := 10; y < TileH-10; y++ {
+		i, j := flat.PixOffset(TileW-1, y), flat.PixOffset(TileW, y)
+		for c := range 3 {
+			d := int(flat.Pix[i+c]) - int(flat.Pix[j+c])
+			seamDiff += max(d, -d)
+		}
+	}
+	if seamDiff == 0 {
+		t.Fatal("expected per-tile jitter and inner-border feathering to decorrelate adjacent tile borders")
+	}
 	if dir := os.Getenv("KIND_SAMPLE_DIR"); dir != "" {
 		p, _ := Generate(rand.New(rand.NewPCG(4, 4)), imagegen.Source{})
 		b, _ := base64.StdEncoding.DecodeString(p.Image[strings.Index(p.Image, ",")+1:])
 		_ = os.WriteFile(dir+"/jigsaw.jpg", b, 0o644)
 		_ = os.WriteFile(dir+"/jigsaw.txt", []byte(string(rune('0'+p.A))+","+string(rune('0'+p.B))), 0o644)
+	}
+}
+
+func TestSmooth(t *testing.T) {
+	// Realistic human 2D jigsaw drag from tile 1 (120, 50) to tile 6 (200, 150)
+	// with hand tremor and final alignment onto the target tile.
+	r := rand.New(rand.NewPCG(42, 7))
+	x0, y0 := 120.0, 50.0
+	x1, y1 := 200.0, 150.0
+	var human [][3]float64
+	tm := 0.0
+	for i := 0; i <= 26; i++ {
+		p := float64(i) / 26
+		u := math.Pow(p, 0.74)
+		e := u * u * (3 - 2*u)
+		jx, jy := (r.Float64()-0.5)*2.6, (r.Float64()-0.5)*2.4
+		if i == 0 || i == 26 {
+			jx, jy = 0, 0
+		}
+		human = append(human, [3]float64{
+			tm,
+			math.Round(x0 + (x1-x0)*e + math.Sin(p*3)*4 + jx),
+			math.Round(y0 + (y1-y0)*e + math.Cos(p*2.5)*3 + jy),
+		})
+		tm += 14 + float64(r.IntN(9))
+	}
+	human = append(human, [3]float64{tm + 75, x1 - 1, y1 + 1}, [3]float64{tm + 130, x1, y1})
+	if got := Check(1, 6, []int{1, 6}, human, "mouse"); got != "" {
+		t.Fatalf("human jigsaw drag failed Check: %s", got)
+	}
+	if Smooth(human) {
+		t.Error("realistic human jigsaw drag must not be flagged Smooth")
+	}
+
+	// Ghost-cursor style 2D cubic-Bézier arc with sinusoidal ease-in-out and random dt jitter.
+	ts := make([]float64, 25)
+	for i := 1; i < len(ts); i++ {
+		ts[i] = ts[i-1] + 10 + r.Float64()*16
+	}
+	dur := ts[len(ts)-1]
+	cx1, cy1 := x0+(x1-x0)*0.25+18, y0+(y1-y0)*0.3-14
+	cx2, cy2 := x0+(x1-x0)*0.75-12, y0+(y1-y0)*0.7+15
+	var ghostBot [][3]float64
+	for _, tVal := range ts {
+		u := tVal / dur
+		s := -(math.Cos(math.Pi*u) - 1) / 2
+		om := 1 - s
+		bx := om*om*om*x0 + 3*om*om*s*cx1 + 3*om*s*s*cx2 + s*s*s*x1
+		by := om*om*om*y0 + 3*om*om*s*cy1 + 3*om*s*s*cy2 + s*s*s*y1
+		ghostBot = append(ghostBot, [3]float64{tVal, bx, by})
+	}
+	if got := Check(1, 6, []int{1, 6}, ghostBot, "mouse"); got != "" {
+		t.Fatalf("ghost-cursor drag should pass hard Check: %s", got)
+	}
+	if !Smooth(ghostBot) {
+		t.Error("ghost-cursor 2D cubic-bezier + timing jitter bot must be flagged Smooth")
 	}
 }

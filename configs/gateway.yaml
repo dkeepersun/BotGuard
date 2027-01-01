@@ -53,6 +53,19 @@ Challenge:
       Active: true
   TTLSeconds: 120
   MaxDifficulty: 1000000
+  # Optional RFC 9106 Argon2id memory-hard PoW (argon2id-target-v1) issued only
+  # for high-risk challenges and apps in under-attack mode (allowlisted IPs stay
+  # on sha256-target-v1). Server verification enforces a non-blocking global
+  # concurrency and memory cap (MaxConcurrent 0 = NumCPU) and returns 503 when
+  # saturated rather than queueing.
+  Argon2id:
+    Enabled: false
+    MemoryKiB: 4096
+    Iterations: 2
+    Puzzles: 4
+    Difficulty: 4
+    MaxConcurrent: 0
+    MaxMemoryMB: 256
 
 # Seals app secret keys in the database. Format id:base64(32 bytes); generate with
 #   echo "k1:$(openssl rand -base64 32)"
@@ -138,12 +151,19 @@ Risk:
   AttackFailures: 100
   AttackRatioPercent: 70
   AttackHoldSeconds: 900
+  # Extra risk score added when plain JSON signals arrive without a valid
+  # rotating seal from gateway-hosted /sdk/v1/signals.js (UNSEALED_SIGNALS).
+  # 0 (default) adds no penalty so static npm bundles behave identically; set
+  # 30 when pages load /sdk/v1/ so unsealed plain-JSON scripts never pass as
+  # low-risk invisible challenges.
+  UnsealedSignalsScore: 0
 
 # Each solve and verify event also goes onto a per-app Redis queue that the
 # admin console moves into the database (事件 → 检索); the gateway itself never
-# writes the database. Past EventQueueLimit events per app (the console was
-# down, or traffic outruns it) the oldest are dropped and counted. 0 queues
-# nothing.
+# writes events to the database (it only writes botguard_consumed_token for
+# actions that explicitly enable durable_consume). Past EventQueueLimit events
+# per app (the console was down, or traffic outruns it) the oldest are dropped
+# and counted. 0 queues nothing.
 EventQueueLimit: 20000
 
 # Health summary: every minute each gateway writes its request, error-code,

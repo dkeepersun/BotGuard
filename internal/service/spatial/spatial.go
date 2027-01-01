@@ -65,6 +65,30 @@ func (o object) name(lang string) string {
 	return palette[o.color].name[lang] + shapeNames[o.shape][lang]
 }
 
+var (
+	spatialTriPts = [][2]float64{{0, -1}, {0.95, 0.75}, {-0.95, 0.75}}
+	spatialStar   = func() [][2]float64 {
+		pts := make([][2]float64, 10)
+		for i := range pts {
+			rr := 1.0
+			if i%2 == 1 {
+				rr = 0.42
+			}
+			a := -math.Pi/2 + math.Pi*float64(i)/5
+			pts[i] = [2]float64{math.Cos(a) * rr, math.Sin(a) * rr}
+		}
+		return pts
+	}()
+	spatialHex = func() [][2]float64 {
+		pts := make([][2]float64, 6)
+		for i := range pts {
+			a := math.Pi * float64(i) / 3
+			pts[i] = [2]float64{math.Cos(a), math.Sin(a)}
+		}
+		return pts
+	}()
+)
+
 func (o object) inside(x, y float64) bool {
 	dx, dy := (x-o.x)/o.r, (y-o.y)/o.r
 	switch o.shape {
@@ -73,27 +97,13 @@ func (o object) inside(x, y float64) bool {
 	case 1:
 		return math.Abs(dx) <= 0.8 && math.Abs(dy) <= 0.8
 	case 2:
-		return imagegen.InPolygon(dx, dy, [][2]float64{{0, -1}, {0.95, 0.75}, {-0.95, 0.75}})
+		return imagegen.InPolygon(dx, dy, spatialTriPts)
 	case 3:
-		var pts [][2]float64
-		for i := 0; i < 10; i++ {
-			rr := 1.0
-			if i%2 == 1 {
-				rr = 0.42
-			}
-			a := -math.Pi/2 + math.Pi*float64(i)/5
-			pts = append(pts, [2]float64{math.Cos(a) * rr, math.Sin(a) * rr})
-		}
-		return imagegen.InPolygon(dx, dy, pts)
+		return imagegen.InPolygon(dx, dy, spatialStar)
 	case 4:
 		return math.Abs(dx)+math.Abs(dy) <= 1
 	default:
-		var pts [][2]float64
-		for i := 0; i < 6; i++ {
-			a := math.Pi * float64(i) / 3
-			pts = append(pts, [2]float64{math.Cos(a), math.Sin(a)})
-		}
-		return imagegen.InPolygon(dx, dy, pts)
+		return imagegen.InPolygon(dx, dy, spatialHex)
 	}
 }
 
@@ -179,33 +189,68 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 			}
 		}
 		imagegen.Clutter(r, bg, false)
+		fg := imagegen.NewLayer(Width, Height)
 		for _, o := range objs {
-			drawObject(bg, o)
+			drawObject(fg, o)
 		}
+		imagegen.CompositeWarped(r, bg, fg, 2.2)
 		imagegen.Finish(r, bg)
 		url, err := imagegen.JPEG(r, bg)
 		if err != nil {
 			return click.Puzzle{}, err
 		}
-		var cn, tw, en []string
 		var targets []click.Target
-		for n, q := range []question{first, *second} {
-			num := []string{"①", "②"}[n]
-			a := objs[q.anchor]
-			cn = append(cn, fmt.Sprintf("%s%s%s紧挨着的图形", num, a.name(prompt.ZhCN), q.dir.name[prompt.ZhCN]))
-			tw = append(tw, fmt.Sprintf("%s%s%s緊挨著的圖形", num, a.name(prompt.ZhTW), q.dir.name[prompt.ZhTW]))
-			en = append(en, fmt.Sprintf("%s the shape directly %s the %s", num, q.dir.name[prompt.En], a.name(prompt.En)))
-			t := objs[q.target]
-			targets = append(targets, click.Target{X: t.x, Y: t.y, R: t.r})
+		for _, q := range []question{first, *second} {
+			tg := objs[q.target]
+			targets = append(targets, click.Target{X: tg.x, Y: tg.y, R: tg.r})
 		}
-		t := prompt.Text{
+		t := spatialPrompt(r.IntN(4), objs, first, *second)
+		return click.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t, Width: Width, Height: Height, Targets: targets}, nil
+	}
+	return click.Puzzle{}, fmt.Errorf("spatial: no unambiguous layout after 100 attempts")
+}
+
+func spatialPrompt(variant int, objs []object, first, second question) prompt.Text {
+	a0, a1 := objs[first.anchor], objs[second.anchor]
+	d0, d1 := first.dir.name, second.dir.name
+	switch variant % 4 {
+	case 1:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("先点击%s%s相邻的那个图形，再点击%s%s相邻的那个图形", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
+			prompt.ZhTW: fmt.Sprintf("先點擊%s%s相鄰的那個圖形，再點擊%s%s相鄰的那個圖形", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.En:   fmt.Sprintf("First tap the neighbour immediately %s the %s, then tap the neighbour immediately %s the %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
+		}
+	case 2:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("请按顺序点选：1) 紧靠%s%s的图形；2) 紧靠%s%s的图形", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
+			prompt.ZhTW: fmt.Sprintf("請按順序點選：1) 緊靠%s%s的圖形；2) 緊靠%s%s的圖形", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.En:   fmt.Sprintf("Select in sequence: (1) the shape just %s the %s, (2) the shape just %s the %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
+		}
+	case 3:
+		return prompt.Text{
+			prompt.ZhCN: fmt.Sprintf("按先后顺序找出：位于%s%s紧邻处的图形 → 位于%s%s紧邻处的图形", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
+			prompt.ZhTW: fmt.Sprintf("按先後順序找出：位於%s%s緊鄰處的圖形 → 位於%s%s緊鄰處的圖形", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.En:   fmt.Sprintf("Find and click one by one: the adjacent shape %s the %s -> the adjacent shape %s the %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
+		}
+	default:
+		cn := []string{
+			fmt.Sprintf("①%s%s紧挨着的图形", a0.name(prompt.ZhCN), d0[prompt.ZhCN]),
+			fmt.Sprintf("②%s%s紧挨着的图形", a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
+		}
+		tw := []string{
+			fmt.Sprintf("①%s%s緊挨著的圖形", a0.name(prompt.ZhTW), d0[prompt.ZhTW]),
+			fmt.Sprintf("②%s%s緊挨著的圖形", a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+		}
+		en := []string{
+			fmt.Sprintf("① the shape directly %s the %s", d0[prompt.En], a0.name(prompt.En)),
+			fmt.Sprintf("② the shape directly %s the %s", d1[prompt.En], a1.name(prompt.En)),
+		}
+		return prompt.Text{
 			prompt.ZhCN: "依次点击：" + strings.Join(cn, "，"),
 			prompt.ZhTW: "依次點擊：" + strings.Join(tw, "，"),
 			prompt.En:   "Click in order: " + strings.Join(en, "; "),
 		}
-		return click.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t, Width: Width, Height: Height, Targets: targets}, nil
 	}
-	return click.Puzzle{}, fmt.Errorf("spatial: no unambiguous layout after 100 attempts")
 }
 
 func drawObject(img *image.RGBA, o object) {

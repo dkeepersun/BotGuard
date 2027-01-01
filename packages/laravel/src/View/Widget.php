@@ -24,7 +24,7 @@ use Illuminate\View\Component;
 final class Widget extends Component
 {
     /** Attributes the component sets itself; extra attributes cannot override them. */
-    private const RESERVED = ['endpoint', 'app-key', 'action', 'field-name', 'mode', 'width', 'image-height', 'size', 'accent'];
+    private const RESERVED = ['endpoint', 'app-key', 'action', 'field-name', 'mode', 'width', 'image-height', 'size', 'accent', 'intent'];
 
     public string $endpoint;
     public string $appKey;
@@ -32,6 +32,7 @@ final class Widget extends Component
     /** Effective mode: "embed", "float", "inline" or "popup". */
     public string $mode;
     public ?string $bind;
+    public ?string $intent;
 
     public function __construct(
         public string $action,
@@ -41,12 +42,22 @@ final class Widget extends Component
         public ?string $imageHeight = null,
         public ?string $size = null,
         public ?string $accent = null,
+        ?string $intent = null,
+        ?string $subject = null,
+        int $intentTtl = 300,
     ) {
         $config = Container::getInstance()->make('config');
         $this->endpoint = rtrim((string) $config->get('botguard.public_endpoint'), '/');
         $this->appKey = (string) $config->get('botguard.app_key');
         $this->field = (string) $config->get('botguard.field', 'botguard_token');
         $this->bind = $bind === '' ? null : $bind;
+        if ($intent !== null && $intent !== '') {
+            $this->intent = $intent;
+        } elseif ($subject !== null && $subject !== '') {
+            $this->intent = Container::getInstance()->make(\BotGuard\Laravel\BotGuard::class)->signIntent($action, $subject, $intentTtl);
+        } else {
+            $this->intent = null;
+        }
         $mode = $mode === null || $mode === '' ? ($this->bind !== null ? 'popup' : 'embed') : strtolower($mode);
         if (!in_array($mode, ['embed', 'float', 'inline', 'popup'], true)) {
             throw new \InvalidArgumentException('<x-botguard> 的 mode 只能是 embed、float、inline 或 popup');
@@ -84,13 +95,13 @@ final class Widget extends Component
   import { init } from @json($endpoint . '/sdk/v1/botguard.js');
   const bg = init({ endpoint: @json($endpoint), appKey: @json($appKey), action: @json($action),
          fieldName: @json($field), mode: @json($mode), bindTo: @json($bind),
-         width: @json($width), imageHeight: @json($imageHeight), size: @json($size), accent: @json($accent) });
+         width: @json($width), imageHeight: @json($imageHeight), size: @json($size), accent: @json($accent), intent: @json($intent) });
   for (const [name, value] of Object.entries(@json($elementAttributes()))) bg.element.setAttribute(name, value);
 </script>
 @else
 <botguard-widget endpoint="{{ $endpoint }}" app-key="{{ $appKey }}" action="{{ $action }}" field-name="{{ $field }}" mode="{{ $mode }}"
   @if ($width) width="{{ $width }}" @endif @if ($imageHeight) image-height="{{ $imageHeight }}" @endif
-  @if ($size) size="{{ $size }}" @endif @if ($accent) accent="{{ $accent }}" @endif {{ $attributes->except(['endpoint', 'app-key', 'field-name']) }}></botguard-widget>
+  @if ($size) size="{{ $size }}" @endif @if ($accent) accent="{{ $accent }}" @endif @if ($intent) intent="{{ $intent }}" @endif {{ $attributes->except(['endpoint', 'app-key', 'field-name', 'intent']) }}></botguard-widget>
 @endif
 BLADE;
     }

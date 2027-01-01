@@ -24,6 +24,7 @@
     <button data-tab="integrate" role="tab">接入代码</button>
     <button data-tab="origins" role="tab">允许来源<span class="count">{{len $a.Origins}}</span></button>
     <button data-tab="actions" role="tab">验证策略<span class="count">{{len $d.Actions}}</span></button>
+    <button data-tab="policy" role="tab">名单与风控<span class="count">{{$d.ActiveLists}}</span></button>
     <button data-tab="secrets" role="tab">密钥对<span class="count">{{len $d.Secrets}}</span></button>
     <button data-tab="backgrounds" role="tab">背景图<span class="count">{{len $a.Backgrounds}}</span></button>
     <button data-tab="ui" role="tab">外观与文案</button>
@@ -116,6 +117,68 @@ BOTGUARD_SECRET_KEY=xxxxxxxx
 
 <span class="c">// 控制器：先校验普通字段，再单独校验 botguard</span>
 $request-&gt;validate(['botguard_token' =&gt; 'botguard:login']);</pre></div></div></div>
+      <div class="card"><div class="card-head"><h2>后端 · Go SDK</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-go">复制</button>
+<pre class="snippet" id="sn-go"><span class="c">// go get github.com/dkeepersun/BotGuard/packages/go</span>
+import botguard "github.com/dkeepersun/BotGuard/packages/go"
+
+client, err := botguard.New(
+    "{{$d.Endpoint}}",
+    os.Getenv("BOTGUARD_SECRET_ID"),
+    os.Getenv("BOTGUARD_SECRET_KEY"),   <span class="c">// 只放服务端</span>
+    botguard.WithAppKey("{{$a.AppKey}}"),
+)
+res, err := client.VerifyToken(ctx, r.PostFormValue("botguard_token"), "login")
+if err != nil || !res.Passed {
+    <span class="c">// err != nil 为配置或网络异常；!res.Passed 提示用户重新验证</span>
+} else if res.StepUp() != "" {
+    <span class="c">// 通过，但获取成本较低或风险偏高：追加短信验证码等二次验证后再放行</span>
+}</pre></div></div></div>
+      <div class="card"><div class="card-head"><h2>后端 · Node.js SDK</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-node">复制</button>
+<pre class="snippet" id="sn-node"><span class="c">// npm install @botguard/node</span>
+import { Client } from '@botguard/node';
+
+const client = new Client(
+  '{{$d.Endpoint}}',
+  process.env.BOTGUARD_SECRET_ID,
+  process.env.BOTGUARD_SECRET_KEY,   <span class="c">// 只放服务端</span>
+  { appKey: '{{$a.AppKey}}' }
+);
+const res = await client.verifyToken(req.body.botguard_token, 'login');
+if (!res.passed) {
+  <span class="c">// 拒绝本次请求，提示用户重新验证（res.reason）</span>
+} else if (res.stepUp() !== null) {
+  <span class="c">// 通过，但获取成本较低或风险偏高：追加短信验证码等二次验证后再放行</span>
+}</pre></div></div></div>
+      <div class="card"><div class="card-head"><h2>后端 · Python SDK</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-python">复制</button>
+<pre class="snippet" id="sn-python"><span class="c"># pip install botguard</span>
+import os
+from botguard import Client
+
+client = Client(
+    '{{$d.Endpoint}}',
+    os.environ['BOTGUARD_SECRET_ID'],
+    os.environ['BOTGUARD_SECRET_KEY'],   <span class="c"># 只放服务端</span>
+    app_key='{{$a.AppKey}}',
+)
+res = client.verify_token(form.get('botguard_token'), 'login')
+if not res.passed:
+    <span class="c"># 拒绝本次请求，提示用户重新验证（res.reason）</span>
+    ...
+elif res.step_up() is not None:
+    <span class="c"># 通过，但获取成本较低或风险偏高：追加短信验证码等二次验证后再放行</span>
+    ...</pre></div></div></div>
+      <div class="card"><div class="card-head"><h2>后端 · Java SDK</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-java">复制</button>
+<pre class="snippet" id="sn-java"><span class="c">// Maven: io.botguard:botguard-sdk:0.1.0 (Java 17+)</span>
+import io.botguard.sdk.BotGuardClient;
+import io.botguard.sdk.VerifyResult;
+
+BotGuardClient client = BotGuardClient.builder("{{$d.Endpoint}}", System.getenv("BOTGUARD_SECRET_ID"), System.getenv("BOTGUARD_SECRET_KEY")).appKey("{{$a.AppKey}}").build();
+VerifyResult res = client.verifyToken(token, "login");
+if (!res.isPassed()) {
+    <span class="c">// 拒绝本次请求，提示用户重新验证（res.reason()）</span>
+} else if (res.stepUp() != null) {
+    <span class="c">// 通过，但获取成本较低或风险偏高：追加短信验证码等二次验证后再放行</span>
+}</pre></div></div></div>
     </div>
   </section>
 
@@ -132,19 +195,62 @@ $request-&gt;validate(['botguard_token' =&gt; 'botguard:login']);</pre></div></d
     {{$old := $d.Counts.Get "widget:outdated"}}
     {{if gt $old 0}}<div class="alert warn"><span><b>仍有旧版浏览器组件在请求验证。</b>近 24 小时 {{num $old}} 次请求（占组件请求的 {{$d.Counts.WidgetOutdated}}）来自 0.3.0 之前的组件，多半是 npm 安装后没有升级的 @botguard/browser。旧组件不能显示时钟读数、镜像辨别、九宫格计数，抽到这三种题会直接验证失败。请先把这些页面的组件升级到 0.3.0 及以上（gateway 托管的 /sdk/v1/ 脚本随服务端升级，已经满足），再勾选这三种题型。</span></div>{{end}}
     <div class="card"><div class="card-head"><h2>验证策略<span class="hint">每个业务场景（登录、注册、发帖、支付……）一个 action</span></h2>
-      {{if $manage}}<button class="btn primary sm" data-open="dlg-action" data-fill-action="" data-fill-enabled="1" data-fill-mode="adaptive" data-fill-kinds="{{join defaultKinds ","}}" data-fill-client-select="0" data-fill-puzzles="8" data-fill-difficulty="3000">＋ 新增 action</button>{{end}}</div>
+      {{if $manage}}<button class="btn primary sm" data-open="dlg-action" data-fill-action="" data-fill-enabled="1" data-fill-mode="adaptive" data-fill-kinds="{{join defaultKinds ","}}" data-fill-client-select="0" data-fill-require-intent="0" data-fill-durable-consume="0" data-fill-puzzles="8" data-fill-difficulty="3000">＋ 新增 action</button>{{end}}</div>
       <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>action</th><th>状态</th><th>出题方式</th><th>可出题型</th><th class="num">PoW 计算量</th><th class="actions">操作</th></tr></thead><tbody>
       {{range $d.Actions}}<tr><td class="mono cell-title">{{.Action}}</td>
         <td>{{if .Enabled}}<span class="badge ok">启用</span>{{else}}<span class="badge">停用</span>{{end}}</td>
-        <td>{{mode .Mode}}</td>
+        <td>{{mode .Mode}}{{if .RequireIntent}}<div class="cell-sub"><span class="badge blue plain">强制业务意图绑定</span></div>{{end}}{{if .DurableConsume}}<div class="cell-sub"><span class="badge violet plain">持久化防双花账本</span></div>{{end}}</td>
         <td>{{if eq .Mode "invisible"}}<span class="muted">只算 PoW</span>{{else}}{{range .KindList}}<span class="tag">{{kind .}}</span>{{end}}{{if .Client}}<div class="cell-sub">页面可指定题型</div>{{end}}{{if and (gt $old 0) (usesNewWidget .KindList)}}<div class="cell-sub"><span class="badge warn">含新题型，旧版组件会失败</span></div>{{end}}{{end}}</td>
         <td class="num">{{.Puzzles}} × {{num .Difficulty}}<div class="cell-sub">{{.Seconds}}</div></td>
-        <td class="actions">{{if $manage}}<button class="btn sm" data-open="dlg-action" data-fill-action="{{.Action}}" data-fill-enabled="{{if .Enabled}}1{{else}}0{{end}}" data-fill-mode="{{.Mode}}" data-fill-kinds="{{join .KindList ","}}" data-fill-client-select="{{if .Client}}1{{else}}0{{end}}" data-fill-puzzles="{{.Puzzles}}" data-fill-difficulty="{{.Difficulty}}">编辑</button>
+        <td class="actions">{{if $manage}}<button class="btn sm" data-open="dlg-action" data-fill-action="{{.Action}}" data-fill-enabled="{{if .Enabled}}1{{else}}0{{end}}" data-fill-mode="{{.Mode}}" data-fill-kinds="{{join .KindList ","}}" data-fill-client-select="{{if .Client}}1{{else}}0{{end}}" data-fill-require-intent="{{if .RequireIntent}}1{{else}}0{{end}}" data-fill-durable-consume="{{if .DurableConsume}}1{{else}}0{{end}}" data-fill-puzzles="{{.Puzzles}}" data-fill-difficulty="{{.Difficulty}}">编辑</button>
           <form method="post" action="/apps/{{$a.AppKey}}/actions/delete" data-confirm="删除后，使用 action「{{.Action}}」的页面将无法获取验证。确定删除？" data-danger data-ok-text="删除">{{template "csrf" $.CSRF}}<input type="hidden" name="action" value="{{.Action}}"><button class="btn sm danger">删除</button></form>{{end}}</td></tr>
       {{else}}<tr><td colspan="6"><div class="empty">还没有 action</div></td></tr>{{end}}
       </tbody></table></div></div>
     <div class="card mt"><div class="card-body"><b>出题方式说明：</b>
       <span class="muted">无感——只在后台算 PoW；交互——每次从可出题型中随机选一种；自适应（推荐）——低风险无感，中风险随机出题，高风险出列表中最难的题型并把 PoW 提高 4 倍。难度从低到高：滑块拼图、旋转对齐、推理拼图、文字点选、语序点选、图标点选、镜像辨别、图形点选、时钟读数、九宫格计数、空间推理。勾选「允许页面指定题型」后，前端可以用 kinds / levels 在可出题型范围内指定题型或难度阶梯（高风险时仍出最难的题型）；不勾选时忽略前端的指定。</span></div></div>
+  </section>
+
+  <section id="tab-policy" role="tabpanel">
+    <div class="card"><div class="card-head"><h2>风险阈值<span class="hint">按应用覆盖网关全局默认阈值，约 10 秒内对新签发的验证生效</span></h2></div><div class="card-body">
+      <form method="post" action="/apps/{{$a.AppKey}}/risk">{{template "csrf" .CSRF}}<fieldset {{if not $manage}}disabled{{end}} style="border:0;padding:0;margin:0">
+        <div class="grid g-2">
+          <div class="form-row"><label for="risk-medium">中风险阈值（risk_medium）</label>
+            <input class="input" id="risk-medium" name="risk_medium" type="number" min="0" max="100" value="{{if gt $a.RiskMedium 0}}{{$a.RiskMedium}}{{end}}" placeholder="留空或 0 使用网关默认值（默认 30）">
+            <div class="help">自适应模式下，风险分 ≥ 中风险阈值时随机出交互题</div></div>
+          <div class="form-row"><label for="risk-high">高风险阈值（risk_high）</label>
+            <input class="input" id="risk-high" name="risk_high" type="number" min="0" max="101" value="{{if gt $a.RiskHigh 0}}{{$a.RiskHigh}}{{end}}" placeholder="留空或 0 使用网关默认值（默认 70）">
+            <div class="help">风险分 ≥ 高风险阈值时出最难题型并提高 PoW 难度；须满足 1 ≤ 中风险 &lt; 高风险 ≤ 101</div></div>
+        </div>
+        {{if $manage}}<button class="btn primary">保存阈值</button>{{end}}
+      </fieldset></form></div></div>
+
+    <div class="card mt"><div class="card-head"><h2>IP / 网段名单<span class="hint">最多 {{$d.MaxListEntries}} 条生效规则；重叠网段封禁优先于放行，放行仍签发一次性 token 走服务端核验</span></h2>
+      {{if $manage}}<button class="btn primary sm" data-open="dlg-list">＋ 添加规则</button>{{end}}</div>
+      <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>IP / 网段</th><th>动作</th><th>状态</th><th>过期时间</th><th>备注</th><th>创建时间</th><th class="actions">操作</th></tr></thead><tbody>
+      {{range $d.Lists}}<tr><td class="mono">{{.CIDR}}</td>
+        <td>{{if eq .Effect "block"}}<span class="badge bad">封禁</span>{{else}}<span class="badge ok">放行</span>{{end}}</td>
+        <td>{{if .Expired}}<span class="badge">已过期</span>{{else if .ExpiresAt.Valid}}<span class="badge warn">临时生效</span>{{else}}<span class="badge ok plain">永久</span>{{end}}</td>
+        <td class="nowrap">{{if .ExpiresAt.Valid}}{{time .ExpiresAt.Time}}{{else}}<span class="muted">永不</span>{{end}}</td>
+        <td>{{if .Remark}}{{.Remark}}{{else}}<span class="muted">—</span>{{end}}</td>
+        <td class="nowrap cell-sub">{{time .CreatedAt}}</td>
+        <td class="actions">{{if $manage}}<form method="post" action="/apps/{{$a.AppKey}}/lists/remove" data-confirm="确定移除名单规则 {{.CIDR}}？" data-danger data-ok-text="移除">{{template "csrf" $.CSRF}}<input type="hidden" name="cidr" value="{{.CIDR}}"><button class="btn sm danger">移除</button></form>{{end}}</td></tr>
+      {{else}}<tr><td colspan="7"><div class="empty">还没有 IP / 网段名单规则</div></td></tr>{{end}}
+      </tbody></table></div></div>
+
+    <div class="card mt"><div class="card-head"><h2>策略版本快照与回滚<span class="hint">保留最近 50 份快照；回滚时自动保存当前配置快照并递增策略版本</span></h2>
+      {{if $manage}}<form class="form-inline" method="post" action="/apps/{{$a.AppKey}}/policy/snapshots/save">{{template "csrf" .CSRF}}
+        <input class="input sm" name="note" maxlength="255" placeholder="快照备注（选填，如：上线前基线）" aria-label="快照备注">
+        <button class="btn primary sm">保存快照</button></form>{{end}}</div>
+      <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>编号</th><th>策略版本</th><th>配置摘要</th><th>备注</th><th>操作人</th><th>创建时间</th><th class="actions">操作</th></tr></thead><tbody>
+      {{range $d.Snapshots}}<tr><td class="mono">#{{.ID}}</td>
+        <td class="mono">v{{.PolicyVersion}}</td>
+        <td class="cell-sub">{{if .Summary}}{{.Summary}}{{else}}—{{end}}</td>
+        <td>{{if .Note}}{{.Note}}{{else}}<span class="muted">—</span>{{end}}</td>
+        <td class="mono cell-sub">{{if .Actor}}{{.Actor}}{{else}}—{{end}}</td>
+        <td class="nowrap cell-sub">{{time .CreatedAt}}</td>
+        <td class="actions">{{if $manage}}<form method="post" action="/apps/{{$a.AppKey}}/policy/snapshots/rollback" data-confirm="回滚前会自动保存一份当前策略快照，并将风险阈值、允许来源、验证策略、背景模式、外观与文案及黑白名单恢复到快照 #{{.ID}}（v{{.PolicyVersion}}）。确定回滚？" data-ok-text="确认回滚">{{template "csrf" $.CSRF}}<input type="hidden" name="snapshot_id" value="{{.ID}}"><button class="btn sm">一键回滚</button></form>{{end}}</td></tr>
+      {{else}}<tr><td colspan="7"><div class="empty">还没有保存过策略快照</div></td></tr>{{end}}
+      </tbody></table></div></div>
   </section>
 
   <section id="tab-secrets" role="tabpanel">
@@ -217,6 +323,21 @@ $request-&gt;validate(['botguard_token' =&gt; 'botguard:login']);</pre></div></d
     <div class="help">协议 + 域名 + 端口，如 https://shop.example.com、http://localhost:8080；子域名通配 https://*.example.com 匹配任意层子域名（不含 example.com 本身，需要时另加一条）；App（如 uni-app 的 App 端）填 app:// 加包名，如 app://com.example.shop。填 * 允许所有来源：任何网站都能用这个 app_key 获取验证，只在域名多且经常变化时使用，并在业务端核对 verify 返回的 origin。</div></div></div>
   <div class="m-foot"><button type="button" class="btn" data-close>取消</button><button class="btn primary">添加</button></div></form></dialog>
 
+<dialog class="modal" id="dlg-list"><form method="post" action="/apps/{{$a.AppKey}}/lists/add">{{template "csrf" .CSRF}}
+  <div class="m-head"><h3>添加 IP / 网段规则</h3><button type="button" class="x" data-close aria-label="关闭">×</button></div>
+  <div class="m-body">
+    <div class="form-row"><label for="list-ip">IP 或 CIDR 网段</label><input class="input mono" id="list-ip" name="ip" required placeholder="203.0.113.5 或 198.51.100.0/24 或 2001:db8::/48">
+      <div class="help">支持单个 IPv4 / IPv6 地址（自动转为 /32 或 /128）或 CIDR 网段</div></div>
+    <div class="form-row"><span class="label">动作</span><div class="radio-cards">
+      <label class="radio-card"><input type="radio" name="effect" value="block" checked><b>封禁（block）</b><span>签发与提交均拒绝（403 IP_FORBIDDEN），优先于放行</span></label>
+      <label class="radio-card"><input type="radio" name="effect" value="allow"><b>放行（allow）</b><span>免除交互题与风险升级，仍签发无感一次性 token 并标记 IP_ALLOWLISTED</span></label></div></div>
+    <div class="grid g-2">
+      <div class="form-row"><label for="list-ttl">有效期（小时）</label><input class="input" id="list-ttl" name="ttl_hours" type="number" min="0" max="87600" placeholder="留空或 0 为永久生效"></div>
+      <div class="form-row"><label for="list-remark">备注</label><input class="input" id="list-remark" name="remark" maxlength="255" placeholder="例如：办公网出口 / 恶意爬虫段"></div>
+    </div>
+  </div>
+  <div class="m-foot"><button type="button" class="btn" data-close>取消</button><button class="btn primary">添加</button></div></form></dialog>
+
 <dialog class="modal" id="dlg-edit"><form method="post" action="/apps/{{$a.AppKey}}/update">{{template "csrf" .CSRF}}
   <div class="m-head"><h3>编辑应用信息</h3><button type="button" class="x" data-close aria-label="关闭">×</button></div>
   <div class="m-body"><div class="form-row"><label>应用名称</label><input class="input" name="name" value="{{$a.Name}}" required maxlength="128"></div>
@@ -248,6 +369,12 @@ $request-&gt;validate(['botguard_token' =&gt; 'botguard:login']);</pre></div></d
       <div class="help">至少选一种。<a href="/preview" data-tab-open="preview" data-title="题型预览">预览各题型 →</a><br>标“新”的三种需要浏览器组件 0.3.0 及以上：gateway 托管的 /sdk/v1/ 脚本随服务端升级，已经满足；npm 安装的 @botguard/browser 要先升级，否则抽到这三种题会验证失败。新建 action 默认不勾选它们。</div></div>
     <div class="form-row"><label class="chip"><input type="checkbox" name="client_select" value="1">允许页面指定题型（kinds / levels）</label>
       <div class="help">默认不勾选。勾选后机器人也能指定只出最简单的题型；只在确实需要固定题型或难度阶梯时打开，高风险请求不受影响。</div></div>
+    <div class="grid g-2">
+      <div class="form-row"><label class="chip"><input type="checkbox" name="require_intent" value="1">强制业务意图绑定</label>
+        <div class="help">前端获取验证须携带服务端预签发的 bgi1 意图凭证，核验时双向校验 intent_hash，防止跨账号/跨订单挪用 token。</div></div>
+      <div class="form-row"><label class="chip"><input type="checkbox" name="durable_consume" value="1">持久化防双花账本</label>
+        <div class="help">核验通过的 token 同步记入数据库防双花账本，消除 Redis 主从故障切换窗口内的二次重放风险。</div></div>
+    </div>
     <div class="grid g-2"><div class="form-row"><label>PoW 子题数</label><input class="input" type="number" name="puzzles" min="1" max="32" required></div>
       <div class="form-row"><label>每题难度（期望尝试次数）</label><input class="input" type="number" name="difficulty" min="1" max="100000000" required></div></div>
     <div class="help estimate"></div>

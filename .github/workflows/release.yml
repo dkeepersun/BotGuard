@@ -5,10 +5,11 @@
 # - release: scripts/release.sh builds static linux and darwin (amd64, arm64)
 #   tar.gz, Linux .deb and .rpm packages plus checksums.txt; each file gets a build
 #   provenance attestation (gh attestation verify <file> -R dkeepersun/BotGuard).
-#   With the REPO_GPG_PRIVATE_KEY secret set, the rpm packages are signed.
+#   With the REPO_GPG_PRIVATE_KEY secret set, the rpm packages are signed; with
+#   BOTGUARD_RELEASE_SIGNING_KEY set, checksums.txt.sig is generated and attested.
 # - image: pushes ghcr.io/dkeepersun/botguard (amd64 + arm64).
 # - repo.yml then rebuilds the APT/YUM repository on GitHub Pages.
-# The SDK tags (browser-v*, php-v*, laravel-v*) never match v*. See docs/release.md.
+# The SDK tags (browser-v*, node-v*, python-v*, php-v*, laravel-v*) never match v*. See docs/release.md.
 name: release
 
 on:
@@ -58,22 +59,37 @@ jobs:
       - run: scripts/release.sh "$TAG"
         env:
           BOTGUARD_REQUIRE_PACKAGES: "1"
+          BOTGUARD_RELEASE_SIGNING_KEY: ${{ secrets.BOTGUARD_RELEASE_SIGNING_KEY }}
           NFPM_RPM_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
       - run: rm -f "$RUNNER_TEMP/signing.asc"
         if: always()
+      - id: subjects
+        name: Collect provenance subjects
+        run: |
+          {
+            echo "paths<<EOF"
+            echo "dist/*.tar.gz"
+            echo "dist/*.deb"
+            echo "dist/*.rpm"
+            if [ -f dist/checksums.txt.sig ]; then
+              echo "dist/checksums.txt.sig"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.deb
-            dist/*.rpm
+          subject-path: ${{ steps.subjects.outputs.paths }}
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=()
           case "$TAG" in *-*) flags+=(--prerelease) ;; esac
-          gh release create "$TAG" dist/*.tar.gz dist/*.deb dist/*.rpm dist/checksums.txt \
+          assets=(dist/*.tar.gz dist/*.deb dist/*.rpm dist/checksums.txt)
+          if [ -f dist/checksums.txt.sig ]; then
+            assets+=(dist/checksums.txt.sig)
+          fi
+          gh release create "$TAG" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "BotGuard $TAG" --generate-notes "${flags[@]}"
 
   image:

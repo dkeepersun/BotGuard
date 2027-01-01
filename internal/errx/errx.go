@@ -34,6 +34,8 @@ var (
 	ErrOriginNotAllowed = New(http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "当前来源未被允许")
 	ErrAppForbidden     = New(http.StatusForbidden, "APP_FORBIDDEN", "应用不可用")
 	ErrActionForbidden  = New(http.StatusForbidden, "ACTION_FORBIDDEN", "该操作未启用验证")
+	ErrIntentRequired   = New(http.StatusForbidden, "INTENT_REQUIRED", "该操作需要服务端预签发业务意图")
+	ErrIntentInvalid    = New(http.StatusBadRequest, "INTENT_INVALID", "业务意图凭证无效或已过期")
 	ErrUnauthorized     = New(http.StatusUnauthorized, "UNAUTHORIZED", "secret_id 或签名无效")
 	ErrTimestampExpired = New(http.StatusUnauthorized, "TIMESTAMP_EXPIRED", "签名时间戳超出允许范围，请检查服务器时钟")
 	ErrNonceReused      = New(http.StatusUnauthorized, "NONCE_REUSED", "nonce 已使用，请求被视为重放；重试时须重新签名")

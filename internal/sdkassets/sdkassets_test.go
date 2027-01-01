@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -31,14 +32,54 @@ func TestInSyncWithBrowserPackage(t *testing.T) {
 }
 
 func TestHandlerHeaders(t *testing.T) {
-	w := httptest.NewRecorder()
-	Handler("load.js")(w, httptest.NewRequest("GET", "/sdk/v1/load.js", nil))
-	if w.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "*" || w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
-		t.Fatalf("%d %v", w.Code, w.Header())
+	for _, name := range []string{"load.js", "argon2id.js", "solver.js", "worker.js", "botguard.js"} {
+		w := httptest.NewRecorder()
+		Handler(name)(w, httptest.NewRequest("GET", "/sdk/v1/"+name, nil))
+		if w.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "*" || w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
+			t.Fatalf("%s: %d %v", name, w.Code, w.Header())
+		}
 	}
-	w = httptest.NewRecorder()
+	w := httptest.NewRecorder()
 	Handler("nope.js")(w, httptest.NewRequest("GET", "/sdk/v1/nope.js", nil))
 	if w.Code != 404 {
 		t.Fatalf("missing file: %d", w.Code)
+	}
+}
+
+func TestHandlerWithSealInjectsSignalsConfigOnly(t *testing.T) {
+	plainW := httptest.NewRecorder()
+	Handler("signals.js")(plainW, httptest.NewRequest("GET", "/sdk/v1/signals.js", nil))
+	if !strings.Contains(plainW.Body.String(), "const SEAL_CONFIG = null;") {
+		t.Fatal("plain Handler must serve SEAL_CONFIG = null")
+	}
+
+	bucket, key := "497222", strings.Repeat("ab", 32)
+	h := HandlerWithSeal("signals.js", func() (string, string) { return bucket, key })
+
+	w := httptest.NewRecorder()
+	h(w, httptest.NewRequest("GET", "/sdk/v1/signals.js", nil))
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("%d %v", w.Code, w.Header())
+	}
+	want := `const SEAL_CONFIG = {"bucket":"497222","key":"` + key + `"};`
+	if strings.Contains(w.Body.String(), "const SEAL_CONFIG = null;") || !strings.Contains(w.Body.String(), want) {
+		t.Fatalf("seal config not injected: %s", w.Body.String())
+	}
+
+	// Next hour bucket rotates dynamically without restarting the handler.
+	bucket, key = "497223", strings.Repeat("cd", 32)
+	w2 := httptest.NewRecorder()
+	h(w2, httptest.NewRequest("GET", "/sdk/v1/signals.js", nil))
+	want2 := `const SEAL_CONFIG = {"bucket":"497223","key":"` + key + `"};`
+	if !strings.Contains(w2.Body.String(), want2) {
+		t.Fatalf("rotated seal config missing: %s", w2.Body.String())
+	}
+
+	// Other files are untouched by HandlerWithSeal.
+	rawBot, _ := files.ReadFile("v1/botguard.js")
+	wb := httptest.NewRecorder()
+	HandlerWithSeal("botguard.js", func() (string, string) { return bucket, key })(wb, httptest.NewRequest("GET", "/sdk/v1/botguard.js", nil))
+	if !bytes.Equal(wb.Body.Bytes(), rawBot) {
+		t.Fatal("botguard.js modified by HandlerWithSeal")
 	}
 }

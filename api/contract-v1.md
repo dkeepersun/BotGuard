@@ -12,7 +12,7 @@ HTTPS；JSON；snake_case；严格 body 大小和字段长度；浏览器端没�
 
 API 成功用 `{"code":"OK","data":{...},"request_id":"..."}`；后台继续采用 PearAdmin 的数值 code 格式，两者不混用。错误不回显 token、签名、secret、内部 SQL 或原始 IP。
 
-- 浏览器接口（challenges/solutions）：400 `INVALID_REQUEST`（字段错误、畸形 JSON）或 `CHALLENGE_INVALID`（签名、kid、格式不对）；403 `APP_FORBIDDEN`（应用不存在或关闭）、`ORIGIN_NOT_ALLOWED`、`ACTION_FORBIDDEN`；409 `CHALLENGE_USED`；410 `CHALLENGE_EXPIRED`；有效格式但证明错误为 422 `PROOF_INVALID`；滑块位置或轨迹未通过为 422 `ANSWER_INVALID`；429 限流（Retry-After）；503 依赖不可用。只要请求的 Origin 已知对该应用允许（包括限流、challenge 已过期，以及应用已在缓存中时的 `CHALLENGE_INVALID`），错误响应也带 CORS 头，组件才能读到错误码；未知应用或不允许的 Origin 不带。
+- 浏览器接口（challenges/solutions）：400 `INVALID_REQUEST`（字段错误、畸形 JSON）、`CHALLENGE_INVALID`（签名、kid、格式不对）或 `INTENT_INVALID`（`bgi1` 业务意图凭证格式、签名、应用/action 绑定错误或已过期）；403 `APP_FORBIDDEN`（应用不存在或关闭）、`ORIGIN_NOT_ALLOWED`、`ACTION_FORBIDDEN`、`IP_FORBIDDEN`（命中应用 IP/网段封禁名单，文案 `"当前网络已被限制访问"`）或 `INTENT_REQUIRED`（该 action 开启了强制业务意图绑定但签发未携带 `intent`）；409 `CHALLENGE_USED`；410 `CHALLENGE_EXPIRED`；有效格式但证明错误为 422 `PROOF_INVALID`；滑块位置或轨迹未通过为 422 `ANSWER_INVALID`；429 限流（Retry-After）；503 依赖不可用（含 Argon2id 全局校验并发/内存预算满载）。只要请求的 Origin 已知对该应用允许（包括限流、`IP_FORBIDDEN`、`INTENT_REQUIRED`、`INTENT_INVALID`、challenge 已过期，以及应用已在缓存中时的 `CHALLENGE_INVALID`），错误响应也带 CORS 头，组件才能读到错误码；未知应用或不允许的 Origin 不带。
 - verify 接口的业务拒绝不用非 2xx 表达，语义见下文“verify 结果语义”。非 2xx 只表示调用方错误或服务不可用。
 - request_id 在 verify 中必填，由调用方生成，字符集 `[A-Za-z0-9_-]`，1–64 字符（UUID v4 符合）；验证服务在日志中仅记录此 ID 及非敏感决策元数据。
 - 请求体为单个 JSON 对象，最大 8 KiB（solutions 为 32 KiB，用于容纳滑块轨迹），超限返回 400 `INVALID_REQUEST`（JSON 格式，不是空的 413）；Content-Type 接受 `application/json` 或 `text/plain`。浏览器组件应使用 `text/plain`，使请求成为 CORS 简单请求、免去预检；未知字段忽略，以便新版 SDK 兼容旧服务端。
@@ -30,17 +30,17 @@ API 成功用 `{"code":"OK","data":{...},"request_id":"..."}`；后台继续采�
 
 | algorithm | H | 状态 |
 |---|---|---|
-| `sha256-target-v1` | SHA-256(proof_input) | P1 唯一实现的算法。服务端校验每道子题约 1 微秒，不存在校验放大问题 |
-| `argon2id-target-v1` | Argon2id(password = proof_input, salt = challenge_id 解码后的 16 字节, version 0x13, `memory_kib`, `iterations`, parallelism = 1, 输出 32 字节) | 保留名称，P2 评估，未实现 |
+| `sha256-target-v1` | SHA-256(proof_input) | 默认算法。服务端校验每道子题约 1 微秒，不存在校验放大问题 |
+| `argon2id-target-v1` | Argon2id(password = proof_input, salt = challenge_id base64url 解码后的 16 字节, version 0x13, `memory_kib`, `iterations`, parallelism = 1, 输出 32 字节) | 已实现（RFC 9106）。`params` 附加 `memory_kib`（64–65536，4 的倍数）与 `iterations`（1–16）；通过 `Challenge.Argon2id.Enabled` 开启后，仅对高风险（`level == high`）或应用处于被刷模式（`APP_UNDER_ATTACK`）且未命中 IP 放行白名单的请求签发 |
 
-SHA-256 在原生代码/GPU 上比浏览器快 2–3 个数量级，所以难度只能按低端手机设定，攻击者的单位成本远低于合法用户。Argon2id 等内存困难算法能缩小这一差距，但服务端每校验一道子题也要付出同等的内存和 CPU 成本：伪造的 solve 请求会变成对服务端的放大攻击。因此 `argon2id-target-v1` 只能在满足以下条件后，作为策略对高价值 action 或可疑流量启用，不作为全局默认：
+SHA-256 在原生代码/GPU 上比浏览器快 2–3 个数量级，所以难度只能按低端手机设定，攻击者的单位成本远低于合法用户。Argon2id 等内存困难算法能缩小这一差距，但服务端每校验一道子题也要付出同等的内存和 CPU 成本：伪造的 solve 请求会变成对服务端的放大攻击。因此 `argon2id-target-v1` 按以下保护策略对高风险流量启用（`Challenge.Argon2id.Enabled`，默认 `false`）：
 
-1. 低端真机上 k、D、memory_kib 组合的耗时分布有实测；
-2. solve 先限流，再做廉价校验（签名、期限、应用、Origin、格式），最后做哈希校验；任一子题失败立即中止；
-3. 服务端哈希校验有全局并发上限，超过上限返回 503 而不是排队；
-4. 有校验 CPU/内存指标和放大比告警。
+1. 低端真机上 k、D、memory_kib 组合的耗时分布有实测（默认 `puzzles=4, difficulty=4, memory_kib=4096, iterations=2`）；
+2. solve 先限流，再做廉价校验（签名、期限、应用、Origin、IP 封禁、格式与一次性标记），最后做哈希校验；任一子题失败立即中止，且同一校验过程复用单个 `memory_kib` 内存块；
+3. 服务端哈希校验通过全局 `VerifierLimiter` 强制非阻塞并发上限（`MaxConcurrent`，0 表示 CPU 核数）与总内存预算（`MaxMemoryMB`，默认 256 MB），任一超限立即返回 `503 UNAVAILABLE` 而不排队；
+4. 暴露 Argon2id 校验次数与满载拒绝指标供监控告警。
 
-浏览器和服务端必须用同一组 fixture（含边界：target 恰好等于 digest、k=1、nonce=0、20 位 nonce）校验每个算法。
+浏览器和服务端用同一组跨语言 fixtures（`api/fixtures/pow-sha256-target-v1.json`、`api/fixtures/pow-argon2id-target-v1.json`，含边界：target 恰好等于 digest、target - 1、k=1、错误 nonce）校验每个算法完全位级一致。
 
 ## 验证题型（kind）
 
@@ -62,7 +62,15 @@ SHA-256 在原生代码/GPU 上比浏览器快 2–3 个数量级，所以难度
 | `mirror` | 镜像辨别：对照示例，选出所有被翻转过（而不只是转动）的图形后点“确认”，同时后台算 PoW | 题型列表中含 mirror，且被选中 |
 | `fallback` | 只算 PoW，难度 × 8，独立限流 | 用户在滑块面板选择“无法完成拼图？”，且风险不为高（invisible 模式下无此路径） |
 
-interactive 模式每次从列表随机选题；adaptive 模式中风险随机选、高风险选列表中最难的（spatial > grid_count > clock > click_shape > mirror > click_icon > click_order > click_text > jigsaw > rotate > slider）。风险为高时，任何题型的 PoW 难度 × 4；高风险请求即使带 `fallback: true` 也照样出列表中最难的题型，因为 fallback 只有 PoW，机器人用原生代码几毫秒就能算完。实际难度不超过 `Challenge.MaxDifficulty`。应用超过图片题配额（`RateLimit.InteractivePerAppPerMinute`），或图片生成满载且预生成题库为空时，本该出的图片题降级为 `invisible`，PoW 难度再 × `Risk.DegradedDifficultyFactor`（默认 8），且每道子题不低于 `Risk.DegradedMinDifficulty`（默认 60000，8 道子题在浏览器里约 2 秒），verify 的 `risk_reasons` 带 `CAPACITY_DEGRADED`；不返回 503。签发不需要任何工作量，为了不让少数网络替所有人用光应用配额，同一应用下同一网络（IPv4 /24、IPv6 /48）每分钟的图片题另有上限（`RateLimit.InteractivePerPrefixPerMinute`，默认 300），超出返回 429 `RATE_LIMITED`，不走降级。同一网络跨应用每分钟的签发也有上限（`RateLimit.ChallengePerPrefixPerMinute`，默认 1200），同一 IP 在失败窗口内失败达到 `Risk.FailureBlockThreshold`（默认 20）次后签发也返回 429，直到失败过期。风险分和原因码只通过 verify 返回给业务服务器，不返回给浏览器。
+interactive 模式每次从列表随机选题；adaptive 模式中风险随机选、高风险选列表中最难的（spatial > grid_count > clock > click_shape > mirror > click_icon > click_order > click_text > jigsaw > rotate > slider）。风险为高时，任何题型的 PoW 难度 × 4（若开启 `Challenge.Argon2id.Enabled` 则改为签发 `argon2id-target-v1`）；高风险请求即使带 `fallback: true` 也照样出列表中最难的题型，因为 fallback 只有 PoW，机器人用原生代码几毫秒就能算完。每个应用可单独配置自定义风险阈值（`risk_medium`、`risk_high`，满足 `1 ≤ risk_medium < risk_high ≤ 101`；均为 `0` 时使用网关全局 `Risk.MediumThreshold` / `Risk.HighThreshold`）。实际难度不超过 `Challenge.MaxDifficulty`。应用超过图片题配额（`RateLimit.InteractivePerAppPerMinute`），或图片生成满载且预生成题库为空时，本该出的图片题降级为 `invisible`，PoW 难度再 × `Risk.DegradedDifficultyFactor`（默认 8），且每道子题不低于 `Risk.DegradedMinDifficulty`（默认 60000，8 道子题在浏览器里约 2 秒），verify 的 `risk_reasons` 带 `CAPACITY_DEGRADED`；不返回 503。签发不需要任何工作量，为了不让少数网络替所有人用光应用配额，同一应用下同一网络（IPv4 /24、IPv6 /48）每分钟的图片题另有上限（`RateLimit.InteractivePerPrefixPerMinute`，默认 300），超出返回 429 `RATE_LIMITED`，不走降级。同一网络跨应用每分钟的签发也有上限（`RateLimit.ChallengePerPrefixPerMinute`，默认 1200），同一 IP 在失败窗口内失败达到 `Risk.FailureBlockThreshold`（默认 20）次后签发也返回 429，直到失败过期。风险分和原因码只通过 verify 返回给业务服务器，不返回给浏览器。
+
+### 应用级 IP / 网段黑白名单
+
+每个应用可在管理后台「名单与风控」或 `botguard-ctl list` 配置最多 200 条生效中的 IPv4/IPv6 地址或 CIDR 网段规则（`block` 封禁 / `allow` 放行，支持可选过期时间，随应用缓存每 10 秒同步，零额外单请求查库）：
+
+- **优先级**：已过期规则自动忽略；当多个重叠网段同时匹配客户端地址时，**`block` 始终优先于 `allow`**（例如放行办公网 `/24` 的同时单独封禁其中某台异常主机 `/32`，或大网段封禁覆盖小网段放行）。
+- **`block`（封禁）**：在 `/v1/challenges` 与 `/v1/solutions` 校验完允许来源后立即拒绝，返回 HTTP 403 `IP_FORBIDDEN`（`"当前网络已被限制访问"`），并计入 `issue_fail:IP_FORBIDDEN` / `solve_fail:IP_FORBIDDEN`。
+- **`allow`（放行）**：在 `/v1/challenges` 免除交互题和一切风险升级（强制 `kind: "invisible"`、`level: "low"`、基础 `sha256-target-v1` PoW 难度倍数 `1`，不受 `interactive` 模式、`APP_UNDER_ATTACK` 或失败封禁影响），但**仍签发真实的一次性验证凭证并必须经过业务服务端 `/v1/verify` 核验**（禁止前端自行跳过核验），核验结果的 `risk_reasons` 包含信息性原因码 `IP_ALLOWLISTED`。
 
 ### 前端指定题型
 
@@ -84,7 +92,7 @@ interactive 模式每次从列表随机选题；adaptive 模式中风险随机�
 
 ## GET /sdk/v1/{file}（浏览器组件脚本）
 
-gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`，对应易盾的 `load.min.js`）、`botguard.js`、`signals.js`、`solver.js`、`worker.js`。这些是公开文件，返回 `Access-Control-Allow-Origin: *`，因为模块脚本和跨域 Worker 导入都要求 CORS；`Cache-Control: public, max-age=300`。不兼容的改动发布到新的路径版本（`/sdk/v2/`）。
+gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`，对应易盾的 `load.min.js`）、`botguard.js`、`signals.js`、`solver.js`、`worker.js`。这些是公开文件，返回 `Access-Control-Allow-Origin: *`，因为模块脚本和跨域 Worker 导入都要求 CORS；`Cache-Control: public, max-age=300`。托管版 `signals.js` 会在响应中动态注入按小时轮换的单向派生封装密钥（`HKDF-SHA256`，不泄露 challenge 签名密钥），组件据此在 `/v1/challenges` 与 `/v1/solutions` 发送绑定 `(app_key, action)` 的 `signals_sealed`（替代明文 `signals`；npm 离线包或不支持 WebCrypto 的环境仍发 `signals`）。不兼容的改动发布到新的路径版本（`/sdk/v2/`）。
 
 ## GET /v1/ui?app_key=…（浏览器）
 
@@ -92,9 +100,38 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 
 和签发一样按应用的允许来源校验 Origin，只对允许来源返回 CORS 头；不允许的来源 403 `ORIGIN_NOT_ALLOWED`，未知或停用的应用 403 `APP_FORBIDDEN`。内容不是秘密，响应带 `Cache-Control: public, max-age=60`，修改后约 1 分钟内生效。
 
+## 预签发业务意图绑定（Intent Binding，`bgi1`）
+
+当业务需要把一次人机验证严格绑定到特定业务主体或表单上下文（例如指定登录账号、收款账户、订单号或手机号，防止攻击者拿低敏页面或自己账号通过验证得到的 token 去提交高敏目标请求）时，业务后端可在渲染页面或下发前置凭据时用应用密钥对**离线预签发** `bgi1` 意图票据，全程无需提前调用 gateway，且原始业务标识（PII）只取单向哈希、绝不明文出网：
+
+1. **业务主体哈希（`intent_hash`）**：
+   - 输入 `subject` 为非空 UTF-8 字符串，原始 UTF-8 字节长度须满足 `1 <= len(utf8(subject)) <= 512`（**不**做首尾空白裁剪，直接对原字节求哈希；空串或超过 512 字节在各服务端 SDK 本地直接报 `CallerError` `INVALID_REQUEST`）。
+   - `intent_hash = hex(sha256(utf8(subject)))`（64 位小写十六进制，`^[0-9a-f]{64}$`）。
+2. **`bgi1` 离线票据格式**（总长不超过 256 字节，5 段点分结构）：
+   ```text
+   bgi1.<secret_id>.<exp>.<intent_hash>.<mac>
+   ```
+   - `<secret_id>`：签发所用的应用密钥 ID（`[A-Za-z0-9_-]{8,64}`，须属于当前 `app_key` 且处于启用、未过期状态）。
+   - `<exp>`：票据过期时间（十进制正整数 Unix 秒字符串，无前导零；SDK 签发时 `1 <= ttl_seconds <= 86400`，默认 `300` 秒；gateway 校验窗口为 `now - skew <= exp <= now + 86400 + skew`）。
+   - `<intent_hash>`：上述 64 位小写十六进制摘要。
+   - 规范化签名消息（UTF-8，严格 5 行，以 `\n` 分隔，末尾无换行）：
+     ```text
+     BG1-INTENT-HMAC-SHA256
+     <app_key>
+     <action>
+     <exp>
+     <intent_hash>
+     ```
+   - `<mac>`：`hex(HMAC-SHA256(key = utf8(secret_key), canonical))`（64 位小写十六进制，服务端按常量时间比较）。
+   - 跨语言确定性测试向量见 `api/fixtures/intent-ticket-v1.json`（覆盖 ASCII、中文 UTF-8 多字节、512 字节边界及越界/非法参数错误用例），所有服务端 SDK（Go、PHP、Laravel、Node.js、Python、Java）与 gateway 共用该 fixture 校验位级一致。
+3. **三阶段双向绑定闭环**：
+   - **签发（`POST /v1/challenges`）**：浏览器组件通过 `<botguard-widget intent="bgi1....">` 或 `initBotGuard({ intent: "bgi1...." })` 把票据放入请求体的可选 `"intent"` 字段（为空时不发）。若当前 action 开启了 `require_intent`（管理后台「强制业务意图绑定」或 `botguard-ctl action set -require-intent`）而请求未传 `"intent"`，返回 HTTP 403 `INTENT_REQUIRED`（`"该操作需要服务端预签发业务意图"`）；若传了 `"intent"` 但格式、过期时间、`secret_id` 归属/状态或 `(app_key, action, exp, intent_hash)` 的 HMAC 校验不通过，返回 HTTP 400 `INTENT_INVALID`（`"业务意图凭证无效或已过期"`）。校验通过后，gateway 将 `intent_hash` 封入 challenge 的 `sealed` 密文中。
+   - **提交（`POST /v1/solutions`）**：答题与 PoW 校验通过后，gateway 将 `sealed` 中的 `intent_hash` 随一次性 token 一起写入状态存储。
+   - **核验（`POST /v1/verify`）**：业务后端核验时传入当前业务请求对应的原始 `intent`（SDK 本地计算 `intent_hash`）或预计算好的 `intent_hash`。gateway 执行**严格双向比对**（`token.intent_hash == verify.intent_hash`，未绑定时视为空串 `""`）：无论是“带意图签发的 token 在核验时漏传或换了意图”，还是“未带意图签发的普通 token 被拿到要求核验意图的接口上使用”，均在标记消费前拒绝并返回 HTTP 200 `{"success": false, "reason": "INTENT_MISMATCH"}`。
+
 ## POST /v1/challenges（浏览器）
 
-请求：`app_key`、`action`，可选 `signals`（风险信号对象，字段见 `docs/challenge-types.md` §5，缺失计为 `NO_SIGNALS`）、`fallback`（布尔，选择无障碍备用路径），以及 `kinds`（字符串数组）或 `levels`（字符串数组的数组），见上文“前端指定题型”，`widget`（字符串，浏览器组件的版本号，0.3.0 起由组件自动带上）、`lang`（页面语言，BCP 47 标签，0.4.0 起由组件带上）。`signals.activation` 为 `auto` 时（组件 0.5.0 起，嵌入式 `mode="inline"`），表示没有点击就开始了验证：不计点击相关的两条风险规则，但不会出无感，低风险也出交互题。`lang` 决定 `click` / `grid` 的 `prompt` 用哪种语言：简体中文（缺省、`zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、繁体中文（`zh-TW`、`zh-HK`、`zh-MO`、`zh-Hant`）、英文（其他一切）。非中文页面不出文字点选 `click_text` 和语序点选 `click_order`（要认读汉字），从 action 的其余题型中出；只剩这两种时出滑块。`widget` 只用于管理后台统计仍在使用的旧版组件（早于 0.3.0 的组件不能显示 `clock`、`mirror`、`grid_count`），不影响出题：脚本省略它和旧组件一样容易，所以 gateway 不会因为缺少它就换题型。服务端从请求读取 Origin，按应用的允许来源校验；缺失/`null` Origin 默认拒绝。允许来源有三种写法：精确来源 `https://shop.example.com`（协议、域名、端口都要一致）；子域名通配 `https://*.example.com`，匹配任意层子域名，协议和端口要一致，不含 `example.com` 本身，`*.com` 这类只有一级的写法会被拒绝；全部允许 `*`，任何来源都通过（包括 `app://`），等于放弃来源校验，任何网站都能用这个 app_key 拿到 token（例如把验证组件嵌到别的网站、诱导访客代做验证），只在域名多且经常变化时使用，并由业务端核对 verify 返回的 `origin`。原生 App（包括 uni-app App 端从逻辑层发出的请求）没有 Origin，可改用请求头 `X-BotGuard-Origin: app://包名`，白名单里登记同样的 `app://包名`；只有请求不带 Origin 时才读这个头，所以浏览器里的网页（POST 一定带 Origin，`null` 也算）无法冒充 App。App 来源的响应不带 CORS 头。和 Origin 一样，这个头能被脚本伪造，只用于区分应用的使用场景，不构成身份。仅为允许来源返回 CORS，`Vary: Origin`，不用跨站 cookie。预检请求不带 body、无法得知应用，因此对任何 Origin 都返回允许（`Access-Control-Max-Age: 600`）；真正的请求仍按应用白名单校验，且只对允许来源返回 CORS 头。
+请求：`app_key`、`action`，可选 `intent`（`bgi1.<secret_id>.<exp>.<intent_hash>.<mac>` 预签发业务意图票据，见上文“预签发业务意图绑定”）、`signals`（风险信号对象，字段见 `docs/challenge-types.md` §5，缺失计为 `NO_SIGNALS`）或托管组件生成的 `signals_sealed`（配置 `Risk.UnsealedSignalsScore > 0` 时，未携带有效 `signals_sealed` 的明文 `signals` 会计入 `UNSEALED_SIGNALS`；`signals_sealed` 损坏且无明文 `signals` 时按 `NO_SIGNALS` 处理）、`fallback`（布尔，选择无障碍备用路径），以及 `kinds`（字符串数组）或 `levels`（字符串数组的数组），见上文“前端指定题型”，`widget`（字符串，浏览器组件的版本号，0.3.0 起由组件自动带上）、`lang`（页面语言，BCP 47 标签，0.4.0 起由组件带上）。组件同时在 Web Worker 中交叉核验 `navigator` 环境（不一致或暴露无头标记时置 `worker_mismatch: true`，计入 `WORKER_MISMATCH`）；服务端还会比对浏览器 `Sec-CH-UA*` / `Sec-Fetch-Mode` 请求头与 `User-Agent`（明显矛盾计入 `CLIENT_HINTS_MISMATCH`），以及受信任反向代理传入的 `X-BG-TLS-Fingerprint`（JA4 或代理分类标记与浏览器 `User-Agent` 矛盾时计入 `TLS_UA_MISMATCH`；非受信任来源的该请求头会被忽略）。`signals.activation` 为 `auto` 时（组件 0.5.0 起，嵌入式 `mode="inline"`），表示没有点击就开始了验证：不计点击相关的两条风险规则，但不会出无感，低风险也出交互题。`lang` 决定 `click` / `grid` 的 `prompt` 用哪种语言：简体中文（缺省、`zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、繁体中文（`zh-TW`、`zh-HK`、`zh-MO`、`zh-Hant`）、英文（其他一切）。非中文页面不出文字点选 `click_text` 和语序点选 `click_order`（要认读汉字），从 action 的其余题型中出；只剩这两种时出滑块。`widget` 只用于管理后台统计仍在使用的旧版组件（早于 0.3.0 的组件不能显示 `clock`、`mirror`、`grid_count`），不影响出题：脚本省略它和旧组件一样容易，所以 gateway 不会因为缺少它就换题型。服务端从请求读取 Origin，按应用的允许来源校验；缺失/`null` Origin 默认拒绝。允许来源有三种写法：精确来源 `https://shop.example.com`（协议、域名、端口都要一致）；子域名通配 `https://*.example.com`，匹配任意层子域名，协议和端口要一致，不含 `example.com` 本身，`*.com` 这类只有一级的写法会被拒绝；全部允许 `*`，任何来源都通过（包括 `app://`），等于放弃来源校验，任何网站都能用这个 app_key 拿到 token（例如把验证组件嵌到别的网站、诱导访客代做验证），只在域名多且经常变化时使用，并由业务端核对 verify 返回的 `origin`。原生 App（包括 uni-app App 端从逻辑层发出的请求）没有 Origin，可改用请求头 `X-BotGuard-Origin: app://包名`，白名单里登记同样的 `app://包名`；只有请求不带 Origin 时才读这个头，所以浏览器里的网页（POST 一定带 Origin，`null` 也算）无法冒充 App。App 来源的响应不带 CORS 头。和 Origin 一样，这个头能被脚本伪造，只用于区分应用的使用场景，不构成身份。仅为允许来源返回 CORS，`Vary: Origin`，不用跨站 cookie。预检请求不带 body、无法得知应用，因此对任何 Origin 都返回允许（`Access-Control-Max-Age: 600`）；真正的请求仍按应用白名单校验，且只对允许来源返回 CORS 头。
 
 签发前校验应用/action 启用并完成签发限流。签发是无状态的：不写入任何 per-challenge 的 Redis 记录，只更新有界的限流计数。
 
@@ -134,7 +171,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 {"x": 172.4, "trajectory": [[0, 0, 0], [16.7, 3.2, 0.5], [33.4, 9.8, 1.1]]}
 ```
 
-`x` 是拼块左边缘在原图坐标中的位置；`trajectory` 每项为 `[自按下起的毫秒数, x, y]`，最多 400 个点。位置容差 ±4 像素（`Slider.Tolerance`）；轨迹规则（时长、点数、瞬移、等间隔、匀速、纯直线、终点不一致）见 `docs/challenge-types.md` §6.3。位置错和轨迹不像人都返回同一个 422 `ANSWER_INVALID`，具体原因只记服务端日志。点选类（`click_text`、`click_order`、`click_icon`、`click_shape`、`clock`、`spatial`）共用点选的 `answer` 格式；`click_icon` 的签发响应在 `click.prompt_image` 中给出提示图标条。推理拼图（`jigsaw`）的签发响应带 `jigsaw`（`image`、`rows`、`cols`），`answer` 为 `{"swap": [被拖动的块, 放下的块], "trajectory": [[ms, x, y], ...]}`，块按行从 0 编号，轨迹为图片坐标，校验交换的两块、轨迹起止块，以及与滑块相同的轨迹规则。旋转题（`rotate`）的 `answer` 与滑块格式相同：`x` 是拖动距离（0 到签发响应中的 `rotate.track`），换算为旋转角 `x / track × 360°`，容差 ±7°（`Rotate.ToleranceDegrees`），轨迹规则与滑块一致。点选题的 `answer` 为 `{"clicks": [[ms, x, y], ...], "moves_between": [n, ...]}`：`clicks` 按点击顺序、坐标为原图坐标、时间自面板显示起；`moves_between[i]` 为第 i 次点击前的指针移动次数。校验数量、位置（目标半径 + 4 像素，触摸输入 + 9 像素）、顺序、读题时间、点击间隔和鼠标移动，规则见 `docs/click-challenges.md` §5。`pointer_type` 只认 `mouse`、`touch`、`pen`、`keyboard`，其他值（含大小写不同）一律按 `mouse` 处理，即最严格的规则。用键盘完成的滑块走宽松规则，并在 verify 中带上 `KEYBOARD_INPUT` 原因码；点选题不能用键盘完成，声称 `keyboard` 时按鼠标规则校验。选格题（`grid_count`、`mirror`）的签发响应带 `grid`（`image`、`prompt`、`rows`、`cols`，`mirror` 另有示例图 `prompt_image`），格子把图片均分为 `rows × cols`，按行从 0 编号。`answer` 与点选格式相同：`clicks` 是每一次点格子（选中或取消）的 `[ms, x, y]`，最多 24 次，`moves_between` 同点选；服务端按点击重放得出最后选中的格子，必须与答案完全一致，并沿用点选的读题时间、点击间隔和鼠标移动规则。触摸输入免去鼠标专用的检查（纯直线拖动、点击间无移动），verify 中带 `TOUCH_INPUT`（权重 0，仅供业务方参考）。PoW 或滑块失败都会计入该 IP 及其网段的失败次数（10 分钟窗口），提高其后续风险分。签发时 gateway 把激活组件的指针类型、客户端网段和签发时间封进 challenge：解题声称 `touch` / `pen` 而激活时不是，按鼠标规则校验并带 `POINTER_MISMATCH`；解题换了网段带 `IP_CHANGED`；图片题 800 ms 内提交带 `SOLVE_TOO_FAST`。这些只加风险分，不拒绝。
+`x` 是拼块左边缘在原图坐标中的位置；`trajectory` 每项为 `[自按下起的毫秒数, x, y]`，最多 400 个点。位置容差 ±4 像素（`Slider.Tolerance`）；轨迹规则（时长、点数、瞬移、等间隔、匀速、纯直线、终点不一致）见 `docs/challenge-types.md` §6.3。位置错和轨迹不像人都返回同一个 422 `ANSWER_INVALID`，具体原因只记服务端日志。点选类（`click_text`、`click_order`、`click_icon`、`click_shape`、`clock`、`spatial`）共用点选的 `answer` 格式；`click_icon` 的签发响应在 `click.prompt_image` 中给出提示图标条。推理拼图（`jigsaw`）的签发响应带 `jigsaw`（`image`、`rows`、`cols`），`answer` 为 `{"swap": [被拖动的块, 放下的块], "trajectory": [[ms, x, y], ...]}`，块按行从 0 编号，轨迹为图片坐标，校验交换的两块、轨迹起止块，以及与滑块相同的轨迹规则。旋转题（`rotate`）的 `answer` 与滑块格式相同：`x` 是拖动距离（0 到签发响应中的 `rotate.track`），换算为旋转角 `x / track × 360°`，容差 ±7°（`Rotate.ToleranceDegrees`），轨迹规则与滑块一致。点选题的 `answer` 为 `{"clicks": [[ms, x, y], ...], "moves_between": [n, ...], "path": [[ms, x, y], ...]}`：`clicks` 按点击顺序、坐标为原图坐标、时间自面板显示起；`moves_between[i]` 为第 i 次点击前的指针移动次数；`path`（可选，组件 0.6.0 起上报）为答题面板开启期间按 ≥16 ms 降采样记录的可信指针轨迹（原图坐标 `[ms, x, y]`，组件上限 120 个点，服务端对超过 200 个点的 `answer.path` 返回 400 `INVALID_REQUEST`）。校验数量、位置（目标半径 + 4 像素，触摸输入 + 9 像素）、顺序、读题时间、点击间隔和鼠标移动，规则见 `docs/click-challenges.md` §5。对鼠标和触控笔输入，服务端还会对 `clicks` 与 `answer.path` 进行 Fitts 定律及多段轨迹共线性/末段减速分析：跨目标超人类瞬移、全段笔直共线或接近点击点无减速特征时计入风险原因 `CLICK_PATH_SUSPICIOUS`（权重 25，并统计 `solve_reason:CLICK_PATH_SUSPICIOUS`；旧组件未传 `path` 或触摸输入不触发）。`pointer_type` 只认 `mouse`、`touch`、`pen`、`keyboard`，其他值（含大小写不同）一律按 `mouse` 处理，即最严格的规则。用键盘完成的滑块走宽松规则，并在 verify 中带上 `KEYBOARD_INPUT` 原因码；点选题不能用键盘完成，声称 `keyboard` 时按鼠标规则校验。选格题（`grid_count`、`mirror`）的签发响应带 `grid`（`image`、`prompt`、`rows`、`cols`，`mirror` 另有示例图 `prompt_image`），格子把图片均分为 `rows × cols`，按行从 0 编号。`answer` 与点选格式相同（含可选 `path` 及 `CLICK_PATH_SUSPICIOUS` 分析）：`clicks` 是每一次点格子（选中或取消）的 `[ms, x, y]`，最多 24 次，`moves_between` 同点选；服务端按点击重放得出最后选中的格子，必须与答案完全一致，并沿用点选的读题时间、点击间隔和鼠标移动规则。触摸输入免去鼠标专用的检查（纯直线拖动、点击间无移动），verify 中带 `TOUCH_INPUT`（权重 0，仅供业务方参考）。PoW 或滑块失败都会计入该 IP 及其网段的失败次数（10 分钟窗口），提高其后续风险分。签发时 gateway 把激活组件的指针类型、客户端网段和签发时间封进 challenge：解题声称 `touch` / `pen` 而激活时不是，按鼠标规则校验并带 `POINTER_MISMATCH`；解题换了网段带 `IP_CHANGED`；图片题 800 ms 内提交带 `SOLVE_TOO_FAST`。这些只加风险分，不拒绝。
 
 服务端按从廉价到昂贵的顺序校验，任一步失败即返回：
 
@@ -192,7 +229,36 @@ signature = hex(HMAC-SHA256(key = secret_key 的 UTF-8 字节, canonical))
 {"app_key":"app_xxx","token":"opaque_token","action":"login","request_id":"caller-generated-uuid"}
 ```
 
-应用必须同时匹配密钥对、token、请求的 app_key。action 必须由业务处理器写死或由可信路由配置选择，不能直接信任浏览器请求值。核验 token 内的签发 origin 是否仍在应用许可范围内。若需要绑定某一业务表单/操作 ID，需 P1 扩展服务端预签发 intent，不能让客户端自报可信业务身份。
+可选带访客 IP（`client_ip`，合法 IPv4 或 IPv6 地址字符串，不含端口，最长 64 字符），用于检测打码平台或代理中继（跨网段提交 token）：
+```json
+{"app_key":"app_xxx","token":"opaque_token","action":"login","request_id":"caller-generated-uuid","client_ip":"203.0.113.5"}
+```
+
+- **签名兼容要求**：当调用方未提供 `client_ip`（为空字符串或 `null`）时，SDK **必须完全省略** `"client_ip"` 字段（输出原有的 4 字段 JSON），确保与 `api/fixtures/hmac-signature-v1.json` 及旧版网关完全兼容。
+- **格式校验**：`client_ip` 非空但不是合法 IPv4/IPv6 地址（含带端口号、方括号、CIDR、区域后缀或超过 64 字符）时，服务端返回 400 `INVALID_REQUEST`，各语言服务端 SDK 也在发请求前于本地按 `CallerError`（`INVALID_REQUEST`）拦截。`client_ip` 应取自业务服务器已配置可信代理后的真实访客地址，切勿原样转发不可信的 `X-Forwarded-For`。
+
+可选带业务意图摘要（`intent_hash`，64 位小写十六进制 `^[0-9a-f]{64}$`），与签发阶段的 `bgi1` 票据完成双向意图核验：
+```json
+{"app_key":"app_xxx","token":"opaque_token","action":"transfer","request_id":"caller-generated-uuid","intent_hash":"6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"}
+```
+
+- **SDK 入参与隐私保护**：各语言服务端 SDK 同时支持传入原始业务主体 `intent`（1–512 UTF-8 字节，SDK 在本地按 `hex(sha256(utf8(subject)))` 转为 `intent_hash` 后再序列化签名，原始账号/手机号/订单号不出业务服务器）或预哈希的 `intent_hash`。同一调用中同时传入非空 `intent` 与非空 `intent_hash`、空或超 512 UTF-8 字节的 `intent`、或不符合 `^[0-9a-f]{64}$` 的 `intent_hash`，均由 SDK 在发请求前于本地按 `CallerError`（`INVALID_REQUEST`）拦截；服务端收到格式非法的非空 `intent_hash` 返回 400 `INVALID_REQUEST`（`"intent_hash 格式错误"`）。
+- **向后兼容序列化规则**：当未设置业务意图（`intent` 与 `intent_hash` 均未传或为空）时，SDK **必须完全省略** JSON 请求体中的 `"intent_hash"` 字段，保持与 `api/fixtures/hmac-signature-v1.json` 字节级兼容。
+- **幂等摘要与双向匹配**：非空 `intent_hash` 纳入 `request_id` 的请求摘要计算（`|intent:<intent_hash>`），同一 `request_id` 更换 `intent_hash` 重试将返回 409 `IDEMPOTENCY_CONFLICT`。核验时服务端对 token 记录的意图摘要与请求的 `intent_hash` 做双向相等校验（在标记 token 已消费前执行），不一致时返回 HTTP 200 `{"success": false, "reason": "INTENT_MISMATCH"}`。
+
+应用必须同时匹配密钥对、token、请求的 app_key。action 必须由业务处理器写死或由可信路由配置选择，不能直接信任浏览器请求值。核验 token 内的签发 origin 是否仍在应用许可范围内。需要绑定特定业务表单或操作主体时，应使用上文 `bgi1` 服务端预签发业务意图绑定，不能信任客户端未经签名自报的业务身份。
+
+### 持久化防双花核验账本（`durable_consume`）
+
+默认情况下，一次性 token 的消费标记与 `request_id` 幂等结果保存在 Redis 中，延迟最低且 `gateway` 零数据库写入。但在采用**异步主从复制**的 Redis 高可用架构（Sentinel / Cluster）下，若主节点在刚返回 `PASS`、尚未把 `consumed = 1` 复制到从节点时宕机并发生主从切换，攻击者利用极短切换窗口换一个新 `request_id` 重放同一 token 可能在提升后的新主节点上造成二次通过。
+
+对资金交易、改密、发券等零容忍双花的高价值操作，可在管理后台或 `botguard-ctl action set -durable-consume` 按 action 独立开启**持久化防双花账本**（`botguard_app_action.durable_consume`）：
+
+- 开启后，`/v1/verify` 在执行 Redis 原子消费前后联动 SQL 表 `botguard_consumed_token`（带 `UNIQUE(app_id, token_hash)` 与 `UNIQUE(app_id, request_id)` 唯一约束）：
+  1. 先按 `(app_id, request_id)` 查账本：若已存在，校验请求摘要（不一致返回 409 `IDEMPOTENCY_CONFLICT`）后直接幂等重放原核验结果，即使 Redis 数据完全丢失也能恢复同一 `request_id` 的 `PASS` 结果；
+  2. 再按 `(app_id, token_hash)` 查账本：若已被其他 `request_id` 消费，强制按 `TOKEN_CONSUMED` 拒绝，彻底封堵 Redis 主从异步切换窗口的跨实例双花；
+  3. 核验通过（`PASS`）时将 `(app_id, token_hash, request_id, request_digest, outcome, consumed_at, expires_at)` 写入 SQL 账本；若多网关副本在 Redis 故障切换瞬间并发写入撞上 SQL 唯一键，服务端立即回读账本裁决：同一 `request_id` 且摘要一致返回原结果、摘要冲突返回 409，其他 `request_id` 已占则返回 200 `TOKEN_CONSUMED`。
+- 账本记录保留至 `max(TokenTTL, ResultTTL) + ClockSkew + 60s`，由 `admin-web` 每小时定时任务及 `botguard-ctl data purge` 自动清理过期行。未开启 `durable_consume` 的普通 action 仍完全走纯 Redis 路径。
 
 ### verify 结果语义
 
@@ -205,7 +271,9 @@ HTTP 状态码只描述“这次调用是否被正确处理”，`data.success` 
  "origin":"https://shop.example.com"},"request_id":"..."}
 ```
 
-`challenge_kind`（invisible / slider / click_text / click_shape / fallback）、`risk_level`（low / medium / high）、`risk_reasons` 是新增字段，告诉业务方这个 token 是怎么拿到的，便于对高风险、fallback 或 `CAPACITY_DEGRADED`（容量不足降级）追加验证。`origin` 是 token 签发时页面的来源（已规范化），应用使用通配或 `*` 时，业务端可以用它核对自己的域名清单。它们不改变通过与否；旧版 SDK 忽略即可。
+`challenge_kind`（invisible / slider / click_text / click_shape / fallback 等）、`risk_level`（low / medium / high）、`risk_reasons` 是新增字段，告诉业务方这个 token 是怎么拿到的，便于对高风险、fallback 或 `CAPACITY_DEGRADED`（容量不足降级）追加验证。常见风险与抗自动化原因码包括：`NO_SIGNALS`、`UNSEALED_SIGNALS`（未用托管动态密钥封装信号）、`WORKER_MISMATCH`（Worker 与主线程环境不一致或暴露自动化特征）、`CLIENT_HINTS_MISMATCH`（`Sec-CH-UA*` / `Sec-Fetch-Mode` 与 UA 矛盾）、`TLS_UA_MISMATCH`（受信任代理传入的 TLS/JA4 指纹与浏览器 UA 不符）、`TRAJECTORY_SMOOTH`（拖动速度曲线过于平滑对称）、`CLICK_PATH_SUSPICIOUS`（点选/选格指针轨迹违反 Fitts 定律或呈合成直线）、`IP_CHANGED`（签发到解题之间切换了 IPv4 `/24` 或 IPv6 `/48` 网段）、`VERIFY_IP_CHANGED`（核验传入的 `client_ip` 与解题网段不一致）、`IP_ALLOWLISTED`（命中应用 IP 白名单放行）。`origin` 是 token 签发时页面的来源（已规范化），应用使用通配或 `*` 时，业务端可以用它核对自己的域名清单。它们不改变通过与否；旧版 SDK 忽略即可。
+
+**跨网段检测（`IP_CHANGED` / `VERIFY_IP_CHANGED`）**：移动网络用户在 Wi-Fi 与蜂窝网络之间切换时网段也可能变化，因此这两项**默认不计入下方自动拦下的三类 step-up**，避免误拦正常移动访客。对代答中继敏感的接口可通过 SDK 的 `res.IPChanged()` / `$result->ipChanged()` 自行判断，或开启中间件/适配器的显式开关（Go `botguard.RejectIPChange()`、Laravel `reject_ip_change => true`）。
 
 **需要再验一次（step-up）**：下面三类 token 虽然返回通过，机器人拿到它们的成本却很低。业务方必须用另一种方式再验一次（例如短信验证码），不能只凭 `success: true` 放行；也不要直接拒绝，看不了图的用户只能走 fallback。
 
@@ -215,7 +283,7 @@ HTTP 状态码只描述“这次调用是否被正确处理”，`data.success` 
 | `risk_reasons` 含 `CAPACITY_DEGRADED` | `STEP_UP_DEGRADED` |
 | `risk_level` 为 `high` | `STEP_UP_HIGH_RISK` |
 
-Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go 的 `client.Verify` 或 PHP SDK 时要自己判断（Go `res.StepUp()`，PHP `$result->stepUp()`）。
+Go 中间件、Java `BotGuardGuard`、Node.js `createGuard`、Python `Guard` 和 Laravel 适配包默认拦下这三类；直接调用接口或各语言底层 `verify` / `verifyToken` 客户端方法时要自己判断（如 Go `res.StepUp()`、Java `res.stepUp()`、PHP `$result->stepUp()`）。
 
 拒绝：
 ```json
@@ -231,12 +299,13 @@ Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go
 | token 属于其它应用 | 200 | `APP_MISMATCH` | Rejected | 同上 |
 | token 的 action 与请求不符 | 200 | `ACTION_MISMATCH` | Rejected | 同上 |
 | 签发 Origin 已不在允许列表 | 200 | `ORIGIN_NOT_ALLOWED` | Rejected | 同上 |
-| app_key/action/request_id 缺失或格式错误、畸形 JSON、body 超限 | 400 | `INVALID_REQUEST` | CallerError | 不重试，告警修代码 |
+| token 绑定的业务意图与核验请求 `intent_hash` 不一致（双向检查） | 200 | `INTENT_MISMATCH` | Rejected | 同上 |
+| app_key/action/request_id 缺失或格式错误、非空 client_ip 或 intent_hash 格式错误、畸形 JSON、body 超限 | 400 | `INVALID_REQUEST` | CallerError | 不重试，告警修代码 |
 | secret_id 未知、已吊销或过期，签名错误，签名头缺失或格式错误 | 401 | `UNAUTHORIZED` | CallerError | 不重试，告警修配置 |
 | 时间戳超出 ±300 秒 | 401 | `TIMESTAMP_EXPIRED` | CallerError | 检查业务服务器时钟（NTP） |
 | nonce 已用过（同一签名请求被重放） | 401 | `NONCE_REUSED` | CallerError | 检查重试逻辑：重试必须重新签名 |
 | 密钥对与 app_key 不属于同一应用、应用已停用 | 403 | `APP_FORBIDDEN` | CallerError | 不重试，告警 |
-| 同 request_id 但请求体不同 | 409 | `IDEMPOTENCY_CONFLICT` | CallerError | 不重试，修复 request_id 生成 |
+| 同 request_id 但请求体（含 client_ip 所属网段、intent_hash）不同 | 409 | `IDEMPOTENCY_CONFLICT` | CallerError | 不重试，修复 request_id 生成 |
 | 限流（每个密钥对的配额，或该 IP 验签失败过多） | 429 | `RATE_LIMITED` | Unknown | 按 Retry-After 用原 request_id 重试 |
 | 依赖不可用、内部错误 | 503/5xx | `UNAVAILABLE` | Unknown | 用原 request_id 重试或提示稍后再试 |
 | 网络错误、超时、响应体畸形、缺 `success`，或 `success: true` 但 app_key/action 与请求不符 | — | — | Unknown | 同上 |
@@ -259,7 +328,8 @@ Go 中间件和 Laravel 适配包默认拦下这三类；直接调用接口、Go
 - 同一 challenge 第二次提交（无论第一次对错）返回 409；客户端回传的 `params` 副本被忽略。
 - 签名密钥轮换：verify-only kid 签发的 challenge 仍可校验，删除后被拒。
 - PoW fixtures：各算法的 digest 恰好等于 target、k=1、nonce=0、20 位 nonce；浏览器与服务端结果一致。
-- 并发 solve：单一 challenge 仅一次签发；并发 verify：不同 request_id 仅一个成功，其余为 200 `TOKEN_CONSUMED`。
+- 并发 solve：单一 challenge 仅一次签发；并发 verify：不同 request_id 仅一个成功，其余为 200 `TOKEN_CONSUMED`；开启 `durable_consume` 的 action 在 Redis 清空/主从切换后以同 `request_id` 重试仍恢复 `PASS`、换新 `request_id` 重放同一 token 仍返回 200 `TOKEN_CONSUMED`。
+- 业务意图绑定（`bgi1`）：开启 `require_intent` 后漏传 `intent` 返回 403 `INTENT_REQUIRED`；篡改签名、过期、跨 app/action 或已吊销密钥签发的票据返回 400 `INTENT_INVALID`；核验漏传、错传或无意图 token 被传入 `intent_hash` 均返回 200 `INTENT_MISMATCH`。
 - verify 结果语义：每种 token 类失败都返回 200 + `success:false`；调用方错误返回对应 4xx；SDK 把未知 reason 归为 Rejected，把畸形响应归为 Unknown。
 - 签名：篡改请求体、错误 secret_key、时间戳超窗、nonce 重放、签名格式错误均为 401；未知 secret_id 与签名错误的响应一致；用错误 KEK 解不开的密钥对返回 503 而不是 401。
 - verify 已提交但响应丢失，重新签名后以同一 request_id/body 重试恢复原结果（含原拒绝结果）；同 ID 换 token/action 返回 409 `IDEMPOTENCY_CONFLICT`。

@@ -3,6 +3,7 @@ package domain
 
 import (
 	"errors"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -123,6 +124,12 @@ type ActionPolicy struct {
 	// challenge request). Off by default: a bot would always ask for the
 	// easiest kind.
 	ClientSelect bool
+	// RequireIntent requires POST /v1/challenges to carry a valid server-signed
+	// bgi1 business intent ticket.
+	RequireIntent bool
+	// DurableConsume enforces SQL durable token consumption on POST /v1/verify
+	// against Redis failover double-spend.
+	DurableConsume bool
 }
 
 type App struct {
@@ -135,6 +142,82 @@ type App struct {
 	Actions    map[string]ActionPolicy
 	Background Background
 	UI         AppUI
+	// RiskMedium and RiskHigh override the gateway's global risk thresholds
+	// when 0 < RiskMedium < RiskHigh; 0 uses the gateway defaults.
+	RiskMedium int
+	RiskHigh   int
+	// IPList holds the app's IP/CIDR allow and block entries.
+	IPList []ListEntry
+}
+
+// IP/CIDR list entry effects and per-app capacity bound.
+const (
+	ListBlock = "block"
+	ListAllow = "allow"
+
+	MaxListEntries = 200
+)
+
+func ValidListEffect(e string) bool { return e == ListBlock || e == ListAllow }
+
+// ListEntry is one IP or CIDR allow/block rule attached to an app.
+type ListEntry struct {
+	Prefix    netip.Prefix
+	Effect    string
+	ExpiresAt *time.Time
+}
+
+// NormalizeCIDR parses a bare IPv4/IPv6 address or CIDR prefix and returns its
+// canonical masked prefix (e.g. "203.0.113.5" -> "203.0.113.5/32",
+// "198.51.100.9/24" -> "198.51.100.0/24", "2001:DB8::1/48" -> "2001:db8::/48").
+func NormalizeCIDR(raw string) (netip.Prefix, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 64 {
+		return netip.Prefix{}, false
+	}
+	if strings.Contains(raw, "/") {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || !p.IsValid() || p.Addr().Zone() != "" || p.Addr().Is4In6() {
+			return netip.Prefix{}, false
+		}
+		return p.Masked(), true
+	}
+	a, err := netip.ParseAddr(raw)
+	if err != nil || !a.IsValid() || a.Zone() != "" {
+		return netip.Prefix{}, false
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), true
+}
+
+// MatchIP evaluates the app's IP/CIDR rules for addr at now, returning
+// ListBlock, ListAllow, or "" when no active rule matches. Entries whose
+// ExpiresAt is not after now are ignored, and ListBlock always beats ListAllow
+// when overlapping CIDRs match.
+func (s *App) MatchIP(addr netip.Addr, now time.Time) string {
+	if s == nil || !addr.IsValid() || len(s.IPList) == 0 {
+		return ""
+	}
+	addr = addr.Unmap()
+	allowed := false
+	for _, e := range s.IPList {
+		if e.ExpiresAt != nil && !e.ExpiresAt.After(now) {
+			continue
+		}
+		if !e.Prefix.Contains(addr) {
+			continue
+		}
+		if e.Effect == ListBlock {
+			return ListBlock
+		}
+		if e.Effect == ListAllow {
+			allowed = true
+		}
+	}
+	if allowed {
+		return ListAllow
+	}
+	return ""
 }
 
 // Background modes: where an app's challenge pictures come from.

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -26,14 +28,17 @@ const (
 // response handlers. Each request's token is verified once, so put the guard
 // after cheap checks (field validation, auth) and before side effects.
 type Guard struct {
-	client    *Client
-	appKey    string
-	action    string
-	tokenFrom func(*http.Request) string
-	requestID func(*http.Request) string
-	onReject  func(http.ResponseWriter, *http.Request, *Result)
-	onError   func(http.ResponseWriter, *http.Request, error)
-	logger    *slog.Logger
+	client         *Client
+	appKey         string
+	action         string
+	tokenFrom      func(*http.Request) string
+	requestID      func(*http.Request) string
+	clientIP       func(*http.Request) string
+	intentFrom     func(*http.Request) string
+	onReject       func(http.ResponseWriter, *http.Request, *Result)
+	onError        func(http.ResponseWriter, *http.Request, error)
+	logger         *slog.Logger
+	rejectIPChange bool
 	// accept lists the step-up reasons let through (AllowFallback & co.).
 	accept map[string]bool
 	// origins, when set, are the page origins a pass must come from.
@@ -66,6 +71,37 @@ func WithTokenField(name string) GuardOption {
 // request_id can pass any number of requests with one token.
 func WithRequestID(f func(*http.Request) string) GuardOption {
 	return func(g *Guard) { g.requestID = f }
+}
+
+// WithClientIP extracts the visitor's IP address for VerifyRequest.ClientIP,
+// so the gateway can detect tokens solved on one network prefix (IPv4 /24,
+// IPv6 /48) and submitted from another (Result.IPChanged, RejectIPChange).
+//
+// Return only an address your server or trusted proxy resolved (such as
+// r.RemoteAddr or a trusted-proxy resolver), never a raw X-Forwarded-For
+// header from an untrusted peer. A host:port value is stripped to its host; an
+// empty or unparseable value is omitted so malformed headers never trigger a
+// CallerError 500.
+func WithClientIP(f func(*http.Request) string) GuardOption {
+	return func(g *Guard) { g.clientIP = f }
+}
+
+// WithIntentExtractor extracts the raw UTF-8 business subject (1–512 bytes,
+// e.g. "user:"+r.PostFormValue("username")) for VerifyRequest.Intent. The SDK
+// hashes it locally via HashIntent so raw PII never leaves the business server;
+// returning "" leaves intent_hash unset.
+func WithIntentExtractor(f func(*http.Request) string) GuardOption {
+	return func(g *Guard) { g.intentFrom = f }
+}
+
+// RejectIPChange rejects a passed token whose network prefix (IPv4 /24,
+// IPv6 /48) changed between issue and solve (ReasonIPChanged) or between solve
+// and verify (ReasonVerifyIPChanged, when WithClientIP is configured). Held
+// passes are rejected with ReasonVerifyIPChanged and keep the gateway's risk
+// fields for OnReject. Leave it off when mobile visitors commonly switch
+// between Wi-Fi and cellular during verification.
+func RejectIPChange() GuardOption {
+	return func(g *Guard) { g.rejectIPChange = true }
 }
 
 // AllowFallback lets tokens earned on the accessible fallback through. By
@@ -197,23 +233,86 @@ func formOrHeader(r *http.Request, field string) string {
 	return r.Header.Get(TokenHeader)
 }
 
+// normalizeClientIP cleans a request-derived address (such as r.RemoteAddr's
+// host:port) into a bare IP literal, or "" when empty or unparseable so
+// untrusted header noise never becomes a CallerError.
+func normalizeClientIP(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	host := raw
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		host = h
+	} else if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		host = raw[1 : len(raw)-1]
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return ""
+	}
+	out := addr.WithZone("").String()
+	if !validClientIP(out) {
+		return ""
+	}
+	return out
+}
+
 // Check verifies the request's token. It returns a Result (passed or
 // rejected) or a *CallerError / *UnknownError, like Client.Verify.
 //
 // A pass from an origin outside WithAllowedOrigins comes back rejected with
-// ReasonOriginNotAllowed. A pass that needs a step-up (Result.StepUp) and is
-// not allowed by AllowFallback, AllowDegraded or AllowHighRisk comes back
-// rejected with the step-up reason. Either keeps the gateway's risk fields
-// for OnReject.
+// ReasonOriginNotAllowed. When RejectIPChange is enabled, a pass with
+// Result.IPChanged comes back rejected with ReasonVerifyIPChanged. A pass that
+// needs a step-up (Result.StepUp) and is not allowed by AllowFallback,
+// AllowDegraded or AllowHighRisk comes back rejected with the step-up reason.
+// All of these keep the gateway's risk fields for OnReject.
 func (g *Guard) Check(r *http.Request) (*Result, error) {
-	res, err := g.client.Verify(r.Context(), VerifyRequest{AppKey: g.appKey, Token: g.tokenFrom(r),
-		Action: g.action, RequestID: g.requestID(r)})
+	return g.CheckWith(r, "", "")
+}
+
+// CheckClientIP is Check with an already-resolved visitor IP, for framework
+// adapters whose trusted-proxy resolver lives off *http.Request (such as
+// gin.Context.ClientIP). When clientIP is empty, any WithClientIP configured
+// on g is still consulted.
+func (g *Guard) CheckClientIP(r *http.Request, clientIP string) (*Result, error) {
+	return g.CheckWith(r, clientIP, "")
+}
+
+// CheckWith is Check with optional pre-resolved visitor IP and raw business
+// intent subject, used by framework adapters (such as Gin or go-zero). When
+// clientIP or intent is empty, any WithClientIP or WithIntentExtractor
+// configured on g is consulted.
+func (g *Guard) CheckWith(r *http.Request, clientIP, intent string) (*Result, error) {
+	if clientIP == "" && g.clientIP != nil {
+		clientIP = g.clientIP(r)
+	}
+	if intent == "" && g.intentFrom != nil {
+		intent = g.intentFrom(r)
+	}
+	return g.check(r, clientIP, intent)
+}
+
+func (g *Guard) check(r *http.Request, rawIP, intent string) (*Result, error) {
+	res, err := g.client.Verify(r.Context(), VerifyRequest{
+		AppKey:    g.appKey,
+		Token:     g.tokenFrom(r),
+		Action:    g.action,
+		RequestID: g.requestID(r),
+		ClientIP:  normalizeClientIP(rawIP),
+		Intent:    intent,
+	})
 	if err != nil {
 		return nil, err
 	}
 	if res.Passed && len(g.origins) > 0 && !originAllowed(g.origins, res.Origin) {
 		held := *res
 		held.Passed, held.Reason = false, ReasonOriginNotAllowed
+		return &held, nil
+	}
+	if g.rejectIPChange && res.IPChanged() {
+		held := *res
+		held.Passed, held.Reason = false, ReasonVerifyIPChanged
 		return &held, nil
 	}
 	if why := res.StepUp(); why != "" && !g.accept[why] {

@@ -24,6 +24,7 @@ BG="$APP/scripts/botguard.sh"
 # 在换 HOME 之前编译，用原来的缓存。
 mkdir -p "$W/bin" "$W/home" "$W/site"
 for p in gateway admin-web botguard-ctl; do (cd "$SRC" && CGO_ENABLED=0 go build -o "$W/bin/$p" "./cmd/$p"); done
+(cd "$SRC" && CGO_ENABLED=0 go build -o "$W/releasesign" ./tools/releasesign)
 export HOME="$W/home" BOTGUARD_RELEASE_BASE="file://$W/site" BOTGUARD_READY_TIMEOUT=20
 unset BOTGUARD_CONF_DIR BOTGUARD_ENV_FILE BOTGUARD_BACKUP_DIR BOTGUARD_DB_DSN BOTGUARD_DB_DRIVER
 
@@ -202,7 +203,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
   said "没有全部替换"
   run 0 "$BG" upgrade v1.0.0
   run 0 "$BG" upgrade v1.0.1
-  rm -r "$APP"/backups/*-v1.0.1-auto "$APP/backups/$(basename "$b")"
+  rm -r "$APP"/backups/*-v1.0.1*-auto "$APP/backups/$(basename "$b")"
   old="$(pids)"
 fi
 
@@ -285,4 +286,55 @@ run 0 "$BG" upgrade v1.0.0
 [[ ! -e "$APP/backups/20200101T000000Z-v0.1.0-auto" ]] || fail "应该先删最旧的"
 [[ "$(count auto)" == 5 && "$(count manual)" == 2 ]] || fail "保留的份数不对: $(count auto) $(count manual)"
 [[ -z "$(find "$APP/backups" -name '.tmp.*')" ]] || fail "留下了临时目录"
+
+step "Ed25519 发布签名校验：缺签名、篡改包、跨版本重放均拒绝且不动现有文件，合法签名升级成功"
+eval "$("$W/releasesign" keygen -id rel2026)"
+eval "$("$W/releasesign" keygen -id rel2025 | sed 's/BOTGUARD_/OLD_BOTGUARD_/')"
+old="$(pids)"
+
+# 1. 开启 BOTGUARD_REQUIRE_SIGNATURE=1 但未配置公钥 → 拒绝升级
+run 1 env BOTGUARD_REQUIRE_SIGNATURE=1 "$BG" upgrade v1.0.1
+said "未配置发布公钥"
+[[ "$(version)" == v1.0.0 && "$(pids)" == "$old" && ! -e "$APP/.upgrade-pending" ]] || fail "缺公钥时不该改动任何文件"
+
+# 2. 配置公钥但发布目录缺少 checksums.txt.sig → 拒绝升级
+run 1 env BOTGUARD_RELEASE_PUBKEY="$BOTGUARD_RELEASE_PUBKEY" "$BG" upgrade v1.0.1
+said "下载 checksums.txt.sig 失败"
+[[ "$(version)" == v1.0.0 && "$(pids)" == "$old" && ! -e "$APP/.upgrade-pending" ]] || fail "缺签名文件时不该改动任何文件"
+
+# 3. 跨版本重放攻击：用 v1.0.0 版本标签签 v1.0.1 的 checksums.txt（即使篡改 version= 行也必须失败）
+env BOTGUARD_RELEASE_SIGNING_KEY="$BOTGUARD_RELEASE_SIGNING_KEY" \
+  "$W/releasesign" sign -version v1.0.0 -in "$W/site/download/v1.0.1/checksums.txt" -out "$W/site/download/v1.0.1/checksums.txt.sig" >/dev/null
+run 1 env BOTGUARD_RELEASE_PUBKEY="$BOTGUARD_RELEASE_PUBKEY" "$BG" upgrade v1.0.1
+said "发布包签名校验未通过"
+sed 's/^version=v1.0.0$/version=v1.0.1/' "$W/site/download/v1.0.1/checksums.txt.sig" > "$W/site/download/v1.0.1/checksums.txt.sig.rewritten"
+mv -f "$W/site/download/v1.0.1/checksums.txt.sig.rewritten" "$W/site/download/v1.0.1/checksums.txt.sig"
+run 1 env BOTGUARD_RELEASE_PUBKEY="$BOTGUARD_RELEASE_PUBKEY" "$BG" upgrade v1.0.1
+said "发布包签名校验未通过"
+[[ "$(version)" == v1.0.0 && "$(pids)" == "$old" && ! -e "$APP/.upgrade-pending" ]] || fail "跨版本重放攻击后不该改动任何文件"
+
+# 4. 正确签名后，篡改 checksums.txt 或篡改 tar.gz 均被拦截
+env BOTGUARD_RELEASE_SIGNING_KEY="$BOTGUARD_RELEASE_SIGNING_KEY" \
+  "$W/releasesign" sign -version v1.0.1 -in "$W/site/download/v1.0.1/checksums.txt" -out "$W/site/download/v1.0.1/checksums.txt.sig" >/dev/null
+cp "$W/site/download/v1.0.1/checksums.txt" "$W/checksums.orig"
+printf '\n' >> "$W/site/download/v1.0.1/checksums.txt"
+run 1 env BOTGUARD_RELEASE_PUBKEY="$BOTGUARD_RELEASE_PUBKEY" "$BG" upgrade v1.0.1
+said "发布包签名校验未通过"
+mv -f "$W/checksums.orig" "$W/site/download/v1.0.1/checksums.txt"
+
+tarpkg="$W/site/download/v1.0.1/botguard_1.0.1_${os}_${arch}.tar.gz"
+cp "$tarpkg" "$W/tar.orig"
+printf 'tampered' >> "$tarpkg"
+run 1 env BOTGUARD_RELEASE_PUBKEY="$BOTGUARD_RELEASE_PUBKEY" "$BG" upgrade v1.0.1
+said "校验和不符"
+mv -f "$W/tar.orig" "$tarpkg"
+[[ "$(version)" == v1.0.0 && "$(pids)" == "$old" && ! -e "$APP/.upgrade-pending" ]] || fail "篡改包后不该改动任何文件"
+
+# 5. 支持公钥文件与多公钥轮换列表，合法签名的 v1.0.1 升级通过
+mkdir -p "$APP/configs"
+printf '# 发布公钥轮换清单\n%s,%s\n' "$OLD_BOTGUARD_RELEASE_PUBKEY" "$BOTGUARD_RELEASE_PUBKEY" > "$APP/configs/release-pubkey"
+run 0 env BOTGUARD_REQUIRE_SIGNATURE=1 "$BG" upgrade v1.0.1
+said "已升级到 v1.0.1"
+[[ "$(version)" == v1.0.1 && "$(pids)" != "$old" && ! -e "$APP/.upgrade-pending" ]] || fail "签名校验通过后应完成升级"
+
 echo "全部通过（release）"

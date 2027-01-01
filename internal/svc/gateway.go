@@ -4,6 +4,7 @@ package svc
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"os"
 	"runtime"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/repository"
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen/photos"
+	"github.com/dkeepersun/BotGuard/internal/service/pow"
 	"github.com/dkeepersun/BotGuard/internal/store"
 	"github.com/dkeepersun/BotGuard/internal/version"
 	"github.com/zeromicro/go-zero/core/logx"
@@ -70,6 +72,7 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 		return nil, err
 	}
 	sqlApps := repository.NewSQLApps(db, seal)
+	sqlApps.Now = time.Now
 	apps, err := repository.NewCachedApps(sqlApps, config.Seconds(c.AppCache.TTLSeconds), c.AppCache.Limit)
 	if err != nil {
 		return nil, err
@@ -80,6 +83,7 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 		Logic: &logic.Gateway{
 			Apps:    apps,
 			State:   repository.NewState(rds),
+			Ledger:  repository.NewTokenLedger(db),
 			Stats:   stats,
 			Limiter: repository.NewRateLimiter(rds),
 			Keys:    keys,
@@ -112,12 +116,23 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 				AttackFailures:           c.Risk.AttackFailures,
 				AttackRatioPercent:       c.Risk.AttackRatioPercent,
 				AttackHold:               config.Seconds(c.Risk.AttackHoldSeconds),
+				UnsealedSignalsScore:     c.Risk.UnsealedSignalsScore,
+				SignalSealKey:            signalSealKey(c),
 				SliderTolerance:          c.Slider.Tolerance,
 				RotateToleranceDegrees:   c.Rotate.ToleranceDegrees,
 				IPHashKey:                ipHashKey(c),
+
+				Argon2idEnabled:       c.Challenge.Argon2id.Enabled,
+				Argon2idMemoryKiB:     c.Challenge.Argon2id.MemoryKiB,
+				Argon2idIterations:    c.Challenge.Argon2id.Iterations,
+				Argon2idPuzzles:       c.Challenge.Argon2id.Puzzles,
+				Argon2idDifficulty:    c.Challenge.Argon2id.Difficulty,
+				Argon2idMaxConcurrent: c.Challenge.Argon2id.MaxConcurrent,
+				Argon2idMaxMemoryMB:   c.Challenge.Argon2id.MaxMemoryMB,
 			},
 			Now:         time.Now,
 			Backgrounds: &logic.Backgrounds{Builtin: photos.Library(), Store: sqlApps},
+			PowLimiter:  pow.NewVerifierLimiter(c.Challenge.Argon2id.MaxConcurrent, int64(c.Challenge.Argon2id.MaxMemoryMB)*1024),
 		},
 		IPs:    ips,
 		rds:    rds,
@@ -140,7 +155,7 @@ func NewGateway(c config.GatewayConfig) (*Gateway, error) {
 		instance = host + ":" + strconv.Itoa(c.Port)
 	}
 	gw.Monitor = &logic.Monitor{Instance: instance, Version: version.String(), Store: repository.NewHealthStore(rds),
-		RateLimitedPerMinute: int64(c.Monitor.RateLimitedPerMinute), Pool: gw.Logic.PoolLevels}
+		RateLimitedPerMinute: int64(c.Monitor.RateLimitedPerMinute), Pool: gw.Logic.PoolLevels, Argon2id: gw.Logic.Argon2idLoad}
 	gw.Logic.Monitor = gw.Monitor
 	go gw.Monitor.Run(context.Background())
 	return gw, nil
@@ -154,6 +169,21 @@ func ipHashKey(c config.GatewayConfig) []byte {
 		if k.Active {
 			sum := sha256.Sum256([]byte("botguard ip tag v1\x00" + k.Secret))
 			return sum[:]
+		}
+	}
+	return nil
+}
+
+// signalSealKey returns the raw active challenge signing secret used as the
+// HKDF input key material for rotating /sdk/v1/signals.js keys; browsers only
+// ever see one-way per-hour HKDF outputs, never this secret.
+func signalSealKey(c config.GatewayConfig) []byte {
+	for _, k := range c.Challenge.Keys {
+		if k.Active {
+			secret, err := base64.StdEncoding.DecodeString(k.Secret)
+			if err == nil {
+				return secret
+			}
 		}
 	}
 	return nil

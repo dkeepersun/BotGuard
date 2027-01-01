@@ -114,6 +114,45 @@ BOTGUARD_ORIGINS=https://shop.example.com,https://*.example.com
 
 通配只匹配子域名，不含 `example.com` 本身，规则与 gateway 的允许来源一致。名单外的来源、以及旧版 gateway 不返回来源的 token 都按未通过处理（记 info 日志）；名单里有格式错误的项时拒绝所有 token 并记 error 日志。`BotGuard::originAllowed($patterns, $result->origin)` 可以在 `verify()` 之后自己判断。需要 `botguard/laravel` 0.3.0 及以上。
 
+### 跨网段中继检测
+
+在正确配置好 Laravel 的 `TrustProxies` 中间件后，可以把 `$request->ip()` 随 `/v1/verify` 发给网关，检测打码平台或代理跨网段（IPv4 `/24`、IPv6 `/48`）中继：
+
+```dotenv
+BOTGUARD_SEND_CLIENT_IP=true      # 若 $request->ip() 为合法 IP 则作为 client_ip 发送，否则安全省略
+BOTGUARD_REJECT_IP_CHANGE=true    # passes() 与验证规则将跨网段（VERIFY_IP_CHANGED / IP_CHANGED）按未通过处理并记 info 日志
+```
+
+两项默认均为 `false`（手机用户在 Wi-Fi 与蜂窝网络之间切换时网段也会变化）。`verify($token, 'login', $requestId, $clientIp)` 仍原样返回网关结果，可通过 `$result->ipChanged()` 自行判断。
+
+### 业务意图预签发绑定（`bgi1`）
+
+对发短信、转账、关键下单等操作，可以先由服务端签发 `bgi1` 意图凭证传给 `<x-botguard>`，核验时绑定同一业务主体（本地计算 SHA-256 `intent_hash`，原始手机号/账号不会离开业务服务器；意图不一致时网关拒绝并返回 `Reason::INTENT_MISMATCH`）：
+
+```blade
+{{-- 直接传 subject 由组件调用 BotGuard::signIntent 自动预签发，或传已签好的 :intent="$ticket" --}}
+<x-botguard action="login" :subject="$prefilledEmail" />
+```
+
+```php
+// 1. 手动预签发 bgi1 凭证（例如接口下发给前端单页应用）
+$ticket = \BotGuard::signIntent('sms_send', $phone, ttlSeconds: 300);
+
+// 2. 验证规则绑定表单字段（支持点号路径，如 user.email）：
+$request->validate([
+    'username' => 'required|string|max:128',
+    'botguard_token' => 'botguard:login,username',
+]);
+
+// 或使用规则对象拼装复合业务主体：
+$request->validate([
+    'botguard_token' => [(new \BotGuard\Laravel\Rules\BotGuardToken('transfer'))->withIntent("order:{$orderId}:{$amount}")],
+]);
+
+// 3. 直接调用 passes() / verify()
+$ok = botguard()->passes($request->input('botguard_token'), 'transfer', "order:{$orderId}:{$amount}");
+```
+
 ### token 什么时候被消耗
 
 规则一执行就会消耗 token。Laravel 在某个字段校验失败后，**仍会继续校验其余字段**（`bail` 只对同一个字段内的多条规则生效），所以把 `botguard` 规则写在数组最后并不能避免消耗：用户名写错时 token 照样被用掉，用户改完再提交只会得到“验证未通过”。两种做法：
@@ -134,7 +173,7 @@ Validator::make($request->all(), [
 ### 规则说明
 
 - `botguard` 规则和 `BotGuardToken` 都是隐式规则：字段缺失、为空字符串或 null 时同样执行并判为失败，不写 `required`、写了 `nullable` 也不会被跳过（显式写 `sometimes` 时，字段缺失则按 Laravel 语义跳过，请勿对验证码字段使用）。
-- `botguard` 规则必须且只能带一个 action 参数：`botguard`、`botguard:`、`botguard:a,b` 都会抛 `InvalidArgumentException`。`new BotGuardToken('')` 同样抛出。
+- `botguard` 规则需要一个 action 参数，可选第二个待绑定表单字段名（如 `botguard:login` 或 `botguard:login,username`）：`botguard`、`botguard:`、`botguard:login,`、`botguard:a,b,c` 都会抛 `InvalidArgumentException`。`new BotGuardToken('')` 同样抛出。
 - action 必须由后端写死，不能取自浏览器提交的值；格式为 `[a-z0-9_]`、1–32 个字符，格式不对时不会发请求，`verify()` 抛 `CallerErrorException`（`INVALID_REQUEST`），`passes()` 和规则返回 false 并写错误日志。
 
 **说明**：

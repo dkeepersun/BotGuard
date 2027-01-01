@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
+	"github.com/dkeepersun/BotGuard/internal/service/slider"
 )
 
 const (
@@ -81,6 +82,70 @@ func swapTiles(img *image.RGBA, a, b int) {
 	}
 }
 
+// hardenTiles applies subtle independent per-tile brightness/colour jitter
+// (gain in [0.94, 1.06], offset in [-7, +7]) and a 2 px soft inner-border
+// feathering to every tile after swapTiles, blunting 1 px border-gradient seam
+// solvers across the 28 tile pairs while keeping swapped tiles obvious.
+func hardenTiles(r *rand.Rand, img *image.RGBA) {
+	clamp := func(v float64) uint8 { return uint8(math.Max(0, math.Min(255, math.Round(v)))) }
+	for ty := range Rows {
+		for tx := range Cols {
+			ox, oy := tx*TileW, ty*TileH
+			var gain, offset [3]float64
+			for c := range gain {
+				gain[c] = 0.94 + r.Float64()*0.12
+				offset[c] = r.Float64()*14 - 7
+			}
+			for y := range TileH {
+				for x := range TileW {
+					i := img.PixOffset(ox+x, oy+y)
+					for c := range 3 {
+						img.Pix[i+c] = clamp(float64(img.Pix[i+c])*gain[c] + offset[c])
+					}
+				}
+			}
+		}
+	}
+	snap := make([]uint8, len(img.Pix))
+	copy(snap, img.Pix)
+	for ty := range Rows {
+		for tx := range Cols {
+			ox, oy := tx*TileW, ty*TileH
+			mean := imagegen.MeanLuma(img, image.Rect(ox, oy, ox+TileW, oy+TileH))
+			for y := range TileH {
+				for x := range TileW {
+					d := min(min(x, TileW-1-x), min(y, TileH-1-y))
+					if d >= 2 {
+						continue
+					}
+					var sum [3]int
+					n := 0
+					for ky := max(0, y-3); ky <= min(TileH-1, y+3); ky++ {
+						for kx := max(0, x-3); kx <= min(TileW-1, x+3); kx++ {
+							j := img.PixOffset(ox+kx, oy+ky)
+							sum[0] += int(snap[j])
+							sum[1] += int(snap[j+1])
+							sum[2] += int(snap[j+2])
+							n++
+						}
+					}
+					mix, sheen, jit := 0.68, 0.08, 4
+					if d == 1 {
+						mix, sheen, jit = 0.36, 0.04, 2
+					}
+					i := img.PixOffset(ox+x, oy+y)
+					for c := range 3 {
+						avg := float64(sum[c]) / float64(n)
+						v := float64(snap[i+c])*(1-mix) + avg*mix
+						v = v*(1-sheen) + mean*sheen + float64(r.IntN(2*jit+1)-jit)
+						img.Pix[i+c] = clamp(v)
+					}
+				}
+			}
+		}
+	}
+}
+
 // Generate builds a puzzle from r. Production callers seed r from crypto/rand.
 func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 	img, photo := picture(r, src)
@@ -91,6 +156,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 		a, b = pair(r)
 	}
 	swapTiles(img, a, b)
+	hardenTiles(r, img)
 	url, err := imagegen.JPEG(r, img)
 	if err != nil {
 		return Puzzle{}, err
@@ -165,6 +231,16 @@ func Check(a, b int, swap []int, path [][3]float64, input string) string {
 		return ReasonStraightLine
 	}
 	return ""
+}
+
+// Smooth reports whether a jigsaw drag follows a synthetic easing curve rather
+// than a human hand; like slider.Smooth, it adds soft risk after Check passes.
+func Smooth(path [][3]float64) bool {
+	pts := make([]slider.Point, len(path))
+	for i, p := range path {
+		pts[i] = slider.Point{T: p[0], X: p[1], Y: p[2]}
+	}
+	return slider.Smooth(pts)
 }
 
 func spread(v []float64) float64 {

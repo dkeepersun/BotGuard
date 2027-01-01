@@ -45,17 +45,24 @@ final class RecordingTransport implements TransportInterface
      * bot scenarios, which talk to the gateway exactly like a script would.
      *
      * @param array<string, mixed> $payload
+     * @param array<string, string> $extraHeaders
      * @return array{0: int, 1: mixed}
      */
-    public function browserCall(string $url, string $origin, array $payload): array
+    public function browserCall(string $url, string $origin, array $payload, array $extraHeaders = []): array
     {
         $t0 = microtime(true);
         $body = json_encode($payload, JSON_UNESCAPED_SLASHES);
+        $wireHeaders = ['Content-Type: text/plain', 'Origin: ' . $origin];
+        $shownHeaders = ['Origin' => $origin . '（脚本伪造）'];
+        foreach ($extraHeaders as $name => $value) {
+            $wireHeaders[] = $name . ': ' . $value;
+            $shownHeaders[$name] = $value;
+        }
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $body,
-            CURLOPT_HTTPHEADER => ['Content-Type: text/plain', 'Origin: ' . $origin],
+            CURLOPT_HTTPHEADER => $wireHeaders,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => 3,
         ]);
@@ -63,7 +70,7 @@ final class RecordingTransport implements TransportInterface
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         curl_close($ch);
         $decoded = is_string($raw) ? (json_decode($raw, true) ?? $raw) : null;
-        $this->calls[] = ['method' => 'POST', 'url' => $url, 'request_headers' => ['Origin' => $origin . '（脚本伪造）'],
+        $this->calls[] = ['method' => 'POST', 'url' => $url, 'request_headers' => $shownHeaders,
             'request_body' => $payload, 'status' => $status, 'response_body' => $decoded, 'ms' => (int) round((microtime(true) - $t0) * 1000)];
         return [$status, $decoded];
     }

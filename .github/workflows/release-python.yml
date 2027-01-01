@@ -1,0 +1,70 @@
+# Publishes botguard (Python server SDK) to PyPI when a tag python-vX.Y.Z is
+# pushed, using PyPI Trusted Publishing (OIDC) with PEP 740 build attestations:
+# no long-lived PyPI API token is stored in this repository.
+# One-time setup on pypi.org: Publishing -> Add a new pending publisher ->
+# Owner dkeepersun, Repository BotGuard, Workflow name release-python.yml.
+# Also creates a GitHub Release with the exact sdist/wheel and SHA-256
+# checksums, always marked --latest=false so releases/latest remains the
+# BotGuard server release used by scripts/install.sh and scripts/botguard.sh.
+name: release-python
+
+on:
+  push:
+    tags: ["python-v*"]
+
+permissions:
+  contents: write # GitHub Release with sdist and wheel
+  id-token: write # PyPI Trusted Publishing (OIDC) and PEP 740 attestations
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tag must match pyproject.toml version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("packages/python/pyproject.toml", "rb"))["project"]["version"])')"
+          test "python-v${version}" = "${GITHUB_REF_NAME}"
+      - name: Test Python SDK
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=packages/python/src python3 -B -W error -m unittest discover -s packages/python/tests
+          python3 -m compileall -q packages/python/src
+      - name: Build sdist and wheel
+        run: |
+          python3 -m pip install --upgrade build
+          rm -rf packages/python/dist
+          python3 -m build packages/python --outdir packages/python/dist
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: packages/python/dist/
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#python-v}"
+          (cd packages/python/dist && sha256sum ./*.whl ./*.tar.gz | sed 's| \./| |' > checksums.txt)
+          whl="$(basename packages/python/dist/*.whl)"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${whl}"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          botguard ${version}（Python SDK），与 PyPI 上的同版本是同一批构建产物。
+
+          \`\`\`bash
+          pip install botguard==${version}
+          \`\`\`
+
+          PyPI 不可用时可以直接按地址安装：
+
+          \`\`\`bash
+          pip install ${url}
+          \`\`\`
+          EOF
+          gh release create "$GITHUB_REF_NAME" \
+            packages/python/dist/*.whl \
+            packages/python/dist/*.tar.gz \
+            packages/python/dist/checksums.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "botguard (Python) ${version}" --notes-file "$RUNNER_TEMP/notes.md"

@@ -158,18 +158,29 @@ func (a *AppAdmin) SetAction(ctx context.Context, appKey, action string, p domai
 		return invalid("difficulty 须在 1–%d 之间", MaxDifficulty)
 	}
 	ctx = repository.Audited(ctx, "action.set", appKey, map[string]any{"action": action, "enabled": p.Enabled, "mode": p.Mode,
-		"kinds": p.Kinds, "client_select": p.ClientSelect, "puzzles": p.Puzzles, "difficulty": p.Difficulty})
+		"kinds": p.Kinds, "client_select": p.ClientSelect, "puzzles": p.Puzzles, "difficulty": p.Difficulty,
+		"require_intent": p.RequireIntent, "durable_consume": p.DurableConsume})
 	return a.Repo.UpsertAction(ctx, appKey, action, p)
+}
+
+func (a *AppAdmin) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
 }
 
 func (a *AppAdmin) expiry(ttl time.Duration) (*time.Time, error) {
 	if ttl < 0 {
 		return nil, invalid("有效期不能为负数")
 	}
+	if ttl > 3650*24*time.Hour {
+		return nil, invalid("有效期不能超过 3650 天")
+	}
 	if ttl == 0 {
 		return nil, nil
 	}
-	t := a.Now().Add(ttl).UTC()
+	t := a.now().Add(ttl).UTC()
 	return &t, nil
 }
 
@@ -309,4 +320,111 @@ func (a *AppAdmin) SetUI(ctx context.Context, appKey string, ui domain.AppUI) er
 	}
 	ctx = repository.Audited(ctx, "ui.set", appKey, map[string]any{"lang": ui.Lang, "theme": ui.Theme, "accent": ui.Accent, "radius": ui.Radius, "texts": ui.Texts})
 	return a.Repo.SetUI(ctx, appKey, ui)
+}
+
+// NormalizeCIDRInput parses a bare IPv4/IPv6 address or CIDR prefix and
+// returns its canonical CIDR string.
+func NormalizeCIDRInput(raw string) (string, error) {
+	p, ok := domain.NormalizeCIDR(raw)
+	if !ok {
+		return "", invalid("IP 或网段格式错误（示例：203.0.113.5、198.51.100.0/24、2001:db8::/48）：%q", raw)
+	}
+	return p.String(), nil
+}
+
+// SetAppRisk configures per-app risk score thresholds; 0 and 0 restore gateway defaults.
+func (a *AppAdmin) SetAppRisk(ctx context.Context, appKey string, medium, high int) error {
+	if !(medium == 0 && high == 0) && !(medium >= 1 && medium < high && high <= 101) {
+		return invalid("自定义风险阈值须同时设置中风险和高风险阈值，且满足 1 ≤ 中风险 < 高风险 ≤ 101（均填 0 则使用网关默认值）")
+	}
+	ctx = repository.Audited(ctx, "app.risk", appKey, map[string]any{"risk_medium": medium, "risk_high": high})
+	return a.Repo.SetAppRisk(ctx, appKey, medium, high)
+}
+
+// AddListEntry adds a canonical IP/CIDR block or allow entry to the app.
+func (a *AppAdmin) AddListEntry(ctx context.Context, appKey, rawIP, effect, remark string, ttl time.Duration) (string, *time.Time, error) {
+	cidr, err := NormalizeCIDRInput(rawIP)
+	if err != nil {
+		return "", nil, err
+	}
+	effect = strings.ToLower(strings.TrimSpace(effect))
+	if !domain.ValidListEffect(effect) {
+		return "", nil, invalid("规则动作只能是 block（封禁）或 allow（放行）")
+	}
+	remark = strings.TrimSpace(remark)
+	if utf8.RuneCountInString(remark) > 255 {
+		return "", nil, invalid("备注不能超过 255 个字符")
+	}
+	if oneLine(remark) != remark {
+		return "", nil, invalid("备注不能包含换行或控制字符")
+	}
+	if strings.ContainsAny(remark, "<>") {
+		return "", nil, invalid("备注不能包含 < 或 >")
+	}
+	exp, err := a.expiry(ttl)
+	if err != nil {
+		return "", nil, err
+	}
+	ctx = repository.Audited(ctx, "list.add", appKey, map[string]any{"cidr": cidr, "effect": effect, "remark": remark, "expires_at": exp})
+	err = a.Repo.AddListEntry(ctx, appKey, repository.NewListEntry{CIDR: cidr, Effect: effect, Remark: remark, ExpiresAt: exp}, a.now())
+	if errors.Is(err, repository.ErrTooManyListEntries) {
+		return "", nil, invalid("每个应用最多 %d 条生效中的名单规则，请先删除不用的", domain.MaxListEntries)
+	}
+	return cidr, exp, err
+}
+
+// RemoveListEntry deletes one IP/CIDR entry from the app by its normalized CIDR.
+func (a *AppAdmin) RemoveListEntry(ctx context.Context, appKey, rawIP string) (string, error) {
+	cidr, err := NormalizeCIDRInput(rawIP)
+	if err != nil {
+		return "", err
+	}
+	ctx = repository.Audited(ctx, "list.remove", appKey, map[string]any{"cidr": cidr})
+	return cidr, a.Repo.RemoveListEntry(ctx, appKey, cidr)
+}
+
+func validSnapshotNote(note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > 255 {
+		return "", invalid("快照备注不能超过 255 个字符")
+	}
+	if oneLine(note) != note {
+		return "", invalid("快照备注不能包含换行或控制字符")
+	}
+	if strings.ContainsAny(note, "<>") {
+		return "", invalid("快照备注不能包含 < 或 >")
+	}
+	return note, nil
+}
+
+// SavePolicySnapshot saves a point-in-time snapshot of the app's policy.
+func (a *AppAdmin) SavePolicySnapshot(ctx context.Context, appKey, note string) (*repository.PolicySnapshot, error) {
+	if !domain.ValidAppKey(appKey) {
+		return nil, invalid("app_key 格式错误")
+	}
+	clean, err := validSnapshotNote(note)
+	if err != nil {
+		return nil, err
+	}
+	return a.Repo.SavePolicySnapshot(ctx, appKey, clean, "", "", "")
+}
+
+// ListPolicySnapshots returns the app's snapshots, newest first.
+func (a *AppAdmin) ListPolicySnapshots(ctx context.Context, appKey string) ([]repository.PolicySnapshot, error) {
+	if !domain.ValidAppKey(appKey) {
+		return nil, invalid("app_key 格式错误")
+	}
+	return a.Repo.ListPolicySnapshots(ctx, appKey)
+}
+
+// RollbackPolicySnapshot atomically saves a pre-rollback snapshot and restores
+// the app's policy from snapshotID.
+func (a *AppAdmin) RollbackPolicySnapshot(ctx context.Context, appKey string, snapshotID int64) error {
+	if !domain.ValidAppKey(appKey) {
+		return invalid("app_key 格式错误")
+	}
+	if snapshotID <= 0 {
+		return invalid("快照编号须为正整数")
+	}
+	return a.Repo.RollbackPolicySnapshot(ctx, appKey, snapshotID, "", "", "")
 }

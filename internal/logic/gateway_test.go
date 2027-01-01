@@ -94,7 +94,7 @@ func newHarness(t *testing.T) *harness {
 			ClockSkew: 5 * time.Second, MaxDifficulty: 1 << 20, SignatureWindow: 300 * time.Second,
 			ChallengePerIPPerMinute: 1000, SolvePerIPPerMinute: 1000, VerifyPerKeyPerMinute: 1000, FallbackPerIPPerMinute: 5, AuthFailuresPerIPPerMinute: 60,
 			RiskMedium: 30, RiskHigh: 70, HighDifficultyFactor: 4, FallbackDifficultyFactor: 8, FailureWindow: 10 * time.Minute,
-			SliderTolerance: 4, RotateToleranceDegrees: 7, IPHashKey: []byte("ip-salt")},
+			SliderTolerance: 4, RotateToleranceDegrees: 7, IPHashKey: []byte("ip-salt"), SignalSealKey: bytes.Repeat([]byte("s"), 32)},
 		Now: func() time.Time { return h.clock },
 	}
 	return h

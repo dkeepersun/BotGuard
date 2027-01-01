@@ -39,7 +39,7 @@
 // Importing this module during server-side rendering is harmless: nothing
 // at the top level touches the DOM.
 
-import { collectEnvironment, trackInteraction } from './signals.js';
+import { collectEnvironment, sealSignals, trackInteraction } from './signals.js';
 import { solvePuzzle } from './solver.js';
 import { spawnWorker } from './spawn.js';
 
@@ -51,15 +51,17 @@ const MAX_TTL_S = 600;
 const MAX_FAILURES = 3;
 // VERSION travels with every challenge request so the console can count
 // widgets too old for the newest kinds; keep it equal to package.json.
-export const VERSION = '0.5.1';
+export const VERSION = '0.6.0';
 const COOLDOWN_MS = 10_000;
 const MAX_POINTS = 400; // the gateway's slider.MaxPoints
 const MAX_GRID_CLICKS = 24; // the gateway's grid.MaxClicks
+const MAX_CLICK_PATH = 120; // downsampled pointer path cap for click and grid puzzles
 // Kinds answered with ordered clicks on the picture.
 const CLICK_KINDS = ['click_text', 'click_order', 'click_icon', 'click_shape', 'clock', 'spatial'];
 // Kinds answered by selecting cells of a grid, then confirming.
 const GRID_KINDS = ['grid_count', 'mirror'];
 const SAMPLE_MS = 8; // minimum spacing of trajectory samples
+const CLICK_PATH_MS = 16; // minimum spacing of click/grid pointer path samples
 const PROGRESS_MS = 100; // minimum spacing of progress repaints
 
 // Built-in texts by language; {name} takes an argument. Pages override any
@@ -109,7 +111,8 @@ export const MESSAGES = {
     network: '無法連線驗證服務（網路錯誤，或目前來源未被允許）', http: '驗證服務回傳 HTTP {status}', timeout: '驗證計算逾時', worker: 'Worker 出錯',
     RATE_LIMITED: '請求過於頻繁，請稍後再試', CHALLENGE_EXPIRED: '驗證已過期，請重試', CHALLENGE_INVALID: '驗證資料無效，請重試',
     CHALLENGE_USED: '驗證已提交，請重試', PROOF_INVALID: '驗證計算結果無效，請重試', ORIGIN_NOT_ALLOWED: '目前來源未被允許',
-    APP_FORBIDDEN: '應用程式不可用', ACTION_FORBIDDEN: '此操作未啟用驗證', UNAVAILABLE: '驗證服務暫時無法使用，請稍後再試',
+    APP_FORBIDDEN: '應用程式不可用', ACTION_FORBIDDEN: '此操作未啟用驗證', INTENT_REQUIRED: '此操作需要伺服器預先簽發業務意圖',
+    INTENT_INVALID: '業務意圖憑證無效或已過期', UNAVAILABLE: '驗證服務暫時無法使用，請稍後再試',
   },
   en: {
     dialog: 'Human verification', close: 'Close', retry: 'Retry', confirm: 'Confirm', clear: 'Reset', refresh: 'New puzzle', fallback: 'Can’t complete it?',
@@ -134,7 +137,9 @@ export const MESSAGES = {
     timeout: 'Verification timed out', worker: 'Worker failed',
     RATE_LIMITED: 'Too many requests, please try again later', CHALLENGE_EXPIRED: 'The puzzle expired, please try again', CHALLENGE_INVALID: 'Invalid puzzle data, please try again',
     CHALLENGE_USED: 'Already submitted, please try again', PROOF_INVALID: 'Invalid computation result, please try again', ORIGIN_NOT_ALLOWED: 'This site is not allowed',
-    APP_FORBIDDEN: 'This application is unavailable', ACTION_FORBIDDEN: 'Verification is not enabled for this action', UNAVAILABLE: 'The verification service is unavailable, please try again later',
+    APP_FORBIDDEN: 'This application is unavailable', ACTION_FORBIDDEN: 'Verification is not enabled for this action',
+    INTENT_REQUIRED: 'This action requires a server-signed intent ticket', INTENT_INVALID: 'Invalid or expired intent ticket',
+    UNAVAILABLE: 'The verification service is unavailable, please try again later',
   },
 };
 
@@ -407,6 +412,43 @@ function tokenTTL(sol) {
 
 const round1 = (v) => Math.round(v * 10) / 10;
 
+// Downsampled pointer movements over a click or grid stage in image pixels
+// ([ms since panel shown, x, y], >= 16 ms spacing, capped at 120 samples).
+function clickPathTracker(stage, width, height, shownAt) {
+  let pts = [];
+  let gap = CLICK_PATH_MS;
+  const push = (sample) => {
+    const rect = stage.getBoundingClientRect();
+    const scale = rect.width / width;
+    if (!(scale > 0)) return;
+    const x = (sample.clientX - rect.left) / scale;
+    const y = (sample.clientY - rect.top) / scale;
+    if (!(x >= 0 && y >= 0 && x <= width && y <= height)) return;
+    const pt = [round1(sample.timeStamp - shownAt), round1(x), round1(y)];
+    const last = pts.at(-1);
+    if (last && pt[0] - last[0] < gap) return;
+    if (pts.length >= MAX_CLICK_PATH) {
+      pts = pts.filter((_, i) => i % 2 === 0);
+      gap *= 2;
+    }
+    pts.push(pt);
+  };
+  return {
+    record(e) {
+      if (e.isPrimary === false) return;
+      const samples = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      for (const s of samples.length ? samples : [e]) push(s);
+    },
+    clear() {
+      pts = [];
+      gap = CLICK_PATH_MS;
+    },
+    points() {
+      return pts;
+    },
+  };
+}
+
 // Accepts "320", "320px", "100%", "20rem": bare numbers mean pixels.
 function cssLength(v) {
   return /^\d+(\.\d+)?$/.test(v) ? `${v}px` : v;
@@ -504,10 +546,24 @@ function adoptStyle(root, nonce) {
 const ElementBase = globalThis.HTMLElement ?? class {};
 
 export class BotGuardWidget extends ElementBase {
-  static observedAttributes = ['width', 'image-height', 'accent', 'radius', 'endpoint', 'app-key', 'action', 'field-name', 'lang', 'mode'];
+  static observedAttributes = ['width', 'image-height', 'accent', 'radius', 'endpoint', 'app-key', 'action', 'intent', 'field-name', 'lang', 'mode'];
 
   /** Optional replacement for fetch, see postJSON. */
   transport = null;
+
+  /** Server-signed bgi1 intent ticket sent with POST /v1/challenges when non-empty. */
+  get intent() {
+    return this.getAttribute('intent') || '';
+  }
+
+  set intent(v) {
+    this.setIntent(v);
+  }
+
+  setIntent(v) {
+    if (v == null || v === '') this.removeAttribute('intent');
+    else this.setAttribute('intent', String(v));
+  }
 
   #texts = null;
   #remote = null; // the console's appearance for this app, once fetched
@@ -874,8 +930,13 @@ export class BotGuardWidget extends ElementBase {
       // An automatic start has no click to judge; the gateway skips its click
       // rules but never lets such a start pass invisibly.
       const signals = { ...(env || {}), ...(interaction ? interaction.snapshot(trigger) : {}), ...(auto ? { activation: 'auto' } : {}) };
+      const sealedIssue = await sealSignals(signals, appKey, action);
+      if (!round.live) return;
+      const issueSignals = sealedIssue ? { signals_sealed: sealedIssue } : { signals };
+      const intent = this.getAttribute('intent') || '';
+      const intentField = intent ? { intent } : {};
       const t0 = performance.now();
-      const ch = await postJSON(`${endpoint}/v1/challenges`, { app_key: appKey, action, signals, fallback, widget: VERSION, lang: this.#lang(), ...selection(this) }, this.transport);
+      const ch = await postJSON(`${endpoint}/v1/challenges`, { app_key: appKey, action, ...intentField, ...issueSignals, fallback, widget: VERSION, lang: this.#lang(), ...selection(this) }, this.transport);
       if (!round.live) return;
       const perPuzzle = expectedAttempts(ch.params.target);
       this.#emit('botguard:challenge', { kind: ch.kind });
@@ -932,9 +993,13 @@ export class BotGuardWidget extends ElementBase {
       if (!round.live) return;
       this.#trace('solve', { ms: solveMs, attempts, workers, nonces });
 
+      const solveRaw = { ...signals, ...drag };
+      const sealedSolve = await sealSignals(solveRaw, appKey, action);
+      if (!round.live) return;
+      const solveSignals = sealedSolve ? { signals_sealed: sealedSolve } : { signals: solveRaw };
       const t2 = performance.now();
       const sol = await postJSON(`${endpoint}/v1/solutions`, {
-        app_key: appKey, challenge: ch.challenge, nonces, answer, signals: { ...signals, ...drag },
+        app_key: appKey, challenge: ch.challenge, nonces, answer, ...solveSignals,
       }, this.transport);
       if (!round.live) return;
       this.#trace('solution', { ms: Math.round(performance.now() - t2), token: sol.token, expires_at: sol.expires_at, expires_in: sol.expires_in });
@@ -1226,14 +1291,19 @@ export class BotGuardWidget extends ElementBase {
       let pointerType = '';
       let untrusted = false;
       let done = false;
+      const path = clickPathTracker(stage, c.width, c.height, shownAt);
       const reset = () => {
         clicks = [];
         movesBetween = [];
+        moves = 0;
+        path.clear();
         marks.replaceChildren();
       };
       const move = (e) => {
+        if (done) return;
         untrusted ||= !e.isTrusted;
         moves++;
+        path.record(e);
       };
       const down = (e) => {
         if (done || clicks.length >= c.targets) return;
@@ -1259,7 +1329,7 @@ export class BotGuardWidget extends ElementBase {
           // Let the last mark show before the panel turns into "checking".
           round.after(250, () => {
             cleanup();
-            resolve({ answer: { clicks, moves_between: movesBetween }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
+            resolve({ answer: { clicks, moves_between: movesBetween, path: path.points() }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
           });
         }
       };
@@ -1323,16 +1393,20 @@ export class BotGuardWidget extends ElementBase {
       let moves = 0;
       let pointerType = '';
       let untrusted = false;
+      const path = clickPathTracker(stage, g.width, g.height, shownAt);
       const selected = () => cells.filter((el) => el.classList.contains('on')).length;
       const reset = () => {
         clicks = [];
         movesBetween = [];
+        moves = 0;
+        path.clear();
         cells.forEach((el) => el.classList.remove('on'));
         confirm.disabled = true;
       };
       const move = (e) => {
         untrusted ||= !e.isTrusted;
         moves++;
+        path.record(e);
       };
       const down = (e) => {
         if (e.button > 0 || e.isPrimary === false || clicks.length >= MAX_GRID_CLICKS) return;
@@ -1354,7 +1428,7 @@ export class BotGuardWidget extends ElementBase {
       const submit = () => {
         if (!selected()) return;
         cleanup();
-        resolve({ answer: { clicks, moves_between: movesBetween }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
+        resolve({ answer: { clicks, moves_between: movesBetween, path: path.points() }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
       };
       const cleanup = () => {
         stage.removeEventListener('pointermove', move);
@@ -1524,7 +1598,10 @@ export class BotGuardWidget extends ElementBase {
   // timeout stops them too.
   #solve(round, ch, perPuzzle, quiet) {
     const k = ch.params.puzzles;
-    const count = Math.max(1, Math.min(k, navigator.hardwareConcurrency || 2, 8));
+    const maxPool = ch.algorithm === 'argon2id-target-v1' && ch.params.memory_kib > 0
+      ? Math.max(1, Math.min(8, Math.floor(65536 / ch.params.memory_kib)))
+      : 8;
+    const count = Math.max(1, Math.min(k, navigator.hardwareConcurrency || 2, maxPool));
     const nonces = new Array(k);
     const expected = k * perPuzzle;
     let solved = 0;
@@ -1579,6 +1656,7 @@ export class BotGuardWidget extends ElementBase {
         (async () => {
           for (let i = 0; i < k; i++) {
             const r = await solvePuzzle(ch.algorithm, ch.challenge_id, i, ch.params.target, {
+              params: ch.params,
               shouldStop: () => over,
               onAttempts: (n) => {
                 attempts += n;
@@ -1622,7 +1700,7 @@ export class BotGuardWidget extends ElementBase {
         };
         const indices = [];
         for (let i = w; i < k; i += count) indices.push(i);
-        worker.postMessage({ type: 'solve', algorithm: ch.algorithm, challengeId: ch.challenge_id, target: ch.params.target, indices });
+        worker.postMessage({ type: 'solve', algorithm: ch.algorithm, challengeId: ch.challenge_id, target: ch.params.target, params: ch.params, indices });
       }
       // A worker that never loads (blocked module import, a CSP that
       // silently drops it) may raise no error at all.
@@ -1827,6 +1905,7 @@ export function init(config) {
   w.setAttribute('endpoint', config.endpoint || '');
   w.setAttribute('app-key', config.appKey || '');
   w.setAttribute('action', config.action || '');
+  if (config.intent != null && config.intent !== '') w.setAttribute('intent', String(config.intent));
   if (config.fieldName) w.setAttribute('field-name', config.fieldName);
   const mode = ['popup', 'float', 'inline'].includes(config.mode) ? config.mode : 'embed';
   w.setAttribute('mode', mode);
@@ -1854,6 +1933,9 @@ export function init(config) {
   return {
     element: w,
     get token() { return w.token; },
+    get intent() { return w.intent; },
+    set intent(v) { w.setIntent(v); },
+    setIntent: (v) => w.setIntent(v),
     verify: () => w.verify(),
     reset: () => w.reset(),
     destroy() {

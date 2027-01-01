@@ -202,8 +202,10 @@ func main() {
 	}
 	web.AlertsOn = c.Alert.Enabled
 	web.Alerts = &logic.Alerts{Channels: repository.NewAlertChannels(db), Store: repository.NewAlertStore(rds), Health: web.Health,
-		State: repository.NewState(rds), Apps: repo, Sealer: seal, Sender: alert.NewSender(web.PublicEndpoint, 8*time.Second),
-		Interval: time.Duration(c.Alert.IntervalSeconds) * time.Second, Remind: time.Duration(c.Alert.RemindHours) * time.Hour,
+		State: repository.NewState(rds), Apps: repo, Sealer: seal,
+		Sender:              alert.NewSenderWithOptions(web.PublicEndpoint, 8*time.Second, c.Alert.AllowPrivateWebhook),
+		AllowPrivateWebhook: c.Alert.AllowPrivateWebhook,
+		Interval:            time.Duration(c.Alert.IntervalSeconds) * time.Second, Remind: time.Duration(c.Alert.RemindHours) * time.Hour,
 		Now: time.Now, RedisName: "Redis", Checks: func(ctx context.Context) []logic.Dependency {
 			var out []logic.Dependency
 			for _, k := range checks(ctx) {
@@ -239,6 +241,7 @@ func main() {
 	if c.Cleanup.Enabled {
 		days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
 		retention := repository.NewRetention(db, days(c.Cleanup.AuditLogDays), days(c.Cleanup.RetiredSecretDays), days(c.Cleanup.EventDays))
+		retention.Ledger = repository.NewTokenLedger(db)
 		go retention.Run(context.Background(), time.Duration(c.Cleanup.IntervalMinutes)*time.Minute, time.Now)
 	}
 	log.Printf("BotGuard admin console on %s:%d", c.Host, c.Port)
