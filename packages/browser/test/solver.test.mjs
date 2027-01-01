@@ -82,18 +82,27 @@ test('argon2id matches RFC 9106 §5.3 and OpenSSL across memory sizes', () => {
   const id = 'AAECAwQFBgcICQoLDA0ODw';
   const idSalt = new Uint8Array(Buffer.from(id, 'base64url'));
   const scratch = createArgon2idScratch(4096);
-  for (const [mem, passes, nonce] of [[64, 1, '0'], [256, 2, '17'], [1024, 2, '42'], [4096, 2, '7']]) {
+  const vectors = [
+    [64, 1, '0', '635ac95647da6fe372191b454f3806bfa2637962380e105af7b26bda876cf418'],
+    [256, 2, '17', '972e37fc8bda66b2f5595f5390f1d6b21a6463667af48fb92542c72b9060bcd7'],
+    [1024, 2, '42', '3a7342c5e00d36e78cdf2fb72dd6a6f265e14f562d52cc2995fd28c98190436e'],
+    [4096, 2, '7', '85e64401b3475ea7e34cdbde56e32bff5c9b9577ab05a42fd80188d3523462b7'],
+  ];
+  for (const [mem, passes, nonce, expectedHex] of vectors) {
     const msg = proofInput(ALGORITHM_ARGON2ID, id, 0, nonce);
     const got = Buffer.from(argon2id(msg, idSalt, mem, passes, scratch)).toString('hex');
-    const want = crypto.argon2Sync('argon2id', {
-      message: msg,
-      nonce: idSalt,
-      parallelism: 1,
-      tagLength: 32,
-      memory: mem,
-      passes,
-    }).toString('hex');
-    assert.equal(got, want, `mem=${mem} passes=${passes}`);
+    assert.equal(got, expectedHex, `mem=${mem} passes=${passes}`);
+    if (typeof crypto.argon2Sync === 'function') {
+      const want = crypto.argon2Sync('argon2id', {
+        message: msg,
+        nonce: idSalt,
+        parallelism: 1,
+        tagLength: 32,
+        memory: mem,
+        passes,
+      }).toString('hex');
+      assert.equal(got, want, `openssl cross-check mem=${mem} passes=${passes}`);
+    }
   }
 });
 
