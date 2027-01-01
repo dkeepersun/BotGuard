@@ -15,7 +15,9 @@ import (
 )
 
 func TestGenerateShadowAnomaly(t *testing.T) {
-	for seed := uint64(1); seed <= 25; seed++ {
+	centerPriorHits := 0
+	const trials = 50
+	for seed := uint64(1); seed <= trials; seed++ {
 		p, err := Generate(rand.New(rand.NewPCG(seed, 83)), imagegen.Source{})
 		if err != nil {
 			t.Fatal(err)
@@ -27,7 +29,7 @@ func TestGenerateShadowAnomaly(t *testing.T) {
 			t.Fatalf("seed %d: prompt too long (%d runes): %q", seed, utf8.RuneCountInString(p.Prompt), p.Prompt)
 		}
 		tg := p.Targets[0]
-		if tg.X < 20 || tg.X > Width-20 || tg.Y < 35 || tg.Y > Height-15 {
+		if tg.X < 18 || tg.X > Width-18 || tg.Y < 32 || tg.Y > Height-14 {
 			t.Fatalf("seed %d: target out of bounds %+v", seed, tg)
 		}
 
@@ -53,6 +55,36 @@ func TestGenerateShadowAnomaly(t *testing.T) {
 		if err != nil || img.Bounds().Dx() != Width || img.Bounds().Dy() != Height {
 			t.Fatalf("seed %d: decode err=%v", seed, err)
 		}
+
+		// Verify zero center-placement bias: clicking the most central colorful
+		// object must stay near the ~1/6.5 (~15%) uniform 6-7 object baseline.
+		bestDist := 1e9
+		var cxBest, cyBest float64
+		for y := 55; y < Height-18; y += 4 {
+			for x := 24; x < Width-24; x += 4 {
+				var satSum float64
+				for dy := -4; dy <= 4; dy += 4 {
+					for dx := -4; dx <= 4; dx += 4 {
+						r0, g0, b0, _ := img.At(x+dx, y+dy).RGBA()
+						rf, gf, bf := float64(r0>>8), float64(g0>>8), float64(b0>>8)
+						satSum += max(rf, max(gf, bf)) - min(rf, min(gf, bf))
+					}
+				}
+				if satSum/9.0 >= 55 {
+					if d := math.Hypot(float64(x)-160, float64(y)-128); d < bestDist {
+						bestDist = d
+						cxBest, cyBest = float64(x), float64(y)
+					}
+				}
+			}
+		}
+		if math.Hypot(cxBest-tg.X, cyBest-tg.Y) <= tg.R+4 {
+			centerPriorHits++
+		}
+	}
+	t.Logf("shadow_anomaly center-most object prior: %d/%d", centerPriorHits, trials)
+	if centerPriorHits > 12 {
+		t.Fatalf("target exhibits center-placement bias: %d/%d (expected <= 12)", centerPriorHits, trials)
 	}
 }
 

@@ -2,16 +2,16 @@
 // challenges ("slit_scan").
 //
 // Each puzzle is a 12-frame periodic loop at 20 FPS encoded as a 256×1920
-// vertical JPEG sprite sheet (single-frame stage 256×160, targets = 1).
-// A unified full-canvas tilted (±18°) Venetian-blind grille (2 px clear slit +
-// 6 px opaque textured slat, period P = 8 px, 75% occlusion, zero discrete
-// candidate window boxes) steps backward ~1.33 px/frame (-2P per 12-frame loop
-// for seamless wrap) while carrying same-palette camouflage paint flecks on
-// the opaque slats. Behind the blind, 3–4 bold high-saturation icons
+// vertical YCbCr 4:2:0 JPEG sprite sheet (single-frame stage 256×160,
+// targets = 1). A unified full-canvas tilted (±18°) Venetian-blind grille
+// (2 px clear slit + 6 px opaque textured slat, period P = 8 px, 75% occlusion,
+// zero discrete candidate window boxes) steps backward ~1.33 px/frame (-2P per
+// 12-frame loop for seamless wrap) while carrying same-palette camouflage paint
+// flecks on the opaque slats. Behind the blind, 3–4 bold high-saturation icons
 // (diameter ~46 px, spanning 6 slits simultaneously with zero aspect
 // distortion) oscillate smoothly at distinct phases and harmonics with
-// amplitude ~18 px (> 2P), smearing any 12-frame mean/max/min temporal
-// projection into ~82 px featureless colour bands while human spatiotemporal
+// amplitude ~20 px (> 2P), smearing any 12-frame mean/max/min temporal
+// projection into ~86 px featureless colour bands while human spatiotemporal
 // anorthoscopic integration fuses the target shape effortlessly.
 package slitscan
 
@@ -24,6 +24,7 @@ import (
 	"image/png"
 	"math"
 	"math/rand/v2"
+	"sync"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -121,7 +122,6 @@ var catalog = []iconShape{
 	{
 		name: "fish",
 		inside: func(ux, uy float64) bool {
-			// Plump fish body facing left + bold tail fin on right.
 			bx := (ux + 0.16) / 0.72
 			by := uy / 0.52
 			if bx*bx+by*by <= 1.0 {
@@ -133,7 +133,6 @@ var catalog = []iconShape{
 	{
 		name: "bell",
 		inside: func(ux, uy float64) bool {
-			// Dome + flared skirt + clapper bulb.
 			if ux*ux+(uy+0.18)*(uy+0.18) <= 0.56*0.56 && uy <= -0.10 {
 				return true
 			}
@@ -153,8 +152,8 @@ const maskDim = 50 // covers [-25, +25] around icon center
 type backIcon struct {
 	x, y     float64
 	shapeIdx int
-	col      [3]uint8
-	rimCol   [3]uint8
+	ycbcr    [3]uint8
+	rimYCbCr [3]uint8
 	amp      float64
 	oscCos   float64
 	oscSin   float64
@@ -166,11 +165,12 @@ type backIcon struct {
 func buildBackIcons(r *rand.Rand, count int, slitAngle float64) ([]backIcon, [][3]uint8, bool) {
 	shapePerm := r.Perm(len(catalog))
 	baseHue := r.Float64() * 360
-	palette := make([][3]uint8, count)
+	paletteYCbCr := make([][3]uint8, count)
 	for i := range count {
 		h := math.Mod(baseHue+float64(i)*(360.0/float64(count))+(r.Float64()*2-1)*18, 360)
 		c := imagegen.HSV(h, 0.86, 0.92)
-		palette[i] = [3]uint8{c.R, c.G, c.B}
+		yy, cb, cr := color.RGBToYCbCr(c.R, c.G, c.B)
+		paletteYCbCr[i] = [3]uint8{yy, cb, cr}
 	}
 
 	const marginX = 42.0
@@ -191,19 +191,21 @@ func buildBackIcons(r *rand.Rand, count int, slitAngle float64) ([]backIcon, [][
 			if !ok {
 				continue
 			}
-			// Oscillate predominantly across the slits (±32° around slit normal)
-			// so every icon sweeps across >2 full slit periods.
 			oscAng := slitAngle + (r.Float64()*2-1)*0.55
 			tilt := (r.Float64()*2 - 1) * 0.18
 			cosT, sinT := math.Cos(tilt), math.Sin(tilt)
 			inside := catalog[shapePerm[i]].inside
+			yc := paletteYCbCr[i]
+			rimY := yc[0] / 3
+			rimCb := uint8(128 + (int(yc[1])-128)/3)
+			rimCr := uint8(128 + (int(yc[2])-128)/3)
 
 			ic := backIcon{
 				x:        cx,
 				y:        cy,
 				shapeIdx: shapePerm[i],
-				col:      palette[i],
-				rimCol:   [3]uint8{palette[i][0] / 3, palette[i][1] / 3, palette[i][2] / 3},
+				ycbcr:    yc,
+				rimYCbCr: [3]uint8{rimY, rimCb, rimCr},
 				amp:      20.0 + r.Float64()*2.5,
 				oscCos:   math.Cos(oscAng),
 				oscSin:   math.Sin(oscAng),
@@ -232,13 +234,28 @@ func buildBackIcons(r *rand.Rand, count int, slitAngle float64) ([]backIcon, [][
 			return nil, nil, false
 		}
 	}
-	return icons, palette, true
+	return icons, paletteYCbCr, true
 }
+
+var promptEnc = png.Encoder{
+	CompressionLevel: png.BestSpeed,
+	BufferPool:       &promptBufPool{},
+}
+
+type promptBufPool struct{ pool sync.Pool }
+
+func (p *promptBufPool) Get() *png.EncoderBuffer {
+	if b, ok := p.pool.Get().(*png.EncoderBuffer); ok {
+		return b
+	}
+	return nil
+}
+func (p *promptBufPool) Put(b *png.EncoderBuffer) { p.pool.Put(b) }
 
 func renderPromptIcon(r *rand.Rand, shapeIdx int) (string, error) {
 	img := image.NewRGBA(image.Rect(0, 0, PromptSize, PromptSize))
 	bg := color.RGBA{248, 250, 252, 255}
-	fg := color.RGBA{30, 41, 59, 255} // neutral dark charcoal defeats colour-lookup shortcuts
+	fg := color.RGBA{30, 41, 59, 255}
 	border := color.RGBA{203, 213, 225, 255}
 	for y := range PromptSize {
 		for x := range PromptSize {
@@ -273,7 +290,7 @@ func renderPromptIcon(r *rand.Rand, shapeIdx int) (string, error) {
 		}
 	}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	if err := promptEnc.Encode(&buf, img); err != nil {
 		return "", err
 	}
 	return imagegen.DataURL("image/png", buf.Bytes()), nil
@@ -302,13 +319,26 @@ func slitPrompt(variant int) prompt.Text {
 	}
 }
 
-// buildSlatTile generates a full-width 256×256 opaque slat texture carrying
-// realistic slat bevels plus spatially clustered same-palette camouflage paint
-// flecks so single-frame chroma/colour-centroid probes land on slat fleck
-// clusters rather than the 75%-occluded icons behind the 2 px slits.
-func buildSlatTile(r *rand.Rand, palette [][3]uint8) []uint8 {
-	tile := make([]uint8, 256*256*3)
-	baseTone := uint8(58 + r.IntN(16))
+type slatTex struct {
+	yPix  [256 * 256]uint8
+	cbPix [256 * 256]uint8
+	crPix [256 * 256]uint8
+}
+
+var (
+	slatTexPool = sync.Pool{New: func() any { return &slatTex{} }}
+	sheetPool   = sync.Pool{
+		New: func() any {
+			return image.NewYCbCr(image.Rect(0, 0, Width, Height*Frames), image.YCbCrSubsampleRatio420)
+		},
+	}
+)
+
+// fillSlatTile populates a 256×256 YCbCr opaque slat texture carrying realistic
+// slat bevels plus spatially clustered same-palette camouflage paint flecks so
+// single-frame chroma/colour-centroid probes land on slat fleck clusters.
+func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8) {
+	baseTone := int(60 + r.IntN(16))
 	s := r.Uint64() | 1
 	next := func() uint64 {
 		s ^= s << 13
@@ -316,8 +346,10 @@ func buildSlatTile(r *rand.Rand, palette [][3]uint8) []uint8 {
 		s ^= s << 17
 		return s
 	}
+	nPal := uint64(len(palette))
 	for v := range 256 {
 		grainV := int((next()>>20)&7) - 3
+		row := v << 8
 		for u := range 256 {
 			m := u & 7
 			bevel := 0
@@ -327,43 +359,45 @@ func buildSlatTile(r *rand.Rand, palette [][3]uint8) []uint8 {
 				bevel = 8
 			}
 			jit := int((next()>>24)&7) - 3
-			val := uint8(max(24, min(115, int(baseTone)+bevel+grainV+jit)))
-			off := (v*256 + u) * 3
-			tile[off], tile[off+1], tile[off+2] = val, val+2, val+5
+			val := uint8(max(24, min(118, baseTone+bevel+grainV+jit)))
+			tex.yPix[row+u] = val
+			tex.cbPix[row+u] = 130
+			tex.crPix[row+u] = 126
 		}
 	}
 
-	stampFleck := func(cu, cv int, col [3]uint8, hw, hh int) {
+	stampFleck := func(cu, cv int, yc [3]uint8, hw, hh int) {
 		for dv := -hh; dv <= hh; dv++ {
-			vv := (cv + dv + 256) & 255
+			row := ((cv + dv) & 255) << 8
 			for du := -hw; du <= hw; du++ {
-				uu := (cu + du + 256) & 255
+				uu := (cu + du) & 255
 				if (uu & 7) < 2 {
 					continue
 				}
 				jit := int((next()>>22)&15) - 7
-				off := (vv*256 + uu) * 3
-				tile[off] = uint8(max(0, min(255, int(col[0])+jit)))
-				tile[off+1] = uint8(max(0, min(255, int(col[1])+jit)))
-				tile[off+2] = uint8(max(0, min(255, int(col[2])+jit)))
+				yv := max(0, min(255, int(yc[0])+jit))
+				tex.yPix[row+uu] = uint8(yv)
+				tex.cbPix[row+uu] = yc[1]
+				tex.crPix[row+uu] = yc[2]
 			}
 		}
 	}
 
-	// Ambient scattered flecks + 8 dense confetti patches across the 256×256 slats.
-	for range 450 {
-		stampFleck(r.IntN(256), r.IntN(256), palette[r.IntN(len(palette))], 1+r.IntN(2), 2+r.IntN(3))
+	for range 420 {
+		q := next()
+		stampFleck(int(q&255), int((q>>8)&255), palette[int((q>>16)%nPal)], 1+int((q>>24)&1), 2+int((q>>25)&1))
 	}
 	for range 8 {
-		cx, cy := 24+r.IntN(208), 20+r.IntN(216)
-		col := palette[r.IntN(len(palette))]
-		for range 135 {
-			ox := cx + r.IntN(23) - 11
-			oy := cy + r.IntN(23) - 11
-			stampFleck(ox, oy, col, 2, 3)
+		q0 := next()
+		cx, cy := 24+int(q0%208), 20+int((q0>>16)%216)
+		col := palette[int((q0>>32)%nPal)]
+		for range 120 {
+			q := next()
+			ox := cx + int(q%23) - 11
+			oy := cy + int((q>>16)%23) - 11
+			stampFleck(ox, oy, col, 2, 2)
 		}
 	}
-	return tile
 }
 
 // Generate creates a 12-frame 256×1920 vertical slit-scan sprite sheet @ 20 FPS.
@@ -390,72 +424,85 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		return click.Puzzle{}, fmt.Errorf("slitscan: failed to place %d icons", iconCount)
 	}
 
-	slatTile := buildSlatTile(r, palette)
+	slatTile := slatTexPool.Get().(*slatTex)
+	defer slatTexPool.Put(slatTile)
+	fillSlatTile(r, slatTile, palette)
+
+	sheet := sheetPool.Get().(*image.YCbCr)
+	defer sheetPool.Put(sheet)
+
 	uPhase0 := 64.0 + r.Float64()*32.0
 	vPhase0 := 64.0 + r.Float64()*64.0
-
-	sheet := image.NewRGBA(image.Rect(0, 0, Width, Height*Frames))
+	duFixed := int(math.Round(cosA * 256.0))
+	dvFixed := int(math.Round(-sinA * 256.0))
 	const halfMask = maskDim / 2
+	const bias = 16777216.0 // avoids truncation toward zero across u=0 or v=0
 
 	for f := range Frames {
 		yBase := f * Height
-		// Reverse grille shift: -1 px per frame.
-		slatShift := -float64(f)
+		cBase := (f * Height) >> 1
+		// Reverse grille micro-shift (-2P across 12 frames = -1.333 px/frame)
+		// wraps 100% seamlessly from frame 11 -> frame 0 without half-period jump.
+		slatShift := -float64(f) * (2.0 * slitPeriod / float64(Frames))
 
-		// Precompute icon screen centers for frame f.
 		var icX, icY [4]int
-		for i := range icons {
+		nIcons := len(icons)
+		for i := range nIcons {
 			disp := icons[i].amp * math.Sin(2*math.Pi*float64(icons[i].harmonic*f)/float64(Frames)+icons[i].phase)
 			icX[i] = int(math.Round(icons[i].x + disp*icons[i].oscCos))
 			icY[i] = int(math.Round(icons[i].y + disp*icons[i].oscSin))
 		}
 
-		// 1. Render backplane wall + oscillating vivid icons into frame f, then
-		//    apply the unified full-canvas tilted Venetian-blind grille in one pass.
 		for y := range Height {
-			rowOff := sheet.PixOffset(0, yBase+y)
+			yRow := (yBase + y) * sheet.YStride
+			cRow := (cBase + (y >> 1)) * sheet.CStride
+			evenY := (y & 1) == 0
 			fy := float64(y) + 0.5
-			u := uPhase0 + 0.5*cosA + fy*sinA - slatShift
-			v := vPhase0 - 0.5*sinA + fy*cosA
-			backTone := uint8(238 - (y*12)/Height)
+			iu := int((uPhase0+0.5*cosA+fy*sinA-slatShift)*256.0 + bias)
+			iv := int((vPhase0-0.5*sinA+fy*cosA)*256.0 + bias)
+			backY := uint8(239 - (y*12)/Height)
+
 			for x := range Width {
-				di := rowOff + x*4
-				iu := int(u * 256)
-				// Period 8 px = 2048 in 24.8 fixed-point; clear slit is [0, 512).
-				mFixed := iu & 2047
-				if mFixed < 512 {
-					// Clear 2 px slit: reveal bright backplane + any icon behind this pixel.
-					cr, cg, cb := backTone, backTone+2, backTone+5
-					for i := range icons {
+				// Period 8 px = 2048 in 24.8 fixed-point; clear 2 px slit is [0, 512).
+				if (iu & 2047) < 512 {
+					yy, cb, cr := backY, uint8(130), uint8(126)
+					for i := range nIcons {
 						mx := x - icX[i] + halfMask
 						my := y - icY[i] + halfMask
 						if uint(mx) < maskDim && uint(my) < maskDim {
 							code := icons[i].mask[my*maskDim+mx]
 							if code == 2 {
-								cr, cg, cb = icons[i].col[0], icons[i].col[1], icons[i].col[2]
+								yy, cb, cr = icons[i].ycbcr[0], icons[i].ycbcr[1], icons[i].ycbcr[2]
 								break
 							} else if code == 1 {
-								cr, cg, cb = icons[i].rimCol[0], icons[i].rimCol[1], icons[i].rimCol[2]
+								yy, cb, cr = icons[i].rimYCbCr[0], icons[i].rimYCbCr[1], icons[i].rimYCbCr[2]
 								break
 							}
 						}
 					}
-					sheet.Pix[di], sheet.Pix[di+1], sheet.Pix[di+2], sheet.Pix[di+3] = cr, cg, cb, 255
+					sheet.Y[yRow+x] = yy
+					if evenY && (x&1) == 0 {
+						ci := cRow + (x >> 1)
+						sheet.Cb[ci] = cb
+						sheet.Cr[ci] = cr
+					}
 				} else {
-					// Opaque 6 px textured slat with non-periodic same-palette camouflage flecks.
-					tu := (iu >> 8) & 255
-					tv := int(v) & 255
-					toff := (tv*256 + tu) * 3
-					sheet.Pix[di], sheet.Pix[di+1], sheet.Pix[di+2], sheet.Pix[di+3] = slatTile[toff], slatTile[toff+1], slatTile[toff+2], 255
+					tIdx := (((iv >> 8) & 255) << 8) | ((iu >> 8) & 255)
+					sheet.Y[yRow+x] = slatTile.yPix[tIdx]
+					if evenY && (x&1) == 0 {
+						ci := cRow + (x >> 1)
+						sheet.Cb[ci] = slatTile.cbPix[tIdx]
+						sheet.Cr[ci] = slatTile.crPix[tIdx]
+					}
 				}
-				u += cosA
-				v -= sinA
+				iu += duFixed
+				iv += dvFixed
 			}
 		}
 	}
 
 	var jb bytes.Buffer
-	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 82 + r.IntN(5)}); err != nil {
+	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 81 + r.IntN(4)}); err != nil {
 		return click.Puzzle{}, err
 	}
 	promptImg, err := renderPromptIcon(r, icons[0].shapeIdx)

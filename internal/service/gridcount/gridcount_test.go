@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 func seeded(n uint64) *rand.Rand {
@@ -53,14 +54,17 @@ func TestGenerate(t *testing.T) {
 				t.Fatalf("seed %d: English prompt %q contains Han", i, p.Prompts[prompt.En])
 			}
 		}
+		if utf8.RuneCountInString(p.Prompt) > 8 {
+			t.Fatalf("seed %d: grid_count prompt %q exceeds 8 runes (%d)", i, p.Prompt, utf8.RuneCountInString(p.Prompt))
+		}
 		switch {
 		case strings.HasPrefix(p.Prompt, "选含"):
 			variants["v0"] = true
 		case strings.HasPrefix(p.Prompt, "点有"):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "选正好"):
+		case strings.HasPrefix(p.Prompt, "选正好") || (strings.HasPrefix(p.Prompt, "选") && !strings.HasPrefix(p.Prompt, "选含")):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "找出"):
+		case strings.HasPrefix(p.Prompt, "找"):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)

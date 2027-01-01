@@ -2,11 +2,13 @@
 // pop-out challenges ("motion").
 //
 // Each puzzle is a 10-frame periodic loop at 18 FPS encoded as a 192×1200
-// vertical JPEG sprite sheet (single-frame stage 192×120, targets = 1).
-// Foreground icons and background share identical 2×2 pebble-correlated
-// speckle statistics (zero single-frame luminance, hue, or sharpness edge).
-// Across frames, rigid non-rotating chunky silhouettes glide along closed
-// orbits at 2.45–3.15 px/frame (the human V5/MT short-range motion sweet spot)
+// vertical YCbCr 4:2:0 JPEG sprite sheet (< 5 ms pure Go, single-frame stage
+// 192×120, targets = 1). Foreground icons and background share identical 2×2
+// pebble-correlated speckle statistics with variance- and autocorrelation-
+// preserving orthogonal (cos θ, sin θ) boundary blending so single static
+// frames leak zero luminance, chroma, variance, or Laplacian edge cues.
+// Across frames, 100% rigid non-rotating chunky silhouettes glide along closed
+// orbits at 2.50–3.12 px/frame (the human V5/MT short-range motion sweet spot)
 // over a smoothly spatially-sheared drifting speckle field:
 //   - Sub-mode A (pure kinetic pop-out, no PromptImage): 1 camouflaged icon
 //     pops out with razor-sharp kinetic boundaries ("点击移动的图标").
@@ -25,6 +27,7 @@ import (
 	"image/png"
 	"math"
 	"math/rand/v2"
+	"sync"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -37,8 +40,12 @@ const (
 	Frames     = 10
 	FPS        = 18
 	iconRad    = 18.0
-	hitRad     = 16.5 // π·16.5² / (192·120) = 3.71% < 4.5% blind-guess area
+	hitRad     = 15.0 // +4 px mouse slack covers full 19 px icon; π·15²/(192·120) = 3.07% < 4.5%
 	PromptSize = 52
+
+	// Half-pixel precomputed mover mask dimensions (covers [-22, +22] px at 0.5 px step).
+	halfSpan = 44
+	maskSide = halfSpan * 2 // 88 half-pixels
 )
 
 type iconShape struct {
@@ -78,7 +85,6 @@ var catalog = []iconShape{
 		inside: func(ux, uy float64) bool {
 			x := math.Abs(ux)
 			y := uy + 0.08
-			// Two upper circular lobes + broad V lower body.
 			if math.Hypot(x-0.38, y+0.30) <= 0.46 {
 				return true
 			}
@@ -111,7 +117,6 @@ var catalog = []iconShape{
 	{
 		name: "drop",
 		inside: func(ux, uy float64) bool {
-			// Plump raindrop: rounded lower bulb + broad upper apex.
 			dy := uy - 0.24
 			if ux*ux+dy*dy <= 0.64*0.64 {
 				return true
@@ -131,21 +136,95 @@ type mover struct {
 	orbR     float64 // 4.05..5.05 px => step 2*R*sin(π/10) = 2.50..3.12 px/frame
 	phase0   float64
 	dir      float64 // +1 or -1 orbital handedness
-	tilt     float64 // mild static shape tilt (±14°)
+	tilt     float64 // mild static shape tilt
 	texAng   float64 // fixed oblique texture angle matching background bilinear statistics
 	texOffX  float64
 	texOffY  float64
+	// Precomputed half-pixel orthogonal blend weights (cosW² + sinW² ≈ 256²):
+	// sinW == 256 inside rigid core, 0 < sinW < 256 on ~2.5 px variance-matched rim.
+	cosW [maskSide * maskSide]int16
+	sinW [maskSide * maskSide]int16
 }
 
-// speckleTex holds a tileable 256×256 RGB micro-speckle texture with 2×2 pebble
-// correlation so JPEG 4:2:0 compression preserves crisp coherent speckles.
+func (m *mover) buildOrthogonalMask() {
+	const pad = 4
+	const rawSide = maskSide + 2*pad
+	var a, b [rawSide * rawSide]float64
+	cosT, sinT := math.Cos(m.tilt), math.Sin(m.tilt)
+	inside := catalog[m.shapeIdx].inside
+
+	for hy := range rawSide {
+		fy := (float64(hy-pad-halfSpan) + 0.5) * 0.5
+		for hx := range rawSide {
+			fx := (float64(hx-pad-halfSpan) + 0.5) * 0.5
+			ux := (fx*cosT + fy*sinT) / iconRad
+			uy := (-fx*sinT + fy*cosT) / iconRad
+			if inside(ux, uy) {
+				a[hy*rawSide+hx] = 1.0
+			}
+		}
+	}
+	// Three separable 5-tap half-pixel box-blur passes (~2.8 px smooth orthogonal
+	// rim) keep the rigid interior razor-sharp in V5/MT while matching background
+	// 2×2 pebble autocorrelation so single-frame Laplacian energy has zero seam.
+	for range 3 {
+		for hy := range rawSide {
+			row := hy * rawSide
+			for hx := 2; hx < rawSide-2; hx++ {
+				b[row+hx] = (a[row+hx-2] + a[row+hx-1] + a[row+hx] + a[row+hx+1] + a[row+hx+2]) * 0.2
+			}
+		}
+		for hy := 2; hy < rawSide-2; hy++ {
+			row := hy * rawSide
+			for hx := 2; hx < rawSide-2; hx++ {
+				a[row+hx] = (b[row-2*rawSide+hx] + b[row-rawSide+hx] + b[row+hx] + b[row+rawSide+hx] + b[row+2*rawSide+hx]) * 0.2
+			}
+		}
+	}
+
+	for hy := range maskSide {
+		for hx := range maskSide {
+			u := a[(hy+pad)*rawSide+(hx+pad)]
+			idx := hy*maskSide + hx
+			switch {
+			case u <= 0.004:
+				m.cosW[idx] = 256
+				m.sinW[idx] = 0
+			case u >= 0.996:
+				m.cosW[idx] = 0
+				m.sinW[idx] = 256
+			default:
+				th := (math.Pi * 0.5) * u
+				st, ct := math.Sincos(th)
+				m.cosW[idx] = int16(math.Round(ct * 256.0))
+				m.sinW[idx] = int16(math.Round(st * 256.0))
+			}
+		}
+	}
+}
+
+// speckleTex holds a tileable 256×256 half-pixel (0.5 px resolution, covering
+// 128×128 image pixels) pre-interpolated YCbCr micro-speckle field with 2×2
+// pebble correlation so per-frame sampling needs a single table lookup while
+// preserving smooth sub-pixel motion and crisp JPEG 4:2:0 speckles.
 type speckleTex struct {
-	w, h int
-	pix  []uint8
+	yPix  [256 * 256]uint8
+	cbPix [256 * 256]uint8
+	crPix [256 * 256]uint8
+	meanY int
+	meanB int
+	meanR int
 }
 
-func newSpeckleTex(r *rand.Rand, w, h int, palette [6][3]uint8) speckleTex {
-	gw, gh := (w+1)/2, (h+1)/2
+var sheetPool = sync.Pool{
+	New: func() any {
+		return image.NewYCbCr(image.Rect(0, 0, Width, Height*Frames), image.YCbCrSubsampleRatio420)
+	},
+}
+
+func newSpeckleTex(r *rand.Rand, palette [6][3]uint8) *speckleTex {
+	const baseW, baseH = 128, 128
+	const gw, gh = 64, 64
 	s := r.Uint64() | 1
 	next := func() uint64 {
 		s ^= s << 13
@@ -153,49 +232,86 @@ func newSpeckleTex(r *rand.Rand, w, h int, palette [6][3]uint8) speckleTex {
 		s ^= s << 17
 		return s
 	}
-	coarse := make([][3]uint8, gw*gh)
+	var coarse [gw * gh][3]uint8
 	for i := range coarse {
-		coarse[i] = palette[int(next()%uint64(len(palette)))]
+		coarse[i] = palette[int(next()%6)]
 	}
-	pix := make([]uint8, w*h*3)
-	for y := range h {
-		gy := y / 2
-		gy2 := (gy + int(y&1)) % gh
-		for x := range w {
-			gx := x / 2
-			gx2 := (gx + int(x&1)) % gw
+	var baseY, baseB, baseR [baseW * baseH]uint8
+	var sumY, sumB, sumR int
+	for y := range baseH {
+		gy := y >> 1
+		gy2 := (gy + (y & 1)) & (gh - 1)
+		for x := range baseW {
+			gx := x >> 1
+			gx2 := (gx + (x & 1)) & (gw - 1)
 			c0 := coarse[gy*gw+gx]
 			c1 := coarse[gy2*gw+gx2]
 			jit := int((next()>>24)&15) - 7
-			idx := (y*w + x) * 3
-			for c := range 3 {
-				v := (int(c0[c])*3+int(c1[c]))/4 + jit
-				pix[idx+c] = uint8(max(0, min(255, v)))
-			}
+			yv := clampByte((int(c0[0])*3+int(c1[0]))>>2 + jit)
+			cbv := clampByte((int(c0[1])*3 + int(c1[1])) >> 2)
+			crv := clampByte((int(c0[2])*3 + int(c1[2])) >> 2)
+			idx := (y << 7) + x
+			baseY[idx], baseB[idx], baseR[idx] = yv, cbv, crv
+			sumY += int(yv)
+			sumB += int(cbv)
+			sumR += int(crv)
 		}
 	}
-	return speckleTex{w: w, h: h, pix: pix}
+	tex := &speckleTex{
+		meanY: (sumY + 8192) >> 14,
+		meanB: (sumB + 8192) >> 14,
+		meanR: (sumR + 8192) >> 14,
+	}
+	// Pre-upsample 2× bilinearly to half-pixel grid once (65k ops instead of 270k).
+	for y := range baseH {
+		y1 := (y + 1) & (baseH - 1)
+		r0, r1 := y<<7, y1<<7
+		hy0, hy1 := (y*2)<<8, (y*2+1)<<8
+		for x := range baseW {
+			x1 := (x + 1) & (baseW - 1)
+			hx := x * 2
+			y00, y10, y01, y11 := int(baseY[r0+x]), int(baseY[r0+x1]), int(baseY[r1+x]), int(baseY[r1+x1])
+			tex.yPix[hy0+hx] = uint8(y00)
+			tex.yPix[hy0+hx+1] = uint8((y00 + y10 + 1) >> 1)
+			tex.yPix[hy1+hx] = uint8((y00 + y01 + 1) >> 1)
+			tex.yPix[hy1+hx+1] = uint8((y00 + y10 + y01 + y11 + 2) >> 2)
+
+			b00, b10, b01, b11 := int(baseB[r0+x]), int(baseB[r0+x1]), int(baseB[r1+x]), int(baseB[r1+x1])
+			tex.cbPix[hy0+hx] = uint8(b00)
+			tex.cbPix[hy0+hx+1] = uint8((b00 + b10 + 1) >> 1)
+			tex.cbPix[hy1+hx] = uint8((b00 + b01 + 1) >> 1)
+			tex.cbPix[hy1+hx+1] = uint8((b00 + b10 + b01 + b11 + 2) >> 2)
+
+			c00, c10, c01, c11 := int(baseR[r0+x]), int(baseR[r0+x1]), int(baseR[r1+x]), int(baseR[r1+x1])
+			tex.crPix[hy0+hx] = uint8(c00)
+			tex.crPix[hy0+hx+1] = uint8((c00 + c10 + 1) >> 1)
+			tex.crPix[hy1+hx] = uint8((c00 + c01 + 1) >> 1)
+			tex.crPix[hy1+hx+1] = uint8((c00 + c10 + c01 + c11 + 2) >> 2)
+		}
+	}
+	return tex
 }
 
-func (t speckleTex) sample(fx, fy float64) (uint8, uint8, uint8) {
-	// Bias +65536 guarantees non-negative truncation without math.Floor call.
-	qx := int(fx*256 + 16777216)
-	qy := int(fy*256 + 16777216)
-	x0, y0 := (qx>>8)&255, (qy>>8)&255
-	x1, y1 := (x0+1)&255, (y0+1)&255
-	tx, ty := qx&255, qy&255
-	itx, ity := 256-tx, 256-ty
-	w00, w10 := itx*ity, tx*ity
-	w01, w11 := itx*ty, tx*ty
-	i00, i10 := ((y0<<8)+x0)*3, ((y0<<8)+x1)*3
-	i01, i11 := ((y1<<8)+x0)*3, ((y1<<8)+x1)*3
-	cr := uint8((int(t.pix[i00])*w00 + int(t.pix[i10])*w10 + int(t.pix[i01])*w01 + int(t.pix[i11])*w11 + 32768) >> 16)
-	cg := uint8((int(t.pix[i00+1])*w00 + int(t.pix[i10+1])*w10 + int(t.pix[i01+1])*w01 + int(t.pix[i11+1])*w11 + 32768) >> 16)
-	cb := uint8((int(t.pix[i00+2])*w00 + int(t.pix[i10+2])*w10 + int(t.pix[i01+2])*w01 + int(t.pix[i11+2])*w11 + 32768) >> 16)
-	return cr, cg, cb
+func clampByte(v int) uint8 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return uint8(v)
 }
 
-func buildPalette(r *rand.Rand) [6][3]uint8 {
+func (t *speckleTex) sampleYFixed(qx, qy int) uint8 {
+	return t.yPix[(((qy+64)>>7)&255)<<8|(((qx+64)>>7)&255)]
+}
+
+func (t *speckleTex) sampleCbCrFixed(qx, qy int) (uint8, uint8) {
+	idx := (((qy+64)>>7)&255)<<8 | (((qx + 64) >> 7) & 255)
+	return t.cbPix[idx], t.crPix[idx]
+}
+
+func buildYCbCrPalette(r *rand.Rand) [6][3]uint8 {
 	baseHue := r.Float64() * 360
 	specs := [6][3]float64{
 		{baseHue, 0.22, 0.93},
@@ -208,7 +324,8 @@ func buildPalette(r *rand.Rand) [6][3]uint8 {
 	var out [6][3]uint8
 	for i, s := range specs {
 		c := imagegen.HSV(s[0], s[1], s[2])
-		out[i] = [3]uint8{c.R, c.G, c.B}
+		yy, cb, cr := color.RGBToYCbCr(c.R, c.G, c.B)
+		out[i] = [3]uint8{yy, cb, cr}
 	}
 	return out
 }
@@ -241,9 +358,8 @@ func placeMovers(r *rand.Rand, count int) ([]mover, bool) {
 			if count == 1 && r.IntN(2) == 0 {
 				dir = -1.0
 			}
-			// Well-separated phases & handedness ensure mutually distinct velocity vectors.
 			ph := phaseBase + 2*math.Pi*float64(i)/float64(max(1, count)) + (r.Float64()*2-1)*0.22
-			movers = append(movers, mover{
+			mv := mover{
 				x:        cx,
 				y:        cy,
 				shapeIdx: shapePerm[i],
@@ -254,7 +370,9 @@ func placeMovers(r *rand.Rand, count int) ([]mover, bool) {
 				texAng:   0.34 + r.Float64()*0.88,
 				texOffX:  32 + r.Float64()*192,
 				texOffY:  32 + r.Float64()*192,
-			})
+			}
+			mv.buildOrthogonalMask()
+			movers = append(movers, mv)
 			placed = true
 			break
 		}
@@ -264,6 +382,21 @@ func placeMovers(r *rand.Rand, count int) ([]mover, bool) {
 	}
 	return movers, true
 }
+
+var promptEnc = png.Encoder{
+	CompressionLevel: png.BestSpeed,
+	BufferPool:       &promptBufPool{},
+}
+
+type promptBufPool struct{ pool sync.Pool }
+
+func (p *promptBufPool) Get() *png.EncoderBuffer {
+	if b, ok := p.pool.Get().(*png.EncoderBuffer); ok {
+		return b
+	}
+	return nil
+}
+func (p *promptBufPool) Put(b *png.EncoderBuffer) { p.pool.Put(b) }
 
 func renderPromptIcon(r *rand.Rand, shapeIdx int) (string, error) {
 	img := image.NewRGBA(image.Rect(0, 0, PromptSize, PromptSize))
@@ -286,7 +419,6 @@ func renderPromptIcon(r *rand.Rand, shapeIdx int) (string, error) {
 	const rad = 18.5
 	inside := catalog[shapeIdx].inside
 
-	// 2×2 supersampled anti-aliased silhouette.
 	for y := 2; y < PromptSize-2; y++ {
 		for x := 2; x < PromptSize-2; x++ {
 			hits := 0
@@ -307,7 +439,7 @@ func renderPromptIcon(r *rand.Rand, shapeIdx int) (string, error) {
 		}
 	}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	if err := promptEnc.Encode(&buf, img); err != nil {
 		return "", err
 	}
 	return imagegen.DataURL("image/png", buf.Bytes()), nil
@@ -360,13 +492,13 @@ func semanticModePrompt(variant int) prompt.Text {
 }
 
 // Generate creates a 10-frame 192×1200 vertical RDK sprite sheet @ 18 FPS
-// with 1 target, randomly alternating between Sub-mode A (single mover) and
-// Sub-mode B (3–4 multi-vector movers + PromptImage).
+// (< 5 ms pure Go) with 1 target, randomly alternating between Sub-mode A
+// (single mover) and Sub-mode B (3–4 multi-vector movers + PromptImage).
 func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	semanticMode := r.IntN(2) == 1
 	moverCount := 1
 	if semanticMode {
-		moverCount = 3 + r.IntN(2) // 3 or 4 distinct moving icons
+		moverCount = 3 + r.IntN(2)
 	}
 
 	var movers []mover
@@ -381,15 +513,21 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		return click.Puzzle{}, fmt.Errorf("motion: failed to place %d movers", moverCount)
 	}
 
-	pal := buildPalette(r)
-	bgTex := newSpeckleTex(r, 256, 256, pal)
-	objTex := newSpeckleTex(r, 256, 256, pal)
+	pal := buildYCbCrPalette(r)
+	bgTex := newSpeckleTex(r, pal)
+	objTex := newSpeckleTex(r, pal)
+	meanY, meanB, meanR := bgTex.meanY, bgTex.meanB, bgTex.meanR
 
-	// Smoothly spatially-sheared background stream: local spatial frequency stays
-	// within ±9% of 1:1 (preserving identical single-frame speckle statistics),
-	// while drift direction varies continuously across the canvas so no single
+	// Smoothly spatially-sheared background stream: local spatial scale stays
+	// within ±3% of 1:1 while drift vector rotates across the canvas so no
 	// global (dx, dy) motion compensation stabilizes the background.
 	bgAng := 0.34 + r.Float64()*0.88
+	// Align mover oblique texture angle to bgAng + k*(π/2) ± 0.04 so bilinear
+	// resampling preserves identical 2D frequency/Laplacian power spectrum on
+	// every static frame while keeping foreground/background speckles uncorrelated.
+	for i := range movers {
+		movers[i].texAng = bgAng + float64(1+(i%3))*(math.Pi*0.5) + (r.Float64()*2-1)*0.04
+	}
 	cosB, sinB := math.Cos(bgAng), math.Sin(bgAng)
 	shearAng := r.Float64() * 2 * math.Pi
 	cosS, sinS := math.Cos(shearAng), math.Sin(shearAng)
@@ -397,71 +535,130 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	bgPhase0 := r.Float64() * 2 * math.Pi
 	bgDir := 1.0
 	if movers[0].dir > 0 {
-		bgDir = -1.0 // counter-orbit against target 0 for crisp relative shear
+		bgDir = -1.0
 	}
-	const bgOrbitRad = 4.25 // ~2.63 px/frame background drift
-	const shearFreq = 0.022
+	const bgOrbitRad = 5.15
+	const shearFreq = 0.016
+	ampPhase := bgPhase0 * 1.37
 
-	sheet := image.NewRGBA(image.Rect(0, 0, Width, Height*Frames))
-	dPsi := shearFreq * cosS
-	cosDP, sinDP := math.Cos(dPsi), math.Sin(dPsi)
+	sheet := sheetPool.Get().(*image.YCbCr)
+	defer sheetPool.Put(sheet)
+	dPsi16 := 16.0 * shearFreq * cosS
+	cosDP16, sinDP16 := math.Cos(dPsi16), math.Sin(dPsi16)
+	const bias = 16777216.0
+
 	for f := range Frames {
 		yBase := f * Height
+		cBase := (f * Height) >> 1
 		tPhi := bgPhase0 + bgDir*2*math.Pi*float64(f)/float64(Frames)
 		for y := range Height {
-			rowOff := sheet.PixOffset(0, yBase+y)
+			yRow := (yBase + y) * sheet.YStride
+			cRow := (cBase + (y >> 1)) * sheet.CStride
+			evenY := (y & 1) == 0
 			fy := float64(y) + 0.5
+			rowOrbit := bgOrbitRad + 0.95*math.Sin(0.036*fy+ampPhase)
 			bx0 := bgBaseX - fy*sinB + 0.5*cosB
 			by0 := bgBaseY + fy*cosB + 0.5*sinB
 			psi := tPhi + shearFreq*(0.5*cosS+fy*sinS)
 			sinP, cosP := math.Sincos(psi)
-			dxBg, dyBg := bgOrbitRad*cosP, bgOrbitRad*sinP
-			for x := range Width {
-				cr, cg, cb := bgTex.sample(bx0+dxBg, by0+dyBg)
-				di := rowOff + x*4
-				sheet.Pix[di] = cr
-				sheet.Pix[di+1] = cg
-				sheet.Pix[di+2] = cb
-				sheet.Pix[di+3] = 255
-				bx0 += cosB
-				by0 += sinB
-				dxBg, dyBg = dxBg*cosDP-dyBg*sinDP, dyBg*cosDP+dxBg*sinDP
+			dxBg, dyBg := rowOrbit*cosP, rowOrbit*sinP
+			qx := int((bx0+dxBg)*256.0 + bias)
+			qy := int((by0+dyBg)*256.0 + bias)
+
+			for xBase := 0; xBase < Width; xBase += 16 {
+				nxtdx := dxBg*cosDP16 - dyBg*sinDP16
+				nxtdy := dyBg*cosDP16 + dxBg*sinDP16
+				bx1 := bx0 + 16.0*cosB
+				by1 := by0 + 16.0*sinB
+				qx1 := int((bx1+nxtdx)*256.0 + bias)
+				qy1 := int((by1+nxtdy)*256.0 + bias)
+				stepX := (qx1 - qx) >> 4
+				stepY := (qy1 - qy) >> 4
+				for k := range 16 {
+					x := xBase + k
+					sheet.Y[yRow+x] = bgTex.sampleYFixed(qx, qy)
+					if evenY && (k&1) == 0 {
+						cb, cr := bgTex.sampleCbCrFixed(qx, qy)
+						ci := cRow + (x >> 1)
+						sheet.Cb[ci] = cb
+						sheet.Cr[ci] = cr
+					}
+					qx += stepX
+					qy += stepY
+				}
+				qx, qy = qx1, qy1
+				bx0, by0 = bx1, by1
+				dxBg, dyBg = nxtdx, nxtdy
 			}
 		}
 
-		// Stamp rigid non-rotating foreground speckle silhouettes (zero internal shimmer).
-		for _, m := range movers {
+		// Stamp rigid non-rotating foreground speckle silhouettes with orthogonal
+		// variance-matched rim blending (zero internal shimmer, zero single-frame seam).
+		for i := range movers {
+			m := &movers[i]
 			phi := m.phase0 + m.dir*2*math.Pi*float64(f)/float64(Frames)
-			cx := m.x + m.orbR*math.Cos(phi)
-			cy := m.y + m.orbR*math.Sin(phi)
-			cosT, sinT := math.Cos(m.tilt), math.Sin(m.tilt)
-			cosTA, sinTA := math.Cos(m.texAng), math.Sin(m.texAng)
-			inside := catalog[m.shapeIdx].inside
+			sinPhi, cosPhi := math.Sincos(phi)
+			cx := m.x + m.orbR*cosPhi
+			cy := m.y + m.orbR*sinPhi
+			sinTA, cosTA := math.Sincos(m.texAng)
+			stepXFixed := int(math.Round(cosTA * 256.0))
+			stepYFixed := int(math.Round(sinTA * 256.0))
 
-			x0, y0 := max(0, int(cx-iconRad-2)), max(0, int(cy-iconRad-2))
-			x1, y1 := min(Width, int(cx+iconRad+3)), min(Height, int(cy+iconRad+3))
+			const reach = 21
+			x0, y0 := max(0, int(cx)-reach), max(0, int(cy)-reach)
+			x1, y1 := min(Width, int(cx)+reach+1), min(Height, int(cy)+reach+1)
+
 			for py := y0; py < y1; py++ {
 				fy := float64(py) + 0.5 - cy
+				hy := int(math.Round(fy*2.0)) + halfSpan
+				if uint(hy) >= maskSide {
+					continue
+				}
+				maskRow := hy * maskSide
+				yRow := (yBase + py) * sheet.YStride
+				cRow := (cBase + (py >> 1)) * sheet.CStride
+				evenY := (py & 1) == 0
+
+				fx0 := float64(x0) + 0.5 - cx
+				qx := int((m.texOffX+fx0*cosTA-fy*sinTA)*256.0 + bias)
+				qy := int((m.texOffY+fx0*sinTA+fy*cosTA)*256.0 + bias)
+
 				for px := x0; px < x1; px++ {
-					fx := float64(px) + 0.5 - cx
-					ux := (fx*cosT + fy*sinT) / iconRad
-					uy := (-fx*sinT + fy*cosT) / iconRad
-					if !inside(ux, uy) {
-						continue
+					hx := int(math.Round((float64(px)+0.5-cx)*2.0)) + halfSpan
+					if uint(hx) < maskSide {
+						sw := int(m.sinW[maskRow+hx])
+						if sw > 0 {
+							oy := objTex.sampleYFixed(qx, qy)
+							if sw == 256 {
+								sheet.Y[yRow+px] = oy
+							} else {
+								cw := int(m.cosW[maskRow+hx])
+								by := int(sheet.Y[yRow+px])
+								sheet.Y[yRow+px] = clampByte(meanY + (((by-meanY)*cw + (int(oy)-meanY)*sw + 128) >> 8))
+							}
+							if evenY && (px&1) == 0 {
+								ocb, ocr := objTex.sampleCbCrFixed(qx, qy)
+								ci := cRow + (px >> 1)
+								if sw == 256 {
+									sheet.Cb[ci] = ocb
+									sheet.Cr[ci] = ocr
+								} else {
+									cw := int(m.cosW[maskRow+hx])
+									sheet.Cb[ci] = clampByte(meanB + (((int(sheet.Cb[ci])-meanB)*cw + (int(ocb)-meanB)*sw + 128) >> 8))
+									sheet.Cr[ci] = clampByte(meanR + (((int(sheet.Cr[ci])-meanR)*cw + (int(ocr)-meanR)*sw + 128) >> 8))
+								}
+							}
+						}
 					}
-					// Rigidly attached oblique texture coordinates match background bilinear spectrum.
-					tx := m.texOffX + fx*cosTA - fy*sinTA
-					ty := m.texOffY + fx*sinTA + fy*cosTA
-					cr, cg, cb := objTex.sample(tx, ty)
-					di := sheet.PixOffset(px, yBase+py)
-					sheet.Pix[di], sheet.Pix[di+1], sheet.Pix[di+2], sheet.Pix[di+3] = cr, cg, cb, 255
+					qx += stepXFixed
+					qy += stepYFixed
 				}
 			}
 		}
 	}
 
 	var jb bytes.Buffer
-	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 80 + r.IntN(6)}); err != nil {
+	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 81 + r.IntN(5)}); err != nil {
 		return click.Puzzle{}, err
 	}
 

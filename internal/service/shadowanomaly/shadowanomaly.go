@@ -264,12 +264,13 @@ func buildScene(r *rand.Rand, sunPos vec3) ([]solid, bool) {
 	count := 6 + r.IntN(2) // 6 or 7 solids
 	colPerm := r.Perm(len(palette))
 
-	// Place solids on tabletop x in [-1.82, 1.82], z in [-1.08, 0.88] with clear separation.
+	// 1. Place all 6–7 solids identically across the tabletop so target position
+	// carries zero center-placement prior.
 	solids := make([]solid, 0, count)
 	for i := range count {
 		sh := r.IntN(4)
 		if i < 4 {
-			sh = i // guarantee all 4 familiar 3D shapes appear
+			sh = i
 		}
 		rad, hh := 0.30, 0.34
 		switch sh {
@@ -284,20 +285,12 @@ func buildScene(r *rand.Rand, sunPos vec3) ([]solid, bool) {
 		}
 
 		placed := false
-		for range 120 {
-			// Target 0 sits in central/mid-front region so its backwards shadow towards
-			// the sun lands squarely on open checkerboard tabletop.
-			var x, z float64
-			if i == 0 {
-				x = (r.Float64()*2 - 1) * 1.15
-				z = -0.85 + r.Float64()*1.10
-			} else {
-				x = -1.78 + r.Float64()*3.56
-				z = -1.08 + r.Float64()*1.96
-			}
+		for range 140 {
+			x := -1.72 + r.Float64()*3.44
+			z := -1.06 + r.Float64()*1.90
 			ok := true
 			for _, prev := range solids {
-				if math.Hypot(x-prev.center.x, z-prev.center.z) < 0.90 {
+				if math.Hypot(x-prev.center.x, z-prev.center.z) < 0.88 {
 					ok = false
 					break
 				}
@@ -305,35 +298,12 @@ func buildScene(r *rand.Rand, sunPos vec3) ([]solid, bool) {
 			if !ok {
 				continue
 			}
-
 			trueL := vNorm(vSub(sunPos, vec3{x, 0, z}))
-			shadL := trueL
-			if i == 0 {
-				// Rotate ground shadow light direction by 135°..180° in XZ azimuth
-				// (so the cast shadow points backward toward the sun!).
-				turn := (135.0 + r.Float64()*45.0) * math.Pi / 180.0
-				if r.IntN(2) == 0 {
-					turn = -turn
-				}
-				ct, st := math.Cos(turn), math.Sin(turn)
-				rx := trueL.x*ct - trueL.z*st
-				rz := trueL.x*st + trueL.z*ct
-				shadL = vNorm(vec3{rx, trueL.y, rz})
-
-				// Verify target's cast shadow tip falls inside table bounds.
-				tipX := x - (2*hh)*(shadL.x/shadL.y)
-				tipZ := z - (2*hh)*(shadL.z/shadL.y)
-				if math.Abs(tipX) > 2.35 || tipZ < -1.65 || tipZ > 1.55 {
-					continue
-				}
-			}
-
 			yaw := r.Float64() * math.Pi
 			boundR := math.Sqrt(2*rad*rad+hh*hh) * 1.05
-			// Precompute tabletop XZ shadow bounding box along -shadL.
-			maxReach := (2*hh + 0.1) / math.Max(0.25, shadL.y)
-			endX := x - shadL.x*maxReach
-			endZ := z - shadL.z*maxReach
+			maxReach := (2*hh + 0.1) / math.Max(0.25, trueL.y)
+			endX := x - trueL.x*maxReach
+			endZ := z - trueL.z*maxReach
 			pad := boundR + 0.08
 
 			solids = append(solids, solid{
@@ -346,7 +316,7 @@ func buildScene(r *rand.Rand, sunPos vec3) ([]solid, bool) {
 				hh:       hh,
 				boundR:   boundR,
 				texPhase: r.Float64() * 10,
-				shadDir:  shadL,
+				shadDir:  trueL,
 				sx0:      min(x, endX) - pad,
 				sx1:      max(x, endX) + pad,
 				sz0:      min(z, endZ) - pad,
@@ -360,16 +330,56 @@ func buildScene(r *rand.Rand, sunPos vec3) ([]solid, bool) {
 		}
 	}
 
-	// Ensure no distractor solid sits right on top of target 0's backwards shadow lobe.
-	t0 := solids[0]
-	midShadX := t0.center.x - t0.hh*(t0.shadDir.x/t0.shadDir.y)
-	midShadZ := t0.center.z - t0.hh*(t0.shadDir.z/t0.shadDir.y)
-	for i := 1; i < len(solids); i++ {
-		if math.Hypot(solids[i].center.x-midShadX, solids[i].center.z-midShadZ) < 0.62 {
-			return nil, false
+	// 2. Pick a uniformly random placed solid (not clipped against the very
+	// bottom edge) whose 135°..158° sunward shadow lands cleanly on open tabletop.
+	for _, idx := range r.Perm(count) {
+		cand := solids[idx]
+		x, z, hh := cand.center.x, cand.center.z, cand.hh
+		if z < -0.56 {
+			continue
 		}
+		trueL := vNorm(vSub(sunPos, vec3{x, 0, z}))
+		turn := (142.0 + r.Float64()*36.0) * math.Pi / 180.0
+		if r.IntN(2) == 0 {
+			turn = -turn
+		}
+		ct, st := math.Cos(turn), math.Sin(turn)
+		rx := trueL.x*ct - trueL.z*st
+		rz := trueL.x*st + trueL.z*ct
+		shadL := vNorm(vec3{rx, trueL.y, rz})
+
+		tipX := x - (2*hh)*(shadL.x/shadL.y)
+		tipZ := z - (2*hh)*(shadL.z/shadL.y)
+		if math.Abs(tipX) > 2.42 || tipZ < -1.68 || tipZ > 1.58 {
+			continue
+		}
+		midShadX := x - hh*(shadL.x/shadL.y)
+		midShadZ := z - hh*(shadL.z/shadL.y)
+		clearLobe := true
+		for j := range solids {
+			if j != idx && math.Hypot(solids[j].center.x-midShadX, solids[j].center.z-midShadZ) < 0.60 {
+				clearLobe = false
+				break
+			}
+		}
+		if !clearLobe {
+			continue
+		}
+
+		maxReach := (2*hh + 0.1) / math.Max(0.25, shadL.y)
+		endX := x - shadL.x*maxReach
+		endZ := z - shadL.z*maxReach
+		pad := cand.boundR + 0.08
+		cand.shadDir = shadL
+		cand.sx0 = min(x, endX) - pad
+		cand.sx1 = max(x, endX) + pad
+		cand.sz0 = min(z, endZ) - pad
+		cand.sz1 = max(z, endZ) + pad
+		solids[idx] = cand
+		solids[0], solids[idx] = solids[idx], solids[0]
+		return solids, true
 	}
-	return solids, true
+	return nil, false
 }
 
 // Generate renders a 320×200 3D shadow-anomaly puzzle (< 4 ms pure Go).
@@ -472,7 +482,9 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 					hp := vAdd(eye, vScale(rd, tableT))
 					gx := int(math.Floor((hp.x + 10) * 1.85))
 					gz := int(math.Floor((hp.z + 10) * 1.85))
-					base := 0.83 * tableTint
+					// Crisp slate-and-ivory studio checkerboard gives humans strong 3D
+					// perspective reference while dark tiles foil naive dark-pixel counters.
+					base := 0.84 * tableTint
 					if (gx+gz)&1 == 0 {
 						base = 0.74 * tableTint
 					}
@@ -480,12 +492,11 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 					if edge < 0.08 {
 						base *= 0.66
 					}
-					// Ground shadow test using each solid's assigned shadow light vector.
 					shadow := 1.0
 					sOrig := vec3{hp.x, 0.003, hp.z}
 					for idx := range solids {
 						if solids[idx].hitsShadow(sOrig) {
-							shadow = 0.44
+							shadow = 0.43
 							break
 						}
 					}

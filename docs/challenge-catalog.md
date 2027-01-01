@@ -353,6 +353,8 @@ Apple M4 Pro，`go test -bench`，与改动前（main）对比：
    - **`gestalt`（格式塔错觉轮廓与三维绳圈拓扑选格）**：2×4 多选网格（盲猜率 1/255），融合 Kanizsa 吃豆人诱导角错觉三角形/四边形与三维套连绳圈（Hopf 链环 vs 非套连叠放圆环）拓扑辨识，每格无闭合显式边界或具相同二维圆环投影。
    - **`motion`（多目标相干运动随机点图 RDK）**：240×150 × 8 帧（15fps 纵向 JPEG 精灵帧，约 28–36 KB），背景与 6 个目标区域具有完全相同的微斑点空间密度与亮度分布（单帧静态截图实现零轮廓泄露，单帧 VLM 命中趋近 `0%`），人类视觉皮层 V5/MT 区可在 0.3 秒内凭相干运动（顺/逆时针旋转、径向扩张脉冲、上下弹跳、水平漂移）锁定目标。`tools/vlmbench` 新增 `-motion-mode single|multi` 以对比单帧截图 Agent 与多帧序列模型的代差。
    - **`spatial_3d`（纯服务端光线投射三维空间语义点选）**：零外部素材的解析几何三维光线投射器（球体、圆柱、立方体、圆锥、六棱柱 + 定向软阴影 + 透视网格桌面），考核三维重力支撑（“叠在某物正上方的立体”）、圆锥尖端三维指向与前景景深排序；在常规中风险随机抽题中自动避开，仅对高风险或 `fortress` 流量签发。
-3. **L4 难度总排序（16 种交互题，由易到难）**：
-   `slider` < `rotate` < `jigsaw` < `slider_orbit` < `click_text` < `click_order` < `click_icon` < `trace_end` < `mirror` < `click_shape` < `clock` < `grid_count` < `spatial` < `gestalt` < `motion` < `spatial_3d`。
-   在 `tools/vlmbench -provider heuristic -kinds all -samples 20` 回归中，16 种题型整体传统视觉通过率已压降至 **`3.4%`**（`11/320`）。
+3. **第六期：15 款既有题型无损减负 50% 与 5 款莫拉维克悖论 System-1 一击（1-Tap）直觉题扩充至 20 款**：
+   - 原地重塑 `motion`（192×120×10 帧 @ 18fps 刚性散斑一击跃出，含单目标纯运动与多矢量语义两种子模式），并新增 `slit_scan`（256×160×12 帧 @ 20fps 全画布 ±18° 百叶窗狭缝动态透视）、`shadow_anomaly`（320×200 三维光线投射全局假影子立辨）、`hybrid_pop`（高低频解耦背景巨像跃出）、`gabor_pop`（V1 同向零均值随机相位 Gabor 波片闭合圆圈跃出）。
+   - **L4 难度总排序（20 种交互题，由易到难）**：
+     `slider` < `rotate` < `jigsaw` < `slider_orbit` < `click_text` < `click_order` < `click_icon` < `trace_end` < `mirror` < `click_shape` < `clock` < `grid_count` < `spatial` < `gestalt` < `shadow_anomaly` < `hybrid_pop` < `gabor_pop` < `motion` < `slit_scan` < `spatial_3d`。
+   - 在 `tools/vlmbench -provider heuristic -kinds all -samples 100` 回归中，20 种题型整体传统视觉通过率保持 **`< 5%`**。

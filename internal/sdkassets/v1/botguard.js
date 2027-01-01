@@ -452,7 +452,7 @@ const round1 = (v) => Math.round(v * 10) / 10;
 
 // Downsampled pointer movements over a click or grid stage in image pixels
 // ([ms since panel shown, x, y], >= 16 ms spacing, capped at 120 samples).
-function clickPathTracker(stage, width, height, shownAt) {
+function clickPathTracker(stage, width, height, shownAt, margin = 0) {
   let pts = [];
   let gap = CLICK_PATH_MS;
   const push = (sample) => {
@@ -461,7 +461,7 @@ function clickPathTracker(stage, width, height, shownAt) {
     if (!(scale > 0)) return;
     const x = (sample.clientX - rect.left) / scale;
     const y = (sample.clientY - rect.top) / scale;
-    if (!(x >= 0 && y >= 0 && x <= width && y <= height)) return;
+    if (!(x >= -margin && y >= -margin && x <= width + margin && y <= height + margin)) return;
     const pt = [round1(sample.timeStamp - shownAt), round1(x), round1(y)];
     const last = pts.at(-1);
     if (last && pt[0] - last[0] < gap) return;
@@ -1430,11 +1430,18 @@ export class BotGuardWidget extends ElementBase {
       let pointerType = '';
       let untrusted = false;
       let done = false;
-      const path = clickPathTracker(stage, c.width, c.height, shownAt);
+      const path = clickPathTracker(stage, c.width, c.height, shownAt, single ? 72 : 0);
       const noteFirst = (e) => {
         if (firstMoveAt === null) firstMoveAt = firstMoveDelta(e, shownAt);
       };
-      const preMove = (e) => noteFirst(e);
+      const preMove = (e) => {
+        if (done) return;
+        noteFirst(e);
+        if (clicks.length > 0 || (e.target && stage.contains(e.target))) return;
+        untrusted ||= !e.isTrusted;
+        moves++;
+        if (single) path.record(e);
+      };
       const reset = () => {
         clicks = [];
         movesBetween = [];

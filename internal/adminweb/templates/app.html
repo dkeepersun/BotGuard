@@ -194,7 +194,7 @@ if (!res.isPassed()) {
   <section id="tab-actions" role="tabpanel">
     {{$old := $d.Counts.Get "widget:outdated"}}
     {{$preL4 := $d.Counts.Get "widget:pre_l4"}}
-    {{if gt $old 0}}<div class="alert warn"><span><b>仍有旧版浏览器组件在请求验证。</b>近 24 小时 {{num $old}} 次请求（占组件请求的 {{$d.Counts.WidgetOutdated}}）来自 0.3.0 之前的组件，多半是 npm 安装后没有升级的 @botguard/browser。旧组件不能显示时钟读数、镜像辨别、九宫格计数，抽到这三种题会直接验证失败。请先把这些页面的组件升级到 0.3.0 及以上（gateway 托管的 /sdk/v1/ 脚本随服务端升级，已经满足），再勾选这三种题型。</span></div>{{else if gt $preL4 0}}<div class="alert warn"><span><b>仍有 0.7.0 之前的浏览器组件在请求验证。</b>近 24 小时 {{num $preL4}} 次请求（占组件请求的 {{$d.Counts.WidgetPreL4}}）来自 0.7.0 之前的组件。旧组件不支持 L4 新题型（曲线轨道滑块、穿插丝带追踪、格式塔与拓扑选格、动态随机点选、三维空间推理）及严格/堡垒原地双轮追问（step_up）。请先升级 @botguard/browser 至 0.7.0 及以上（gateway 托管的 /sdk/v1/ 脚本已自动满足），再启用 L4 题型或双轮策略。</span></div>{{end}}
+    {{if gt $old 0}}<div class="alert warn"><span><b>仍有旧版浏览器组件在请求验证。</b>近 24 小时 {{num $old}} 次请求（占组件请求的 {{$d.Counts.WidgetOutdated}}）来自 0.3.0 之前的组件，多半是 npm 安装后没有升级的 @botguard/browser。旧组件不能显示时钟读数、镜像辨别、六宫格计数，抽到这三种题会直接验证失败。请先把这些页面的组件升级到 0.3.0 及以上（gateway 托管的 /sdk/v1/ 脚本随服务端升级，已经满足），再勾选这三种题型。</span></div>{{else if gt $preL4 0}}<div class="alert warn"><span><b>仍有 0.7.0 之前的浏览器组件在请求验证。</b>近 24 小时 {{num $preL4}} 次请求（占组件请求的 {{$d.Counts.WidgetPreL4}}）来自 0.7.0 之前的组件。旧组件不支持 L4 新题型（曲线轨道滑块、穿插丝带追踪、格式塔与拓扑选格、3D假影子立辨、背景巨像跃出、波纹圆环跃出、动态迷彩跃出、百叶窗狭缝透视、三维空间推理）及严格/堡垒原地双轮追问（step_up）。请先升级 @botguard/browser 至 0.7.0 及以上（gateway 托管的 /sdk/v1/ 脚本已自动满足），再启用 L4 题型或双轮策略。</span></div>{{end}}
     <div class="card"><div class="card-head"><h2>验证策略<span class="hint">每个业务场景（登录、注册、发帖、支付……）一个 action</span></h2>
       {{if $manage}}<button class="btn primary sm" data-open="dlg-action" data-fill-action="" data-fill-enabled="1" data-fill-mode="adaptive" data-fill-security-level="standard" data-fill-kinds="{{join defaultKinds ","}}" data-fill-client-select="0" data-fill-require-intent="0" data-fill-durable-consume="0" data-fill-reject-exact-ip-change="0" data-fill-puzzles="8" data-fill-difficulty="3000">＋ 新增 action</button>{{end}}</div>
       <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>action</th><th>状态</th><th>出题方式</th><th>可出题型</th><th class="num">PoW 计算量</th><th class="actions">操作</th></tr></thead><tbody>
@@ -208,7 +208,7 @@ if (!res.isPassed()) {
       {{else}}<tr><td colspan="6"><div class="empty">还没有 action</div></td></tr>{{end}}
       </tbody></table></div></div>
     <div class="card mt"><div class="card-body"><b>出题方式与安全等级说明：</b>
-      <span class="muted">无感——只在后台算 PoW；交互——每次从可出题型中随机选一种；自适应（推荐）——低风险无感，中风险随机出题，高风险出列表中最难的题型并把 PoW 提高 4 倍。安全等级支持「标准（L3）」「严格（异常追问）」「堡垒（L4 双轮异构）」：严格模式在命中 Agent 推理停顿、挑题或轨迹异常时原地追加异构第二轮；堡垒模式强制两轮异构验证（运动学拖动 + 高认知视觉/动态题）并收紧触屏容差。16 种交互题难度从低到高：滑块拼图、旋转对齐、推理拼图、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、九宫格计数、空间推理、格式塔与拓扑选格、动态随机点选、三维空间推理。</span></div></div>
+      <span class="muted">无感——只在后台算 PoW；交互——每次从可出题型中随机选一种；自适应（推荐）——低风险无感，中风险随机出题，高风险出列表中最难的题型并把 PoW 提高 4 倍。安全等级支持「标准（L3）」「严格（异常追问）」「堡垒（L4 双轮异构）」：严格模式在命中 Agent 推理停顿、挑题或轨迹异常时原地追加异构第二轮；堡垒模式强制两轮跨感知族异构验证（静态直觉/轻拖动 + 动态时空/异构高防题，真人点两下约 2.4 秒丝滑过关）并收紧触屏容差。20 种交互题难度从低到高：滑块拼图、旋转对齐、推理拼图、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、六宫格计数、空间推理、格式塔与拓扑选格、3D假影子立辨、背景巨像跃出、波纹圆环跃出、动态迷彩跃出、百叶窗狭缝透视、三维空间推理。</span></div></div>
   </section>
 
   <section id="tab-policy" role="tabpanel">

@@ -122,7 +122,7 @@ init({ element: '#captcha', endpoint, appKey, action: 'login', onVerify(err, ret
 
 | 事件 | 说明 |
 |---|---|
-| `botguard:challenge` | 服务端决定的题型：`invisible`、`fallback`，或 16 种交互题型 `slider`、`rotate`、`jigsaw`、`slider_orbit`、`click_text`、`click_order`、`click_icon`、`trace_end`、`mirror`、`click_shape`、`clock`、`grid_count`、`spatial`、`gestalt`、`motion`、`spatial_3d` |
+| `botguard:challenge` | 服务端决定的题型：`invisible`、`fallback`，或 20 种交互题型 `slider`、`rotate`、`jigsaw`、`slider_orbit`、`click_text`、`click_order`、`click_icon`、`trace_end`、`mirror`、`click_shape`、`clock`、`grid_count`、`spatial`、`gestalt`、`shadow_anomaly`、`hybrid_pop`、`gabor_pop`、`motion`、`slit_scan`、`spatial_3d` |
 | `botguard:verified` | 验证通过：token、过期时间、题型、哈希次数、用时 |
 | `botguard:expired` | token 过期，组件已清空 |
 | `botguard:error` | 出错：错误码和信息 |

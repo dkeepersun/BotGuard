@@ -14,6 +14,7 @@ import (
 	"image/color"
 	"math"
 	"math/rand/v2"
+	"unicode/utf8"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -208,32 +209,43 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 	return click.Puzzle{}, fmt.Errorf("spatial: no unambiguous layout after 100 attempts")
 }
 
+func compactSpatialClause(anchor, dir string) string {
+	if utf8.RuneCountInString(anchor) <= 2 {
+		return anchor + dir
+	}
+	return anchor + string([]rune(dir)[:1])
+}
+
 func spatialPrompt(variant int, objs []object, first, second question) prompt.Text {
 	a0, a1 := objs[first.anchor], objs[second.anchor]
 	d0, d1 := first.dir.name, second.dir.name
+	c0CN := compactSpatialClause(a0.name(prompt.ZhCN), d0[prompt.ZhCN])
+	c1CN := compactSpatialClause(a1.name(prompt.ZhCN), d1[prompt.ZhCN])
+	c0TW := compactSpatialClause(a0.name(prompt.ZhTW), d0[prompt.ZhTW])
+	c1TW := compactSpatialClause(a1.name(prompt.ZhTW), d1[prompt.ZhTW])
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("先%s%s→再%s%s", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("先%s%s→再%s%s", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.ZhCN: fmt.Sprintf("先%s→再%s", c0CN, c1CN),
+			prompt.ZhTW: fmt.Sprintf("先%s→再%s", c0TW, c1TW),
 			prompt.En:   fmt.Sprintf("First %s %s -> then %s %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("按序：%s%s→%s%s", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("按序：%s%s→%s%s", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.ZhCN: fmt.Sprintf("按序%s→%s", c0CN, c1CN),
+			prompt.ZhTW: fmt.Sprintf("按序%s→%s", c0TW, c1TW),
 			prompt.En:   fmt.Sprintf("In order: %s %s -> %s %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("依次：%s%s→%s%s", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("依次：%s%s→%s%s", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.ZhCN: fmt.Sprintf("依次%s→%s", c0CN, c1CN),
+			prompt.ZhTW: fmt.Sprintf("依次%s→%s", c0TW, c1TW),
 			prompt.En:   fmt.Sprintf("Tap: %s %s -> %s %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("点：%s%s→%s%s", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("點：%s%s→%s%s", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.ZhCN: fmt.Sprintf("点：%s→%s", c0CN, c1CN),
+			prompt.ZhTW: fmt.Sprintf("點：%s→%s", c0TW, c1TW),
 			prompt.En:   fmt.Sprintf("Click: %s %s -> %s %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
 		}
 	}

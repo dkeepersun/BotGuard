@@ -265,3 +265,41 @@ test('1-Tap Moravec challenge hides Reset button, uses concise single-click head
 
   assert.equal(await pending, 'tok_moravec_1tap');
 });
+
+test('1-Tap panel-margin approach counts pre-stage pointermove events without double-counting inside stage', async () => {
+  gateway.challenge = () => ({
+    kind: 'gabor_pop',
+    challenge_id: 'c_gabor',
+    challenge: 'sig_gabor',
+    algorithm: 'sha256-target-v1',
+    params: { puzzles: 1, target: 'f'.repeat(64) },
+    expires_at: Math.floor(Date.now() / 1000) + 120,
+    click: {
+      width: 320, height: 200,
+      image: 'data:,', prompt: '点击围成圆圈处', targets: 1,
+    },
+  });
+
+  gateway.solution = () => ({ token: 'tok_gabor_edge', expires_at: Math.floor(Date.now() / 1000) + 120, expires_in: 120 });
+
+  const el = widget();
+  const pending = el.verify();
+  await flush();
+
+  const panel = $(el, '.panel');
+  const stage = $(el, '.cstage');
+  const t0 = performance.now();
+  // User approaches across .panel above .cstage (2 moves outside stage) and 1 move inside .cstage near top edge.
+  pointer(panel, 'pointermove', 90, -18, t0 + 420);
+  pointer(panel, 'pointermove', 115, -6, t0 + 460);
+  pointer(stage, 'pointermove', 136, 16, t0 + 505);
+  pointer(stage, 'pointerdown', 142, 24, t0 + 560);
+  pointer(stage, 'pointerup', 142, 24, t0 + 638);
+  tick(300);
+  await solveAll();
+
+  assert.equal(await pending, 'tok_gabor_edge');
+  const ans = solutions()[0].body.answer;
+  assert.deepEqual(ans.moves_between, [3], 'panel + stage moves must count once each (2 + 1 = 3)');
+  assert.equal(ans.path.length, 3, '1-Tap entry path must capture panel-margin approach points');
+});

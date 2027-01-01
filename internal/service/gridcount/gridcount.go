@@ -15,6 +15,7 @@ import (
 	"image/color"
 	"math"
 	"math/rand/v2"
+	"unicode/utf8"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
@@ -226,26 +227,55 @@ func gridCountPrompt(variant, n int, cnShape string) prompt.Text {
 	if n == 1 {
 		plural = name.en
 	}
+	twoRune := utf8.RuneCountInString(cnShape) >= 2
 	switch variant % 4 {
 	case 1:
+		if twoRune {
+			return prompt.Text{
+				prompt.ZhCN: fmt.Sprintf("点有%d个%s的格", n, cnShape),
+				prompt.ZhTW: fmt.Sprintf("點有%d個%s的格", n, name.tw),
+				prompt.En:   fmt.Sprintf("Tap cells with %d %s", n, plural),
+			}
+		}
 		return prompt.Text{
 			prompt.ZhCN: fmt.Sprintf("点有%d个%s的格子", n, cnShape),
 			prompt.ZhTW: fmt.Sprintf("點有%d個%s的格子", n, name.tw),
 			prompt.En:   fmt.Sprintf("Tap cells with %d %s", n, plural),
 		}
 	case 2:
+		if twoRune {
+			return prompt.Text{
+				prompt.ZhCN: fmt.Sprintf("选%d个%s的格子", n, cnShape),
+				prompt.ZhTW: fmt.Sprintf("選%d個%s的格子", n, name.tw),
+				prompt.En:   fmt.Sprintf("Pick tiles with %d %s", n, plural),
+			}
+		}
 		return prompt.Text{
 			prompt.ZhCN: fmt.Sprintf("选正好%d个%s的格", n, cnShape),
 			prompt.ZhTW: fmt.Sprintf("選正好%d個%s的格", n, name.tw),
 			prompt.En:   fmt.Sprintf("Pick tiles with %d %s", n, plural),
 		}
 	case 3:
+		if twoRune {
+			return prompt.Text{
+				prompt.ZhCN: fmt.Sprintf("找%d个%s的方格", n, cnShape),
+				prompt.ZhTW: fmt.Sprintf("找%d個%s的方格", n, name.tw),
+				prompt.En:   fmt.Sprintf("Find squares with %d %s", n, plural),
+			}
+		}
 		return prompt.Text{
 			prompt.ZhCN: fmt.Sprintf("找出%d个%s的方格", n, cnShape),
 			prompt.ZhTW: fmt.Sprintf("找出%d個%s的方格", n, name.tw),
 			prompt.En:   fmt.Sprintf("Find squares with %d %s", n, plural),
 		}
 	default:
+		if twoRune {
+			return prompt.Text{
+				prompt.ZhCN: fmt.Sprintf("选含%d个%s的格", n, cnShape),
+				prompt.ZhTW: fmt.Sprintf("選含%d個%s的格", n, name.tw),
+				prompt.En:   fmt.Sprintf("Select cells with %d %s", n, plural),
+			}
+		}
 		return prompt.Text{
 			prompt.ZhCN: fmt.Sprintf("选含%d个%s的格子", n, cnShape),
 			prompt.ZhTW: fmt.Sprintf("選含%d個%s的格子", n, name.tw),

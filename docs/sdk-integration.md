@@ -6,7 +6,7 @@
 
 | 目录 | 职责 | 发布渠道 | 包名 / 模块路径 |
 |---|---|---|---|
-| `packages/browser` | `<botguard-widget>` Web Component、16 种交互题型渲染与 L4 原地二轮追问（`step_up`）、Web Worker `sha256-target-v1` / `argon2id-target-v1` 求解、环境与运动学信号采集 | npm / gateway `/sdk/v1/` | `@botguard/browser` |
+| `packages/browser` | `<botguard-widget>` Web Component、20 种交互题型渲染（含 1-Tap 直觉题与多帧精灵动画）与 L4 原地二轮追问（`step_up`）、Web Worker `sha256-target-v1` / `argon2id-target-v1` 求解、环境与运动学信号采集 | npm / gateway `/sdk/v1/` | `@botguard/browser` |
 | `packages/node` | 零运行时依赖的 Node.js / TypeScript 服务端 verify 客户端，以及同时支持 Express / Connect 与 Web Standard `Request` 的 `createGuard` | npm | `@botguard/node` |
 | `packages/python` | 零第三方依赖的 Python（`>= 3.10`，含 `py.typed`）服务端 verify 客户端与 Web 框架无关的 `Guard` | PyPI | `botguard` |
 | `packages/java` | 零第三方运行时依赖的 Java 17+（标准库 `java.net.http.HttpClient` + `javax.crypto`）服务端 verify 客户端与 `BotGuardGuard` 策略守卫 | Maven / GitHub Releases | `io.botguard:botguard-sdk`（包 `io.botguard.sdk`） |
@@ -33,7 +33,7 @@
 
 ### 浏览器组件（`packages/browser`）
 
-业务页引入 `<botguard-widget>`（通过 npm 或直接引用 gateway 托管的 `/sdk/v1/botguard.js`）并配置 `endpoint`、`app-key`、`action`；题型由服务端策略、安全等级（`standard` / `strict` / `fortress`）与实时风险决定（无感，或 16 种交互题型：滑块、无接缝三维旋转对齐、宽切缝推理拼图、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、九宫格计数、2D 空间推理、格式塔与拓扑选格、8 帧动态随机点选、三维空间推理，以及无障碍备用），`0.7.0+` 组件按响应载荷形态自动分发渲染、支持 L4 `step_up: true` 原地无缝双轮异构追问，并在 Web Worker（或严格 CSP 主线程宏任务分片回退）中并行求解 `sha256-target-v1` 或高风险内存困难的 `argon2id-target-v1`，业务页代码无需随题型修改。从 gateway `/sdk/v1/` 加载时，组件还会用每小时轮换密钥自动生成 60 秒时间窗 + `challenge_id` 绑定的 `v2` 信号封套（`signals_sealed`）。验证通过后组件写入表单的 `botguard_token` 字段；有效期以相对时长 `expires_in` 为准（旧网关回退 `expires_at`），超时可取消，模块可在 SSR / Node / JSDOM 环境安全 import 且不会误触发浏览器环境异常信号。
+业务页引入 `<botguard-widget>`（通过 npm 或直接引用 gateway 托管的 `/sdk/v1/botguard.js`）并配置 `endpoint`、`app-key`、`action`；题型由服务端策略、安全等级（`standard` / `strict` / `fortress`）与实时风险决定（无感，或 20 种交互题型：滑块、无接缝三维旋转对齐、宽切缝推理拼图、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、六宫格计数、2D 空间推理、格式塔与拓扑选格、3D 假影子立辨、高低频背景巨像跃出、V1 波纹圆环跃出、10 帧动态迷彩跃出、12 帧百叶窗狭缝透视、三维空间推理，以及无障碍备用），`0.7.0+` 组件按响应载荷形态自动分发渲染、支持 L4 `step_up: true` 原地无缝双轮异构追问，并在 Web Worker（或严格 CSP 主线程宏任务分片回退）中并行求解 `sha256-target-v1` 或高风险内存困难的 `argon2id-target-v1`，业务页代码无需随题型修改。从 gateway `/sdk/v1/` 加载时，组件还会用每小时轮换密钥自动生成 60 秒时间窗 + `challenge_id` 绑定的 `v2` 信号封套（`signals_sealed`）。验证通过后组件写入表单的 `botguard_token` 字段；有效期以相对时长 `expires_in` 为准（旧网关回退 `expires_at`），超时可取消，模块可在 SSR / Node / JSDOM 环境安全 import 且不会误触发浏览器环境异常信号。
 
 ### 服务端 SDK 统一结果分类
 

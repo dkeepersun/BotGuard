@@ -64,16 +64,21 @@ func TestGenerateSlitScan(t *testing.T) {
 
 func TestSlitScanFast(t *testing.T) {
 	r := rand.New(rand.NewPCG(17, 17))
-	start := time.Now()
-	const n = 15
-	for range n {
-		if _, err := Generate(r, imagegen.Source{}); err != nil {
-			t.Fatal(err)
+	best := time.Hour
+	for range 3 {
+		start := time.Now()
+		const n = 15
+		for range n {
+			if _, err := Generate(r, imagegen.Source{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if per := time.Since(start) / n; per < best {
+			best = per
 		}
 	}
-	per := time.Since(start) / n
-	t.Logf("slit_scan: %v per puzzle", per)
-	if per > 20*time.Millisecond && !raceEnabled {
-		t.Fatalf("slit_scan too slow: %v", per)
+	t.Logf("slit_scan: %v per puzzle", best)
+	if best > 18*time.Millisecond && !raceEnabled {
+		t.Fatalf("slit_scan too slow: %v", best)
 	}
 }

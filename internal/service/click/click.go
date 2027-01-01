@@ -335,23 +335,29 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 	if maxPerp < 0.22 && len(entry) >= 6 {
 		return true
 	}
-	if maxPerp < 0.32 && len(speeds) >= 4 {
+	meanCV := func(vs []float64) float64 {
 		mean := 0.0
-		for _, v := range speeds {
+		for _, v := range vs {
 			mean += v
 		}
-		mean /= float64(len(speeds))
-		if mean > 0 {
-			sq := 0.0
-			for _, v := range speeds {
-				diff := v - mean
-				sq += diff * diff
-			}
-			cv := math.Sqrt(sq/float64(len(speeds))) / mean
-			if cv < 0.16 {
-				return true
-			}
+		mean /= float64(len(vs))
+		if mean <= 0 {
+			return 1.0
 		}
+		sq := 0.0
+		for _, v := range vs {
+			diff := v - mean
+			sq += diff * diff
+		}
+		return math.Sqrt(sq/float64(len(vs))) / mean
+	}
+	if len(speeds) >= 4 && maxPerp < 0.32 && meanCV(speeds) < 0.16 {
+		return true
+	}
+	// Constant-speed curved synthetic Bézier flight (even with a pre-click sleep).
+	flightCount := min(len(speeds), len(entry)-1)
+	if flightCount >= 5 && meanCV(speeds[:flightCount]) < 0.08 {
+		return true
 	}
 	return false
 }

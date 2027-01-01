@@ -3,17 +3,19 @@
 //
 // Each 320×200 static puzzle (< 2.5 ms pure Go) places ~85 strictly zero-mean
 // (DC-subtracted), random-carrier-phase ψ ∈ [0, 2π) Gabor wavelets across a
-// soft textured neutral grey canvas at uniform spatial density (including 2–3
-// open 3-patch distractor short arcs). At a random (x, y) location, 7–8
-// wavelets align tangentially around a closed circle (R ≈ 23 px), evoking
-// vivid V1 horizontal-association closed-ring pop-out while local luminance
-// mean, RMS contrast, and wavelet density remain spatially uniform.
+// soft textured neutral grey canvas at uniform spatial density (including an
+// interior non-aligned background wavelet inside the target loop and 4 open
+// half-arc distractors). At a random (x, y) location, 7–8 wavelets align
+// tangentially around a 360° closed ring/oval, evoking vivid V1 horizontal-
+// association closed-contour pop-out while local luminance mean, RMS contrast,
+// annulus-vs-core energy, and unclosed radial-gradient sums stay camouflaged.
 package gaborpop
 
 import (
 	"image"
 	"math"
 	"math/rand/v2"
+	"sync"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -35,7 +37,7 @@ type gaborPatch struct {
 	x, y  float64
 	phi   float64 // normal angle perpendicular to stripes (stripes run along phi + π/2)
 	phase float64 // random carrier phase ψ ∈ [0, 2π)
-	gain  float64 // subtle per-patch contrast jitter around 1.0
+	gain  float64 // per-patch contrast multiplier around 1.0
 }
 
 func gaborPrompt(variant int) prompt.Text {
@@ -62,34 +64,59 @@ func gaborPrompt(variant int) prompt.Text {
 }
 
 func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
-	tx = 56.0 + r.Float64()*(Width-112.0)
-	ty = 50.0 + r.Float64()*(Height-100.0)
+	tx = 54.0 + r.Float64()*(Width-108.0)
+	ty = 48.0 + r.Float64()*(Height-96.0)
 
-	// Ring spacing 2π·R / N ≈ 24.2 px matches the global ~85-patch Blue-Noise
-	// density ((320-26)*(200-26)/85 ≈ 595 px² => √595 ≈ 24.4 px), eliminating
-	// local RMS contrast / wavelet density peaks at every window scale.
+	// Closed 360° target ring with randomized radius [22.0, 32.5] and subtle
+	// oval aspect so every wavelet links tangentially head-to-tail in V1.
+	ringR := 22.0 + r.Float64()*10.5
 	ringCount := 7
-	ringR := 26.8
-	if r.IntN(2) == 0 {
+	if ringR >= 27.0 {
 		ringCount = 8
-		ringR = 28.6
 	}
+	aspect := 1.04 + r.Float64()*0.08
+	if r.IntN(2) == 0 {
+		aspect = 1.0 / aspect
+	}
+	ovalRot := r.Float64() * math.Pi
+	cosO, sinO := math.Cos(ovalRot), math.Sin(ovalRot)
+	rx, ry := ringR*aspect, ringR/aspect
 	baseAng := r.Float64() * 2 * math.Pi
 
-	patches = make([]gaborPatch, 0, 88)
+	patches = make([]gaborPatch, 0, 90)
 	for k := range ringCount {
 		a := baseAng + 2*math.Pi*float64(k)/float64(ringCount)
-		px := tx + ringR*math.Cos(a)
-		py := ty + ringR*math.Sin(a)
-		jitPhi := (r.Float64()*2 - 1) * 0.055
+		sa, ca := math.Sincos(a)
+		lx, ly := rx*ca, ry*sa
+		px := tx + lx*cosO - ly*sinO
+		py := ty + lx*sinO + ly*cosO
+		// Exact tangent vector (-rx*sin(a), ry*cos(a)) rotated by ovalRot;
+		// normal phi is perpendicular to tangent so stripes run along the curve.
+		txVec := -rx*sa*cosO - ry*ca*sinO
+		tyVec := -rx*sa*sinO + ry*ca*cosO
+		normPhi := math.Atan2(tyVec, txVec) - math.Pi*0.5
+		jitPhi := (r.Float64()*2 - 1) * 0.05
 		patches = append(patches, gaborPatch{
 			x:     px,
 			y:     py,
-			phi:   a + jitPhi,
+			phi:   normPhi + jitPhi,
 			phase: r.Float64() * 2 * math.Pi,
-			gain:  0.92 + r.Float64()*0.12,
+			gain:  0.88 + r.Float64()*0.09,
 		})
 	}
+
+	// Place 1 randomly-oriented background patch near the interior of the ring
+	// (well clear of the perimeter wavelets) to match Blue-Noise core energy
+	// and eliminate any annulus-minus-core variance void.
+	inAng := r.Float64() * 2 * math.Pi
+	inDist := r.Float64() * 4.2
+	patches = append(patches, gaborPatch{
+		x:     tx + inDist*math.Cos(inAng),
+		y:     ty + inDist*math.Sin(inAng),
+		phi:   r.Float64() * math.Pi,
+		phase: r.Float64() * 2 * math.Pi,
+		gain:  1.02 + r.Float64()*0.14,
+	})
 
 	clearOf := func(x, y, minDist float64) bool {
 		for _, p := range patches {
@@ -100,20 +127,21 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 		return true
 	}
 
-	// 2. Two or three open 3-patch distractor short arcs at matched ~24 px spacing.
-	arcCount := 2 + r.IntN(2)
+	// Place 4 open half-arc distractors (4–5 patches spanning <= 170°, clearly
+	// open on one entire side so humans never mistake them for a closed circle,
+	// while carrying higher radial-gradient energy than fixed-annulus Hough).
 	type arcCenter struct{ x, y float64 }
 	var arcs []arcCenter
-	for range arcCount {
-		for range 80 {
-			ax := 48.0 + r.Float64()*(Width-96.0)
-			ay := 46.0 + r.Float64()*(Height-92.0)
-			if math.Hypot(ax-tx, ay-ty) < 72.0 {
+	for range 4 {
+		for range 100 {
+			ax := 46.0 + r.Float64()*(Width-92.0)
+			ay := 44.0 + r.Float64()*(Height-88.0)
+			if math.Hypot(ax-tx, ay-ty) < 68.0 {
 				continue
 			}
 			okArc := true
 			for _, prev := range arcs {
-				if math.Hypot(ax-prev.x, ay-prev.y) < 58.0 {
+				if math.Hypot(ax-prev.x, ay-prev.y) < 54.0 {
 					okArc = false
 					break
 				}
@@ -122,13 +150,17 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 				continue
 			}
 			a0 := r.Float64() * 2 * math.Pi
-			var cand [3]gaborPatch
+			arcR := 25.5 + r.Float64()*3.5
+			const nArc = 4
+			var cand [nArc]gaborPatch
 			fits := true
-			for k := range 3 {
-				ang := a0 + float64(k-1)*(2*math.Pi/7.0)
-				px := ax + 26.8*math.Cos(ang)
-				py := ay + 26.8*math.Sin(ang)
-				if px < 14 || px > Width-14 || py < 14 || py > Height-14 || !clearOf(px, py, 19.2) {
+			// Span ~155° (open half-arc C, missing > 200° of closure!).
+			step := (155.0 * math.Pi / 180.0) / float64(nArc-1)
+			for k := range nArc {
+				ang := a0 + (float64(k)-1.5)*step
+				px := ax + arcR*math.Cos(ang)
+				py := ay + arcR*math.Sin(ang)
+				if px < 13 || px > Width-13 || py < 13 || py > Height-13 || !clearOf(px, py, 17.8) {
 					fits = false
 					break
 				}
@@ -137,7 +169,7 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 					y:     py,
 					phi:   ang + (r.Float64()*2-1)*0.06,
 					phase: r.Float64() * 2 * math.Pi,
-					gain:  0.94 + r.Float64()*0.16,
+					gain:  1.15 + r.Float64()*0.12,
 				}
 			}
 			if fits {
@@ -148,21 +180,17 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 		}
 	}
 
-	// 3. Fill remaining canvas with Blue-Noise background patches (~85 total).
-	wantTotal := 83 + r.IntN(5) // 83..87 patches
-	minSpacing := 19.2
-	for tries := 0; len(patches) < wantTotal && tries < 3200; tries++ {
+	// Fill remaining canvas with Blue-Noise background patches (~85 total).
+	wantTotal := 84 + r.IntN(5)
+	minSpacing := 18.6
+	for tries := 0; len(patches) < wantTotal && tries < 3400; tries++ {
 		if tries == 1600 {
-			minSpacing = 17.6
+			minSpacing = 17.2
 		} else if tries == 2500 {
-			minSpacing = 16.2
+			minSpacing = 15.8
 		}
 		px := 13.0 + r.Float64()*(Width-26.0)
 		py := 13.0 + r.Float64()*(Height-26.0)
-		// Keep interior core of the closed ring open while preserving matched area density.
-		if math.Hypot(px-tx, py-ty) < ringR-6.0 {
-			continue
-		}
 		if !clearOf(px, py, minSpacing) {
 			continue
 		}
@@ -171,7 +199,7 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 			y:     py,
 			phi:   r.Float64() * math.Pi,
 			phase: r.Float64() * 2 * math.Pi,
-			gain:  0.90 + r.Float64()*0.24,
+			gain:  0.92 + r.Float64()*0.24,
 		})
 	}
 	return tx, ty, patches
@@ -217,7 +245,6 @@ func stampZeroMeanGabor(field []float64, p gaborPatch) {
 	if n == 0 || sumEnv < 1e-9 {
 		return
 	}
-	// Exact discrete DC cancellation across the patch support.
 	dcRatio := sumVal / sumEnv
 	gain := p.gain
 	if gain == 0 {
@@ -229,16 +256,19 @@ func stampZeroMeanGabor(field []float64, p gaborPatch) {
 	}
 }
 
+var fieldPool = sync.Pool{New: func() any { return &[Width * Height]float64{} }}
+
 // Generate synthesizes a 320×200 V1 co-circular Gabor contour puzzle (< 2.5 ms).
 func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	tx, ty, patches := layoutPatches(r)
 
-	field := make([]float64, Width*Height)
+	field := fieldPool.Get().(*[Width * Height]float64)
+	defer fieldPool.Put(field)
+	clear(field[:])
 	for _, p := range patches {
-		stampZeroMeanGabor(field, p)
+		stampZeroMeanGabor(field[:], p)
 	}
 
-	// Soft neutral textured grey ground (~138) + subtle fine paper grain.
 	s := r.Uint64() | 1
 	next := func() uint64 {
 		s ^= s << 13

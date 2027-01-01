@@ -311,6 +311,20 @@ func TestThreeClickFalsePositiveReliefAndOneTapClosure(t *testing.T) {
 		t.Error("corner micro-wiggle + teleport jump to 1-tap target not flagged FittsSuspicious")
 	}
 
+	// Curved constant-speed synthetic Bézier tween into 1-tap target: flagged!
+	var uniformArc [][3]float64
+	for i := 0; i < 7; i++ {
+		u := float64(i) / 7.0
+		uniformArc = append(uniformArc, [3]float64{
+			860 + u*280,
+			20 + 142*u,
+			25 + 78*u + math.Sin(u*math.Pi)*8.5,
+		})
+	}
+	if !FittsSuspicious(oneClick, uniformArc, "mouse") {
+		t.Error("constant-speed curved synthetic Bézier into 1-tap target not flagged FittsSuspicious")
+	}
+
 	// Single-element dwell_ms validation works on 1-tap.
 	if !DwellSuspicious([]float64{2.5}) {
 		t.Error("1-tap sub-6ms synthetic dwell not flagged DwellSuspicious")

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Every question names a unique shape whose neighbour in that direction is
@@ -62,14 +63,17 @@ func TestGenerate(t *testing.T) {
 				t.Fatalf("seed %d: English prompt %q contains Han", seed, p.Prompts[prompt.En])
 			}
 		}
+		if utf8.RuneCountInString(p.Prompt) > 11 {
+			t.Fatalf("seed %d: spatial prompt %q exceeds 11 runes (%d)", seed, p.Prompt, utf8.RuneCountInString(p.Prompt))
+		}
 		switch {
 		case strings.HasPrefix(p.Prompt, "点：") && strings.Contains(p.Prompt, "→"):
 			variants["v0"] = true
 		case strings.HasPrefix(p.Prompt, "先") && strings.Contains(p.Prompt, "→再"):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "按序：") && strings.Contains(p.Prompt, "→"):
+		case strings.HasPrefix(p.Prompt, "按序") && strings.Contains(p.Prompt, "→"):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "依次：") && strings.Contains(p.Prompt, "→"):
+		case strings.HasPrefix(p.Prompt, "依次") && strings.Contains(p.Prompt, "→"):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", seed, p.Prompt)
