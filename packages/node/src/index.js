@@ -1,4 +1,6 @@
-export {
+'use strict';
+
+const {
   ACTION_PATTERN,
   APP_KEY_PATTERN,
   Client,
@@ -13,9 +15,9 @@ export {
   TOKEN_PATTERN,
   isValidClientIp,
   parseRetryAfter,
-} from './client.js';
+} = require('./client.js');
 
-export {
+const {
   BotGuardError,
   CallerError,
   ProtocolError,
@@ -23,9 +25,9 @@ export {
   isCallerError,
   isProtocolError,
   isUnknownResultError,
-} from './errors.js';
+} = require('./errors.js');
 
-export {
+const {
   DEFAULT_TOKEN_FIELD,
   TOKEN_HEADER,
   createGuard,
@@ -34,9 +36,9 @@ export {
   originAllowed,
   rejectResponse,
   validOriginPattern,
-} from './guard.js';
+} = require('./guard.js');
 
-export {
+const {
   KIND_FALLBACK,
   REASON_ACTION_MISMATCH,
   REASON_APP_MISMATCH,
@@ -55,11 +57,65 @@ export {
   VerifyResult,
   isStepUp,
   newRequestId,
-} from './result.js';
+} = require('./result.js');
 
-export {
+const {
   INTENT_HASH_PATTERN,
   MAX_INTENT_SUBJECT_BYTES,
   Signer,
   hashIntent,
-} from './signer.js';
+} = require('./signer.js');
+
+module.exports = {
+  ACTION_PATTERN,
+  APP_KEY_PATTERN,
+  BotGuardError,
+  CallerError,
+  Client,
+  DEFAULT_INTENT_TTL_SECONDS,
+  DEFAULT_TIMEOUT_MS,
+  DEFAULT_TOKEN_FIELD,
+  INTENT_HASH_PATTERN,
+  KIND_FALLBACK,
+  MAX_INTENT_SUBJECT_BYTES,
+  MAX_INTENT_TTL_SECONDS,
+  MAX_RESPONSE_BYTES,
+  MIN_INTENT_TTL_SECONDS,
+  MIN_TIMEOUT_MS,
+  ProtocolError,
+  REASON_ACTION_MISMATCH,
+  REASON_APP_MISMATCH,
+  REASON_INTENT_MISMATCH,
+  REASON_IP_CHANGED,
+  REASON_ORIGIN_NOT_ALLOWED,
+  REASON_TOKEN_CONSUMED,
+  REASON_TOKEN_EXPIRED,
+  REASON_TOKEN_INVALID,
+  REASON_VERIFY_IP_CHANGED,
+  REQUEST_ID_PATTERN,
+  RISK_CAPACITY_DEGRADED,
+  RISK_HIGH,
+  SECRET_ID_PATTERN,
+  STEP_UP_DEGRADED,
+  STEP_UP_FALLBACK,
+  STEP_UP_HIGH_RISK,
+  Signer,
+  TOKEN_HEADER,
+  TOKEN_PATTERN,
+  UnknownResultError,
+  VerifyResult,
+  createGuard,
+  errorResponse,
+  hashIntent,
+  isCallerError,
+  isProtocolError,
+  isStepUp,
+  isUnknownResultError,
+  isValidClientIp,
+  newRequestId,
+  normalizeClientIp,
+  originAllowed,
+  parseRetryAfter,
+  rejectResponse,
+  validOriginPattern,
+};

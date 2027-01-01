@@ -1,8 +1,10 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { CallerError } from './errors.js';
+'use strict';
 
-export const MAX_INTENT_SUBJECT_BYTES = 512;
-export const INTENT_HASH_PATTERN = /^[0-9a-f]{64}$/;
+const { createHash, createHmac, randomBytes, timingSafeEqual } = require('node:crypto');
+const { CallerError } = require('./errors.js');
+
+const MAX_INTENT_SUBJECT_BYTES = 512;
+const INTENT_HASH_PATTERN = /^[0-9a-f]{64}$/;
 
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -15,7 +17,7 @@ const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF
  * @param {string} subject
  * @returns {string}
  */
-export function hashIntent(subject) {
+function hashIntent(subject) {
   if (typeof subject !== 'string' || subject.length === 0 || LONE_SURROGATE_RE.test(subject)) {
     throw new CallerError('BotGuard intent subject 格式错误：应为 1–512 字节的合法 UTF-8 字符串', {
       status: 0,
@@ -36,7 +38,7 @@ export function hashIntent(subject) {
  * BG1-HMAC-SHA256 request signing over exact UTF-8 request body bytes.
  * Matches internal/service/signature and api/fixtures/hmac-signature-v1.json.
  */
-export class Signer {
+class Signer {
   static SCHEME = 'BG1-HMAC-SHA256';
   static VERIFY_PATH = '/v1/verify';
   static INTENT_SCHEME = 'BG1-INTENT-HMAC-SHA256';
@@ -142,3 +144,10 @@ export class Signer {
     };
   }
 }
+
+module.exports = {
+  MAX_INTENT_SUBJECT_BYTES,
+  INTENT_HASH_PATTERN,
+  hashIntent,
+  Signer,
+};

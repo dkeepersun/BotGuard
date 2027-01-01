@@ -1,7 +1,9 @@
+'use strict';
+
 /**
  * Base class of every SDK error; none of them means "verification passed".
  */
-export class BotGuardError extends Error {
+class BotGuardError extends Error {
   /**
    * @param {string} message
    * @param {{ status?: number, code?: string | null, requestId?: string | null, cause?: unknown }} [options]
@@ -31,7 +33,7 @@ export class BotGuardError extends Error {
  * clock skew, disabled app, idempotency conflict, redirect, wrong endpoint).
  * Retrying the same request cannot succeed; alert operators.
  */
-export class CallerError extends BotGuardError {}
+class CallerError extends BotGuardError {}
 
 /**
  * Unknown verification outcome: 429, 5xx, network failure, timeout, or a
@@ -39,7 +41,7 @@ export class CallerError extends BotGuardError {}
  * the token, so do not run the business operation; retry with the same
  * requestId if appropriate.
  */
-export class UnknownResultError extends BotGuardError {
+class UnknownResultError extends BotGuardError {
   /**
    * @param {string} message
    * @param {{ status?: number, code?: string | null, requestId?: string | null, retryAfter?: number | null, protocol?: boolean, cause?: unknown }} [options]
@@ -56,7 +58,7 @@ export class UnknownResultError extends BotGuardError {
  * for a different appKey or action, body over 64 KiB, or unexpected 2xx).
  * Treated as an UnknownResultError with protocol=true and never retried.
  */
-export class ProtocolError extends UnknownResultError {
+class ProtocolError extends UnknownResultError {
   /**
    * @param {string} message
    * @param {{ status?: number, code?: string | null, requestId?: string | null, cause?: unknown }} [options]
@@ -70,7 +72,7 @@ export class ProtocolError extends UnknownResultError {
  * @param {unknown} err
  * @returns {err is CallerError}
  */
-export function isCallerError(err) {
+function isCallerError(err) {
   return err instanceof CallerError;
 }
 
@@ -78,7 +80,7 @@ export function isCallerError(err) {
  * @param {unknown} err
  * @returns {err is UnknownResultError}
  */
-export function isUnknownResultError(err) {
+function isUnknownResultError(err) {
   return err instanceof UnknownResultError;
 }
 
@@ -86,6 +88,16 @@ export function isUnknownResultError(err) {
  * @param {unknown} err
  * @returns {err is ProtocolError}
  */
-export function isProtocolError(err) {
+function isProtocolError(err) {
   return err instanceof ProtocolError;
 }
+
+module.exports = {
+  BotGuardError,
+  CallerError,
+  UnknownResultError,
+  ProtocolError,
+  isCallerError,
+  isUnknownResultError,
+  isProtocolError,
+};

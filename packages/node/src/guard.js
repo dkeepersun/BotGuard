@@ -1,12 +1,14 @@
-import { isIP } from 'node:net';
-import {
+'use strict';
+
+const { isIP } = require('node:net');
+const {
   ACTION_PATTERN,
   APP_KEY_PATTERN,
   Client,
   isValidClientIp,
-} from './client.js';
-import { CallerError, UnknownResultError } from './errors.js';
-import {
+} = require('./client.js');
+const { CallerError, UnknownResultError } = require('./errors.js');
+const {
   REASON_ORIGIN_NOT_ALLOWED,
   REASON_VERIFY_IP_CHANGED,
   STEP_UP_DEGRADED,
@@ -15,10 +17,10 @@ import {
   VerifyResult,
   isStepUp,
   newRequestId,
-} from './result.js';
+} = require('./result.js');
 
-export const DEFAULT_TOKEN_FIELD = 'botguard_token';
-export const TOKEN_HEADER = 'X-BotGuard-Token';
+const DEFAULT_TOKEN_FIELD = 'botguard_token';
+const TOKEN_HEADER = 'X-BotGuard-Token';
 
 /**
  * Validates a normalized (lowercase, no trailing slash) origin allowlist entry:
@@ -27,7 +29,7 @@ export const TOKEN_HEADER = 'X-BotGuard-Token';
  * @param {string} pattern
  * @returns {boolean}
  */
-export function validOriginPattern(pattern) {
+function validOriginPattern(pattern) {
   if (typeof pattern !== 'string' || pattern === '') {
     return false;
   }
@@ -66,7 +68,7 @@ export function validOriginPattern(pattern) {
  * @param {string | null | undefined} origin
  * @returns {boolean}
  */
-export function originAllowed(patterns, origin) {
+function originAllowed(patterns, origin) {
   if (typeof origin !== 'string' || origin === '') {
     return false;
   }
@@ -100,7 +102,7 @@ export function originAllowed(patterns, origin) {
  * @param {unknown} raw
  * @returns {string}
  */
-export function normalizeClientIp(raw) {
+function normalizeClientIp(raw) {
   if (typeof raw !== 'string') {
     return '';
   }
@@ -139,7 +141,7 @@ export function normalizeClientIp(raw) {
  * @param {VerifyResult} result
  * @returns {{ status: number, body: { code: string, reason: string | null, message: string } }}
  */
-export function rejectResponse(result) {
+function rejectResponse(result) {
   if (isStepUp(result.reason)) {
     return {
       status: 403,
@@ -166,7 +168,7 @@ export function rejectResponse(result) {
  * @param {unknown} err
  * @returns {{ status: number, body: { code: string, message: string }, retryAfter: number | null }}
  */
-export function errorResponse(err) {
+function errorResponse(err) {
   if (err instanceof UnknownResultError) {
     return {
       status: 503,
@@ -329,7 +331,7 @@ function sendJsonResponse(res, status, body, headers = {}) {
    *   logger?: { error?: (...args: any[]) => void } | null
    * }} [options]
  */
-export function createGuard(client, action, options = {}) {
+function createGuard(client, action, options = {}) {
   if (!client || typeof client.verify !== 'function') {
     throw new TypeError('botguard: createGuard 需要有效的 Client 实例');
   }
@@ -494,3 +496,14 @@ export function createGuard(client, action, options = {}) {
   guard.middleware = middleware;
   return guard;
 }
+
+module.exports = {
+  DEFAULT_TOKEN_FIELD,
+  TOKEN_HEADER,
+  validOriginPattern,
+  originAllowed,
+  normalizeClientIp,
+  rejectResponse,
+  errorResponse,
+  createGuard,
+};

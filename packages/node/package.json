@@ -2,7 +2,7 @@
   "name": "@botguard/node",
   "version": "0.1.0",
   "description": "Official zero-dependency Node.js and TypeScript server SDK for BotGuard (/v1/verify with BG1-HMAC-SHA256 signing, step-up checks, and Web/Express middleware)",
-  "type": "module",
+  "type": "commonjs",
   "license": "MIT",
   "keywords": [
     "botguard",
@@ -31,7 +31,8 @@
   "exports": {
     ".": {
       "types": "./src/index.d.ts",
-      "import": "./src/index.js",
+      "import": "./src/index.mjs",
+      "require": "./src/index.js",
       "default": "./src/index.js"
     }
   },

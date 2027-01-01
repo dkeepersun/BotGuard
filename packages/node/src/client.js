@@ -1,21 +1,23 @@
-import { isIP } from 'node:net';
-import { inspect } from 'node:util';
-import { CallerError, ProtocolError, UnknownResultError } from './errors.js';
-import { VerifyResult, newRequestId } from './result.js';
-import { INTENT_HASH_PATTERN, MAX_INTENT_SUBJECT_BYTES, Signer, hashIntent } from './signer.js';
+'use strict';
 
-export const DEFAULT_TIMEOUT_MS = 3000;
-export const MIN_TIMEOUT_MS = 50;
-export const MAX_RESPONSE_BYTES = 64 * 1024;
-export const DEFAULT_INTENT_TTL_SECONDS = 300;
-export const MIN_INTENT_TTL_SECONDS = 1;
-export const MAX_INTENT_TTL_SECONDS = 86400;
+const { isIP } = require('node:net');
+const { inspect } = require('node:util');
+const { CallerError, ProtocolError, UnknownResultError } = require('./errors.js');
+const { VerifyResult, newRequestId } = require('./result.js');
+const { INTENT_HASH_PATTERN, MAX_INTENT_SUBJECT_BYTES, Signer, hashIntent } = require('./signer.js');
 
-export const APP_KEY_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
-export const SECRET_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
-export const ACTION_PATTERN = /^[a-z0-9_]{1,32}$/;
-export const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-export const TOKEN_PATTERN = /^[A-Za-z0-9._-]{1,256}$/;
+const DEFAULT_TIMEOUT_MS = 3000;
+const MIN_TIMEOUT_MS = 50;
+const MAX_RESPONSE_BYTES = 64 * 1024;
+const DEFAULT_INTENT_TTL_SECONDS = 300;
+const MIN_INTENT_TTL_SECONDS = 1;
+const MAX_INTENT_TTL_SECONDS = 86400;
+
+const APP_KEY_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+const SECRET_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+const ACTION_PATTERN = /^[a-z0-9_]{1,32}$/;
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const TOKEN_PATTERN = /^[A-Za-z0-9._-]{1,256}$/;
 
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -39,7 +41,7 @@ function clampTimeout(timeout) {
  * @param {unknown} value
  * @returns {boolean}
  */
-export function isValidClientIp(value) {
+function isValidClientIp(value) {
   if (typeof value !== 'string' || value.length === 0 || value.length > 64) {
     return false;
   }
@@ -57,7 +59,7 @@ export function isValidClientIp(value) {
  * @param {number} nowMs
  * @returns {number | null}
  */
-export function parseRetryAfter(header, nowMs) {
+function parseRetryAfter(header, nowMs) {
   if (typeof header !== 'string') {
     return null;
   }
@@ -130,7 +132,7 @@ async function readBoundedBody(resp) {
 /**
  * Server-side BotGuard verification client (/v1/verify).
  */
-export class Client {
+class Client {
   static hashIntent = hashIntent;
 
   /** @type {Buffer} */
@@ -612,3 +614,20 @@ export class Client {
     return `Client { url: '${this.url}', secretId: '${this.secretId}', secretKey: '[REDACTED]', appKey: ${this.appKey === null ? 'null' : `'${this.appKey}'`} }`;
   }
 }
+
+module.exports = {
+  DEFAULT_TIMEOUT_MS,
+  MIN_TIMEOUT_MS,
+  MAX_RESPONSE_BYTES,
+  DEFAULT_INTENT_TTL_SECONDS,
+  MIN_INTENT_TTL_SECONDS,
+  MAX_INTENT_TTL_SECONDS,
+  APP_KEY_PATTERN,
+  SECRET_ID_PATTERN,
+  ACTION_PATTERN,
+  REQUEST_ID_PATTERN,
+  TOKEN_PATTERN,
+  isValidClientIp,
+  parseRetryAfter,
+  Client,
+};

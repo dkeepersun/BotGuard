@@ -1,30 +1,32 @@
-import { randomUUID } from 'node:crypto';
+'use strict';
 
-export const REASON_TOKEN_INVALID = 'TOKEN_INVALID';
-export const REASON_TOKEN_EXPIRED = 'TOKEN_EXPIRED';
-export const REASON_TOKEN_CONSUMED = 'TOKEN_CONSUMED';
-export const REASON_APP_MISMATCH = 'APP_MISMATCH';
-export const REASON_ACTION_MISMATCH = 'ACTION_MISMATCH';
-export const REASON_ORIGIN_NOT_ALLOWED = 'ORIGIN_NOT_ALLOWED';
-export const REASON_INTENT_MISMATCH = 'INTENT_MISMATCH';
+const { randomUUID } = require('node:crypto');
 
-export const STEP_UP_FALLBACK = 'STEP_UP_FALLBACK';
-export const STEP_UP_DEGRADED = 'STEP_UP_DEGRADED';
-export const STEP_UP_HIGH_RISK = 'STEP_UP_HIGH_RISK';
+const REASON_TOKEN_INVALID = 'TOKEN_INVALID';
+const REASON_TOKEN_EXPIRED = 'TOKEN_EXPIRED';
+const REASON_TOKEN_CONSUMED = 'TOKEN_CONSUMED';
+const REASON_APP_MISMATCH = 'APP_MISMATCH';
+const REASON_ACTION_MISMATCH = 'ACTION_MISMATCH';
+const REASON_ORIGIN_NOT_ALLOWED = 'ORIGIN_NOT_ALLOWED';
+const REASON_INTENT_MISMATCH = 'INTENT_MISMATCH';
 
-export const REASON_IP_CHANGED = 'IP_CHANGED';
-export const REASON_VERIFY_IP_CHANGED = 'VERIFY_IP_CHANGED';
+const STEP_UP_FALLBACK = 'STEP_UP_FALLBACK';
+const STEP_UP_DEGRADED = 'STEP_UP_DEGRADED';
+const STEP_UP_HIGH_RISK = 'STEP_UP_HIGH_RISK';
 
-export const KIND_FALLBACK = 'fallback';
-export const RISK_HIGH = 'high';
-export const RISK_CAPACITY_DEGRADED = 'CAPACITY_DEGRADED';
+const REASON_IP_CHANGED = 'IP_CHANGED';
+const REASON_VERIFY_IP_CHANGED = 'VERIFY_IP_CHANGED';
+
+const KIND_FALLBACK = 'fallback';
+const RISK_HIGH = 'high';
+const RISK_CAPACITY_DEGRADED = 'CAPACITY_DEGRADED';
 
 /**
  * Generates a cryptographically random UUID v4 suitable for request_id.
  *
  * @returns {string}
  */
-export function newRequestId() {
+function newRequestId() {
   return randomUUID();
 }
 
@@ -34,7 +36,7 @@ export function newRequestId() {
  * @param {string | null | undefined} reason
  * @returns {boolean}
  */
-export function isStepUp(reason) {
+function isStepUp(reason) {
   return (
     reason === STEP_UP_FALLBACK ||
     reason === STEP_UP_DEGRADED ||
@@ -48,7 +50,7 @@ export function isStepUp(reason) {
  * UnknownResultError instead, so misconfiguration never masquerades as a user
  * failing the captcha.
  */
-export class VerifyResult {
+class VerifyResult {
   static TOKEN_INVALID = REASON_TOKEN_INVALID;
   static TOKEN_EXPIRED = REASON_TOKEN_EXPIRED;
   static TOKEN_CONSUMED = REASON_TOKEN_CONSUMED;
@@ -203,3 +205,24 @@ export class VerifyResult {
     };
   }
 }
+
+module.exports = {
+  REASON_TOKEN_INVALID,
+  REASON_TOKEN_EXPIRED,
+  REASON_TOKEN_CONSUMED,
+  REASON_APP_MISMATCH,
+  REASON_ACTION_MISMATCH,
+  REASON_ORIGIN_NOT_ALLOWED,
+  REASON_INTENT_MISMATCH,
+  STEP_UP_FALLBACK,
+  STEP_UP_DEGRADED,
+  STEP_UP_HIGH_RISK,
+  REASON_IP_CHANGED,
+  REASON_VERIFY_IP_CHANGED,
+  KIND_FALLBACK,
+  RISK_HIGH,
+  RISK_CAPACITY_DEGRADED,
+  newRequestId,
+  isStepUp,
+  VerifyResult,
+};

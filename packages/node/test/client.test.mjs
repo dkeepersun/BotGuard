@@ -161,13 +161,18 @@ test('Signer matches api/fixtures/hmac-signature-v1.json and constant-time verif
   assert.match(nonce, /^[A-Za-z0-9_-]{32}$/);
 });
 
-test('CommonJS require interoperability shares module singletons', () => {
+test('CommonJS require interoperability shares module singletons', async () => {
   const require = createRequire(import.meta.url);
   const cjs = require('../src/index.js');
+  const pkgCjs = require('@botguard/node');
+  const pkgEsm = await import('@botguard/node');
   assert.equal(cjs.Client, Client);
   assert.equal(cjs.CallerError, CallerError);
   assert.equal(cjs.VerifyResult, VerifyResult);
   assert.equal(cjs.createGuard, createGuard);
+  assert.equal(pkgCjs.Client, Client);
+  assert.equal(pkgEsm.Client, Client);
+  assert.equal(pkgEsm.CallerError, CallerError);
 });
 
 test('Client verify pass, older gateway response, and rejected reasons', async (t) => {
