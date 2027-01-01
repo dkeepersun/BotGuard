@@ -27,118 +27,25 @@
 
 另外，不想用 npm 的页面可以直接引用 gateway 托管的脚本，和易盾的 `load.min.js` 一样：`<script src="https://你的gateway/sdk/v1/load.js">`。
 
-## 当前状态（2026-12-30）
+## 当前状态（2027-01-01）
 
 许可证均为 MIT。
 
 | 内容 | 最新版本 | 说明 |
 |---|---|---|
-| 服务端 | v0.8.2 | GitHub Releases、GHCR 镜像（`0.8.2`、`0.8`、`latest` 指向同一摘要）、APT/YUM 软件源都已发布（用 `publish` 工作流发版，标签在 `dee19fc` 上），构建来源证明可用 `gh attestation verify` 核对；在全新的 Debian 12 和 Rocky 9 容器里从软件源安装通过。升级和备份的可靠性：升级前自动备份、升级后确认就绪、未完成的升级可以接着做、备份与恢复命令（#52）。没有新迁移。升级注意事项见 [deploy.md](deploy.md)“从 v0.8.1 升级到 v0.8.2”：这一次只有 deb/rpm 会自动备份，发布包、源码和 Docker 部署要先手动备份（Release 说明里已补上）。**Docker 退回旧版本未经验证**，rpm 的升级只在本机测过，不在 CI 里。v0.8.1（标签在 `a848305` 上）：修复版，没有新迁移（#50），升级注意事项见 [deploy.md](deploy.md)“从 v0.8.0 升级到 v0.8.1”。触屏误拒的修复已在 v0.9.0 / 0.6.0 完成局域网 HTTPS H5 与 11 题型触屏验收。v0.8.0（标签在 `017cd61` 上）：事件入库与检索、风险信号页（迁移 0010）；收紧三处验证规则（#48）。升级注意事项见 [deploy.md](deploy.md)“从 v0.7.x 升级到 v0.8.0”。v0.7.1（标签在 `591c7d2` 上）：gateway 托管的组件升级到 0.5.0，支持触发式 `float`、嵌入式 `inline`；签发请求的 `signals.activation: "auto"`（嵌入式自动开始）不计点击规则，但低风险也出交互题（#46）。没有新迁移。v0.7.0（标签在 `2815013` 上）：照片背景与按应用上传（#39，迁移 0008）；题面样式：毛玻璃缺口、立体/空心文字、半透明图标（#40）；多语言、`GET /v1/ui` 与后台「外观与文案」（#41，迁移 0009）；风险信号 `CDP`、`NATIVE_TAMPERED`、`TRAJECTORY_SMOOTH` 和应用级被刷模式（#42）；组件加固评估文档（#43）。Release 说明里补了升级注意事项。v0.6.1（标签在 `0accc16` 上）：修复升级后控制台误报“gateway 版本不一致”：管理后台启动后还没上报的 gateway 显示为“等待上报”（#36）；测速测试改为取多批中最快一批，避免 CI 偶发失败（#37）。没有新迁移。v0.6.0（标签在 `401fba6` 上）：管理后台新版本提示与一键升级（#27–#29）；背景图改为多层随机组合，点选题加干扰笔画与成图扰动（#30）；新题型时钟读数 `clock`、九宫格计数 `grid_count`、镜像辨别 `mirror`（#31、#32）；新建 action 默认不勾这三种题型，后台统计并提醒仍在使用的 0.3.0 之前的浏览器组件（#33）。没有新迁移。v0.5.0：安全修复第二批：风险评分加入服务端观察（签发与解题的网络、时间、指针类型，按网段计数）、按网段限流与连续失败封禁、滑块同形状干扰缺口、管理后台会话记录签名、Redis 密码（`BOTGUARD_REDIS_PASSWORD`），`SOLVE_TOO_FAST` 不再把副本间的时钟偏差算进去。没有新迁移。v0.4.0：安全修复第一批（管理后台 XSS、登录跳转与锁定、高风险不给 fallback、图片题按 IP 段限额与降级工作量下限、页面指定题型改为 action 开关，默认关闭，迁移 0007）、运行监控页和 Prometheus 指标 |
-| `@botguard/browser` | 0.5.1 | 答错后自动换题时沿用上一次的触屏输入，手机点选不再被误拒（已在 v0.9.0 / 0.6.0 完成局域网 HTTPS H5 与 11 题型触屏验收）。标签在 `a848305` 上，2026-12-30 由 release-browser 工作流暂存，批准后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`ce3f4174…`），GitHub Release 以 `--latest=false` 发布。0.5.0：新增展示形式 `mode="float"`（触发式）、`mode="inline"`（嵌入式），`mode` 属性可在运行中切换；嵌入式和触发式的拼图过期前自动换新。2026-10-29 由 release-browser 工作流暂存，在 npmjs.com 批准后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`a4a21dfe…`），GitHub Release 以 `--latest=false` 发布。0.4.0：新增 `lang`、`theme`、`radius`、`texts`，加载时读取后台外观；风险信号新增 `cdp`、`native_tampered`。2026-10-29 由 release-browser 工作流暂存，在 npmjs.com 的 Staged Packages 页面批准（需要安全密钥二次验证）后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`3e8dc6fc…`），GitHub Release 以 `--latest=false` 发布。0.3.0：支持 `clock`、`grid_count`、`mirror`，签发请求带 `widget` 版本号。npm 安装的旧组件不能显示这三种新题型，见 `docs/challenge-catalog.md` §7.5。0.2.1 起都走这套流程；0.1.0、0.2.0 是在本机手动发布的，没有 provenance |
-| `botguard/php-sdk` | 0.1.2 | 新增 `$result->stepUp()`，标签在 `a848305` 上，已同步到镜像仓库。0.1.1：`VerifyResult` 新增 `origin`。v0.6.0 新增的题型只是新的 `challengeKind` 取值，不需要发新版 |
-| `botguard/laravel` | 0.4.0 | `<x-botguard>` 的 `mode` 支持 `float`、`inline`（需要服务端 v0.7.1 托管的组件），标签在 `591c7d2` 上，已同步到镜像仓库。0.3.0：新增来源白名单 `botguard.origins`（应用的允许来源用了通配或 `*` 时，只放行自己页面上拿到的 token）；依赖提到 `botguard/php-sdk: ^0.1.1`（`origin` 字段从 0.1.1 开始才有）。0.2.0：默认拒绝需要额外验证的 token（fallback、容量降级、高风险），可用 `accept` 配置放开 |
-| Go SDK 核心包 | v0.3.0 | 标签在 `d1fbb28` 上。新增 `WithAllowedOrigins` 来源白名单。干净目录 `go get` 并编译验证通过，sum.golang.org 已有记录 |
-| Go SDK gin、go-zero 适配 | v0.2.0 | 与核心包 v0.2.0 同时发布，标签在 `1bffcb5` 上；之后没有改动。仍依赖核心包 v0.2.0，要用来源白名单时在项目里 `go get .../packages/go@v0.3.0`。v0.2.0：中间件默认拒绝需要额外验证的 token（`AllowFallback` 等选项放开），gin 适配在回调后一定中止 |
+| 服务端 | v0.9.0 | GitHub Releases（附 `rel2027` Ed25519 离线签名 `checksums.txt.sig` 与构建来源证明，可用 `botguard-ctl verify-release` 及 `gh attestation verify` 核对）、GHCR 镜像（`0.9.0`、`0.9`、`latest` 指向同一摘要 `sha256:6a800fa9…`）、APT/YUM 软件源都已发布（用 `publish` 工作流发版，标签在 `f7d486b` 上）。新增告警通知与通用 Webhook 默认防 SSRF（迁移 0011）、按应用 IP/CIDR 名单与自定义中/高风险阈值（迁移 0012）、策略版本快照与一键回滚、`bgi1` 业务意图预签发绑定、持久化防双花 SQL 核验账本 `durable_consume`（迁移 0013）、高风险 RFC 9106 Argon2id 内存困难 PoW、双诱饵光晕滑块、Worker/媒体/Canvas/Client Hints/TLS 指纹抗 AI 探针与按小时轮换加密信号封装、gateway 托管 `/sdk/v1/` 组件升级到 `0.6.0`，以及 `tools/vlmbench` 4,400 题抗 VLM 评测基准（#54、#55）；升级注意事项见 [deploy.md](deploy.md)“从 v0.8.2 升级到 v0.9.0”。v0.8.2（标签在 `dee19fc` 上）：GitHub Releases、GHCR 镜像（`0.8.2`、`0.8`、`latest` 指向同一摘要）、APT/YUM 软件源都已发布，构建来源证明可用 `gh attestation verify` 核对；在全新的 Debian 12 和 Rocky 9 容器里从软件源安装通过。升级和备份的可靠性：升级前自动备份、升级后确认就绪、未完成的升级可以接着做、备份与恢复命令（#52）。没有新迁移。升级注意事项见 [deploy.md](deploy.md)“从 v0.8.1 升级到 v0.8.2”：这一次只有 deb/rpm 会自动备份，发布包、源码和 Docker 部署要先手动备份（Release 说明里已补上）。**Docker 退回旧版本未经验证**，rpm 的升级只在本机测过，不在 CI 里。v0.8.1（标签在 `a848305` 上）：修复版，没有新迁移（#50），升级注意事项见 [deploy.md](deploy.md)“从 v0.8.0 升级到 v0.8.1”。触屏误拒的修复已在 v0.9.0 / 0.6.0 完成局域网 HTTPS H5 与 11 题型触屏验收。v0.8.0（标签在 `017cd61` 上）：事件入库与检索、风险信号页（迁移 0010）；收紧三处验证规则（#48）。升级注意事项见 [deploy.md](deploy.md)“从 v0.7.x 升级到 v0.8.0”。v0.7.1（标签在 `591c7d2` 上）：gateway 托管的组件升级到 0.5.0，支持触发式 `float`、嵌入式 `inline`；签发请求的 `signals.activation: "auto"`（嵌入式自动开始）不计点击规则，但低风险也出交互题（#46）。没有新迁移。v0.7.0（标签在 `2815013` 上）：照片背景与按应用上传（#39，迁移 0008）；题面样式：毛玻璃缺口、立体/空心文字、半透明图标（#40）；多语言、`GET /v1/ui` 与后台「外观与文案」（#41，迁移 0009）；风险信号 `CDP`、`NATIVE_TAMPERED`、`TRAJECTORY_SMOOTH` 和应用级被刷模式（#42）；组件加固评估文档（#43）。Release 说明里补了升级注意事项。v0.6.1（标签在 `0accc16` 上）：修复升级后控制台误报“gateway 版本不一致”：管理后台启动后还没上报的 gateway 显示为“等待上报”（#36）；测速测试改为取多批中最快一批，避免 CI 偶发失败（#37）。没有新迁移。v0.6.0（标签在 `401fba6` 上）：管理后台新版本提示与一键升级（#27–#29）；背景图改为多层随机组合，点选题加干扰笔画与成图扰动（#30）；新题型时钟读数 `clock`、九宫格计数 `grid_count`、镜像辨别 `mirror`（#31、#32）；新建 action 默认不勾这三种题型，后台统计并提醒仍在使用的 0.3.0 之前的浏览器组件（#33）。没有新迁移。v0.5.0：安全修复第二批：风险评分加入服务端观察（签发与解题的网络、时间、指针类型，按网段计数）、按网段限流与连续失败封禁、滑块同形状干扰缺口、管理后台会话记录签名、Redis 密码（`BOTGUARD_REDIS_PASSWORD`），`SOLVE_TOO_FAST` 不再把副本间的时钟偏差算进去。没有新迁移。v0.4.0：安全修复第一批（管理后台 XSS、登录跳转与锁定、高风险不给 fallback、图片题按 IP 段限额与降级工作量下限、页面指定题型改为 action 开关，默认关闭，迁移 0007）、运行监控页和 Prometheus 指标 |
+| `@botguard/browser` | 0.6.0 | 支持高风险 `argon2id-target-v1` 内存困难 PoW（WebAssembly / 纯 JS 求解器）、`intent` 业务意图票据属性、点选与九宫格移动轨迹采集，并已完成局域网 HTTPS H5 与 11 题型真机触屏验收（#54、#55）。标签 `browser-v0.6.0` 在 `f7d486b` 上，2027-01-01 由 `release-browser` 工作流 OIDC 暂存、2FA 批准后公开，带 SLSA provenance；npm 与 GitHub Release 的 `.tgz` shasum 一致（`af2bf001…`），GitHub Release 以 `--latest=false` 发布。0.5.1：答错后自动换题时沿用上一次的触屏输入，手机点选不再被误拒（已在 v0.9.0 / 0.6.0 完成局域网 HTTPS H5 与 11 题型触屏验收）。标签在 `a848305` 上，2026-12-30 由 release-browser 工作流暂存，批准后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`ce3f4174…`），GitHub Release 以 `--latest=false` 发布。0.5.0：新增展示形式 `mode="float"`（触发式）、`mode="inline"`（嵌入式），`mode` 属性可在运行中切换；嵌入式和触发式的拼图过期前自动换新。2026-10-29 由 release-browser 工作流暂存，在 npmjs.com 批准后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`a4a21dfe…`），GitHub Release 以 `--latest=false` 发布。0.4.0：新增 `lang`、`theme`、`radius`、`texts`，加载时读取后台外观；风险信号新增 `cdp`、`native_tampered`。2026-10-29 由 release-browser 工作流暂存，在 npmjs.com 的 Staged Packages 页面批准（需要安全密钥二次验证）后公开，带 provenance；npm 与 GitHub Release 的 tgz shasum 一致（`3e8dc6fc…`），GitHub Release 以 `--latest=false` 发布。0.3.0：支持 `clock`、`grid_count`、`mirror`，签发请求带 `widget` 版本号。npm 安装的旧组件不能显示这三种新题型，见 `docs/challenge-catalog.md` §7.5。0.2.1 起都走这套流程；0.1.0、0.2.0 是在本机手动发布的，没有 provenance |
+| `@botguard/node` | 0.1.0 | Node.js 18+ 零第三方运行时依赖官方服务端 SDK，同时支持 ESM `import` 与 CommonJS `require()`，覆盖 `/v1/verify`（`clientIp`、`ipChanged()`、`stepUp()`，通过 33 用例 `verify-outcomes-v1` 跨语言契约夹具）与 `hashIntent` / `signIntent` `bgi1` 业务意图签发（通过 17 用例 `intent-ticket-v1`）（#54、#55）。2027-01-01 基于 `f7d486b` 发布到 npm，同步创建 `--latest=false` 的 GitHub Release `node-v0.1.0`（附与 npm 字节一致的 `.tgz` 及 `.sha256`，shasum `229e3803…`） |
+| `io.botguard:botguard-sdk`（Java 17+ SDK） | 0.1.0 | Java 17+ 零运行时依赖官方服务端 SDK（基于标准库 `java.net.http.HttpClient` 与 `javax.crypto`），覆盖 `/v1/verify` 与 `bgi1` 业务意图签发（通过 `verify-outcomes-v1` 与 `intent-ticket-v1` 跨语言契约夹具）（#54、#55）。标签 `java-v0.1.0` 在 `f7d486b` 上，由 `release-java` 工作流构建并以 `--latest=false` 发布到 GitHub Releases（含 `botguard-sdk-0.1.0.jar`、`botguard-sdk-0.1.0-sources.jar` 及 SHA-256 校验文件） |
+| `botguard/php-sdk` | 0.2.0 | 新增核验参数 `client_ip`、`$result->ipChanged()`、`hashIntent` / `signIntent` `bgi1` 业务意图签发及 `INTENT_MISMATCH` 原因码（通过跨语言契约夹具校验）（#54、#55）。标签 `php-v0.2.0` 在 `f7d486b` 上，已同步到镜像仓库并由 Packagist 收录。0.1.2（标签在 `a848305` 上）：新增 `$result->stepUp()`，已同步到镜像仓库。0.1.1：`VerifyResult` 新增 `origin`。v0.6.0 新增的题型只是新的 `challengeKind` 取值，不需要发新版 |
+| `botguard/laravel` | 0.5.0 | 依赖升级至 `botguard/php-sdk: ^0.2.0`，支持 `reject_ip_change` 跨网段拦截、`<x-botguard>` 组件透传 `intent` 票据及 `botguard:action,field` 验证规则核对业务意图（#54、#55）。标签 `laravel-v0.5.0` 在 `f7d486b` 上，已同步到镜像仓库并由 Packagist 收录。0.4.0（标签在 `591c7d2` 上）：`<x-botguard>` 的 `mode` 支持 `float`、`inline`（需要服务端 v0.7.1 托管的组件），已同步到镜像仓库。0.3.0：新增来源白名单 `botguard.origins`（应用的允许来源用了通配或 `*` 时，只放行自己页面上拿到的 token）；依赖提到 `botguard/php-sdk: ^0.1.1`（`origin` 字段从 0.1.1 开始才有）。0.2.0：默认拒绝需要额外验证的 token（fallback、容量降级、高风险），可用 `accept` 配置放开 |
+| Go SDK 核心包 | v0.4.0 | 标签 `packages/go/v0.4.0` 在 `f7d486b` 上，已被 `proxy.golang.org` 与 `sum.golang.org` 收录。新增 `WithClientIP`、`IPChanged()`、中间件 `RejectIPChange`、`HashIntent` / `SignIntent` `bgi1` 意图签发及 `WithIntentExtractor` 意图核验（#54、#55）。v0.3.0（标签在 `d1fbb28` 上）：新增 `WithAllowedOrigins` 来源白名单。干净目录 `go get` 并编译验证通过，sum.golang.org 已有记录 |
+| Go SDK gin、go-zero 适配 | v0.3.0 | 标签 `packages/go/gin/v0.3.0`、`packages/go/gozero/v0.3.0` 在 `9886584` 上（#56），依赖核心包 `v0.4.0`，支持核心包新增的 `RejectIPChange`、`WithIntentExtractor` 等全部中间件选项，已被 `proxy.golang.org` 与 `sum.golang.org` 收录。v0.2.0（标签在 `1bffcb5` 上）：与核心包 v0.2.0 同时发布；中间件默认拒绝需要额外验证的 token（`AllowFallback` 等选项放开），gin 适配在回调后一定中止 |
+| `botguard`（Python SDK） | 暂未发布到 PyPI | 仓库 `packages/python` 已提供 `0.1.0` 零依赖源码包（覆盖 `/v1/verify` 与 `bgi1` 业务意图签发，通过跨语言契约夹具校验），暂缓推送 PyPI |
 
-### 待发布（v0.9.0 与七端 SDK）
+### 待发布
 
-本轮 `feat/alerts` 合入 `main` 后，服务端与七端 SDK 按以下依赖顺序依次发版（升级说明见 [deploy.md](deploy.md)「从 v0.8.2 升级到 v0.9.0」；所有 SDK 的 GitHub Release **必须带 `--latest=false`**，确保 `releases/latest` 始终指向服务端 `v0.9.0`）：
-
-1. **合入 `main` 前（可选推荐）固化发布包 Ed25519 公钥**：
-   - 在本机生成签名密钥对：
-     ```bash
-     go run ./tools/releasesign keygen -id rel2026
-     ```
-   - 将输出的私钥 `rel2026:<base64>` 写入主仓库 Actions Repository Secret `BOTGUARD_RELEASE_SIGNING_KEY`（并离线备份私钥）：
-     ```bash
-     printf '%s' 'rel2026:<私钥base64>' | gh secret set BOTGUARD_RELEASE_SIGNING_KEY -R dkeepersun/BotGuard
-     ```
-   - 将公钥 `rel2026:<公钥base64>` 填入 `scripts/botguard.sh` 的 `DEFAULT_RELEASE_PUBKEY` 后提交，随本轮改动一并合入 `main`，等待 `main` 上 CI 全部通过后取合并提交号：
-     ```bash
-     git fetch origin
-     SHA=$(git rev-parse origin/main)
-     git log --oneline -1 "$SHA"
-     ```
-
-2. **服务端 `v0.9.0`**（标签 `v0.9.0`，含迁移 `0011`–`0013` 与 `/sdk/v1/` 托管组件 `0.6.0`）：
-   - 运行 `publish` 工作流（自动校验 `main` 的 CI 状态并创建标签），或在本机对 `$SHA` 推标签：
-     ```bash
-     gh workflow run publish.yml -R dkeepersun/BotGuard -f version=v0.9.0
-     # 或在本机打标签推送：
-     # git tag -a v0.9.0 "$SHA" -m "BotGuard v0.9.0" && git push origin v0.9.0
-     ```
-   - 完成后核对 GitHub Release `v0.9.0`（唯一标记为 `Latest` 的 Release，包含各平台包、`checksums.txt`、`checksums.txt.sig` 与 provenance）、GHCR 镜像（`0.9.0`、`0.9`、`latest`）及 `repo` 工作流重建的 APT/YUM 软件源，并在 Release 说明中附上 [deploy.md](deploy.md)「从 v0.8.2 升级到 v0.9.0」的升级要点。
-
-3. **`@botguard/browser` `0.6.0`**（标签 `browser-v0.6.0` → `release-browser.yml` 暂存 → 2FA 批准 → 公开草稿 Release）：
-   ```bash
-   git tag -a browser-v0.6.0 "$SHA" -m "@botguard/browser 0.6.0"
-   git push origin browser-v0.6.0
-   # 等 release-browser.yml 运行结束后，核对工作流摘要里的 shasum 并用 2FA 批准（需 npm >= 11.15.0）：
-   npm stage list @botguard/browser
-   npm stage view <stage-id>
-   npm stage approve <stage-id>
-   # 批准后公开 GitHub Release 草稿（切勿去掉 --latest=false）：
-   gh release edit browser-v0.6.0 --repo dkeepersun/BotGuard --draft=false --latest=false
-   ```
-
-4. **`@botguard/node` `0.1.0`**（首次发布需本机手动 `npm publish`，再绑定 `release-node.yml` Trusted Publisher）：
-   - npm 的 Trusted Publisher 只能在已存在的包上配置，首次发版在本机交互终端完成：
-     ```bash
-     git checkout "$SHA"
-     (cd packages/node && npm test && npm publish --access public)
-     ```
-   - 发布成功后，在 npmjs.com 打开 `@botguard/node` → Settings → Trusted Publisher，绑定 GitHub Actions：仓库 `dkeepersun/BotGuard`、工作流文件 `release-node.yml`、Environment 留空（保持默认只允许 `stage publish`，不要勾 “Allow npm publish”）。
-   - 注意：`0.1.0` 已手动发上 npm 后，不要再补推 `node-v0.1.0` 触发 `npm stage publish`（否则会报版本冲突）；若需同步留存 GitHub Release 离线包，可在 `packages/node` 下 `npm pack` 后执行 `gh release create node-v0.1.0 botguard-node-0.1.0.tgz --repo dkeepersun/BotGuard --target "$SHA" --latest=false --title "@botguard/node 0.1.0"`。**后续 `0.1.1+` 版本**直接推 `node-vX.Y.Z` 标签走 `release-node.yml` → `npm stage approve` → `gh release edit node-vX.Y.Z --repo dkeepersun/BotGuard --draft=false --latest=false`。
-
-5. **`botguard`（Python SDK）`0.1.0`**（先在 pypi.org 配置 Pending Publisher，再推标签 `python-v0.1.0`）：
-   - 登录 pypi.org → Your account → Publishing → **Add a new pending publisher**，填写：PyPI Project Name `botguard`、Owner `dkeepersun`、Repository name `BotGuard`、Workflow name `release-python.yml`（Environment name 留空）。
-   - 保存后推送标签，`release-python.yml` 会跑单测、构建 `.whl` 与 `.tar.gz`、通过 OIDC Trusted Publishing（带 PEP 740 attestation）发布到 PyPI，并自动创建带 `--latest=false` 的 GitHub Release：
-     ```bash
-     git tag -a python-v0.1.0 "$SHA" -m "botguard Python SDK 0.1.0"
-     git push origin python-v0.1.0
-     ```
-
-6. **`io.botguard:botguard-sdk`（Java SDK）`0.1.0`**（推标签 `java-v0.1.0` → `release-java.yml` 生成草稿 Release → 核对后公开）：
-   ```bash
-   git tag -a java-v0.1.0 "$SHA" -m "io.botguard:botguard-sdk 0.1.0"
-   git push origin java-v0.1.0
-   # 等 release-java.yml 构建并通过测试，生成附带 botguard-sdk-0.1.0.jar、-sources.jar 与 .sha256 / checksums.txt 的草稿 Release 后，核对并公开（必须带 --latest=false）：
-   gh release view java-v0.1.0 --repo dkeepersun/BotGuard
-   gh release edit java-v0.1.0 --repo dkeepersun/BotGuard --draft=false --latest=false
-   ```
-
-7. **`botguard/php-sdk` `0.2.0` 与 `botguard/laravel` `0.5.0`**（**必须严格按序**：`laravel` `0.5.0` 依赖 `botguard/php-sdk: ^0.2.0`）：
-   ```bash
-   # 第一步：先推 php-v0.2.0，等 split-php.yml 将 v0.2.0 推到镜像仓库 dkeepersun/botguard-php-sdk，
-   # 并打开 https://packagist.org/packages/botguard/php-sdk 确认 0.2.0 已收录！
-   git tag -a php-v0.2.0 "$SHA" -m "botguard/php-sdk 0.2.0"
-   git push origin php-v0.2.0
-
-   # 第二步：确认 Packagist 已收录 botguard/php-sdk 0.2.0 后，再推 laravel-v0.5.0：
-   git tag -a laravel-v0.5.0 "$SHA" -m "botguard/laravel 0.5.0"
-   git push origin laravel-v0.5.0
-   ```
-
-8. **Go SDK 核心包 `packages/go/v0.4.0` 与适配包 `packages/go/gin/v0.3.0`、`packages/go/gozero/v0.3.0`**（**严格按「五、Go SDK」两步法**）：
-   ```bash
-   # 第一步：对 main 合并提交先推核心包标签 packages/go/v0.4.0，并确认 proxy.golang.org 已可拉取：
-   git cat-file -e "$SHA:packages/go/go.mod"
-   git tag -a packages/go/v0.4.0 "$SHA" -m "BotGuard Go SDK v0.4.0"
-   git push origin packages/go/v0.4.0
-   curl -fsSL https://proxy.golang.org/github.com/dkeepersun/!bot!guard/packages/go/@v/v0.4.0.info
-
-   # 第二步：确认核心包 v0.4.0 可拉取后，单发一个小提交把：
-   #   - packages/go/gin/go.mod 的 require github.com/dkeepersun/BotGuard/packages/go 从 v0.2.0 改为 v0.4.0
-   #   - packages/go/gozero/go.mod 的 require github.com/dkeepersun/BotGuard/packages/go 从 v0.2.0 改为 v0.4.0
-   #   - packages/go/go.work 的 replace github.com/dkeepersun/BotGuard/packages/go 从 v0.2.0 改为 v0.4.0
-   # 并在 packages/go/gin 与 packages/go/gozero 下执行 GOWORK=off go mod tidy 更新 go.sum；
-   # 合入 main 且 CI 通过后，对新合并提交推两个适配包标签：
-   git fetch origin
-   ADAPTER_SHA=$(git rev-parse origin/main)
-   git tag -a packages/go/gin/v0.3.0 "$ADAPTER_SHA" -m "BotGuard Go SDK gin adapter v0.3.0"
-   git tag -a packages/go/gozero/v0.3.0 "$ADAPTER_SHA" -m "BotGuard Go SDK go-zero adapter v0.3.0"
-   git push origin packages/go/gin/v0.3.0 packages/go/gozero/v0.3.0
-   ```
+当前无待发布项。
 
 已有发布基础设施状态：
 
