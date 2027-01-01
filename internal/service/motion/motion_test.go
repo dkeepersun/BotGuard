@@ -17,6 +17,8 @@ import (
 func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 	seenSingle, seenSemantic := false, false
 	lapPeakHits := 0
+	maxBytes := 0
+	totalBytes := 0
 	const trials = 60
 	for seed := uint64(1); seed <= trials; seed++ {
 		p, err := Generate(rand.New(rand.NewPCG(seed, 31)), imagegen.Source{})
@@ -39,21 +41,29 @@ func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 		}
 
 		tg := p.Targets[0]
+		if tg.R != hitRad {
+			t.Fatalf("seed %d: got target R=%.1f, want %.1f", seed, tg.R, hitRad)
+		}
 		hitFrac := math.Pi * tg.R * tg.R / float64(Width*Height)
-		if hitFrac >= 0.045 {
-			t.Fatalf("seed %d: blind-guess area %.4f >= 4.5%%", seed, hitFrac)
+		if hitFrac >= 0.055 {
+			t.Fatalf("seed %d: blind-guess area %.4f >= 5.5%%", seed, hitFrac)
 		}
 
-		// Verify orbital step stays strictly inside V5/MT 2.4..3.2 px/frame sweet spot.
+		// Verify 3-mover Sub-mode B spacing (>= 54 px) and V5/MT 3.7..4.2 px/frame pop-out step.
 		rCheck := rand.New(rand.NewPCG(seed, 99))
-		mv, ok := placeMovers(rCheck, 4)
+		mv, ok := placeMovers(rCheck, 3)
 		if !ok {
-			t.Fatalf("seed %d: placeMovers(4) failed", seed)
+			t.Fatalf("seed %d: placeMovers(3) failed", seed)
 		}
-		for _, m := range mv {
+		for i, m := range mv {
 			step := 2 * m.orbR * math.Sin(math.Pi/Frames)
-			if step < 2.4 || step > 3.2 {
-				t.Fatalf("seed %d: mover step %.3f outside [2.4, 3.2] px/frame", seed, step)
+			if step < 3.65 || step > 4.25 {
+				t.Fatalf("seed %d: mover step %.3f outside [3.65, 4.25] px/frame", seed, step)
+			}
+			for j := range i {
+				if dist := math.Hypot(m.x-mv[j].x, m.y-mv[j].y); dist < 54.0 {
+					t.Fatalf("seed %d: movers %d and %d too close: %.2f < 54 px", seed, i, j, dist)
+				}
 			}
 		}
 
@@ -61,6 +71,13 @@ func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(raw) >= 85*1024 {
+			t.Fatalf("seed %d: raw JPEG %d bytes >= 85 KB budget", seed, len(raw))
+		}
+		if len(raw) > maxBytes {
+			maxBytes = len(raw)
+		}
+		totalBytes += len(raw)
 		img, err := jpeg.Decode(bytes.NewReader(raw))
 		if err != nil {
 			t.Fatal(err)
@@ -160,6 +177,8 @@ func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 			lapPeakHits++
 		}
 	}
+	t.Logf("motion JPEG size across %d seeds: avg=%.1f KB max=%.1f KB, lapPeakHits=%d/%d",
+		trials, float64(totalBytes)/float64(trials)/1024.0, float64(maxBytes)/1024.0, lapPeakHits, trials)
 	if !seenSingle || !seenSemantic {
 		t.Fatalf("expected both Sub-mode A and Sub-mode B across %d seeds: single=%v semantic=%v", trials, seenSingle, seenSemantic)
 	}

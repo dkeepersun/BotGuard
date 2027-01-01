@@ -22,6 +22,7 @@ import (
 
 	"github.com/dkeepersun/BotGuard/internal/domain"
 	"github.com/dkeepersun/BotGuard/internal/service/click"
+	"github.com/dkeepersun/BotGuard/internal/service/slitscan"
 )
 
 var sampleIDPattern = regexp.MustCompile(`Sample ID:\s*([a-z0-9_]+-\d{4})`)
@@ -322,7 +323,7 @@ func TestMotionSingleVsMultiFrameCorpus(t *testing.T) {
 		t.Fatalf("single motion image bounds: %v %v", sImg.Bounds(), err)
 	}
 	slitSingle, _, err := decodeDataURLImage(single[1].ImageDataURL)
-	if err != nil || slitSingle.Bounds().Dx() != 256 || slitSingle.Bounds().Dy() != 160 {
+	if err != nil || slitSingle.Bounds().Dx() != slitscan.Width || slitSingle.Bounds().Dy() != slitscan.Height {
 		t.Fatalf("single slit_scan image bounds: %v %v", slitSingle.Bounds(), err)
 	}
 	multi, err := GenerateCorpus(CorpusOptions{
@@ -336,7 +337,7 @@ func TestMotionSingleVsMultiFrameCorpus(t *testing.T) {
 		t.Fatalf("multi motion sprite bounds: %v %v", mImg.Bounds(), err)
 	}
 	slitMulti, _, err := decodeDataURLImage(multi[1].ImageDataURL)
-	if err != nil || slitMulti.Bounds().Dx() != 256 || slitMulti.Bounds().Dy() != 160*12 {
+	if err != nil || slitMulti.Bounds().Dx() != slitscan.Width || slitMulti.Bounds().Dy() != slitscan.Height*slitscan.Frames {
 		t.Fatalf("multi slit_scan sprite bounds: %v %v", slitMulti.Bounds(), err)
 	}
 }

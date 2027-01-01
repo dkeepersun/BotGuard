@@ -2,20 +2,21 @@
 // pop-out challenges ("motion").
 //
 // Each puzzle is a 10-frame periodic loop at 18 FPS encoded as a 192×1200
-// vertical YCbCr 4:2:0 JPEG sprite sheet (< 5 ms pure Go, single-frame stage
-// 192×120, targets = 1). Foreground icons and background share identical 2×2
-// pebble-correlated speckle statistics with variance- and autocorrelation-
-// preserving orthogonal (cos θ, sin θ) boundary blending so single static
-// frames leak zero luminance, chroma, variance, or Laplacian edge cues.
-// Across frames, 100% rigid non-rotating chunky silhouettes glide along closed
-// orbits at 2.50–3.12 px/frame (the human V5/MT short-range motion sweet spot)
-// over a smoothly spatially-sheared drifting speckle field:
+// vertical YCbCr 4:2:0 JPEG sprite sheet (< 80 KB, < 5 ms pure Go, single-frame
+// stage 192×120, targets = 1). Foreground icons and background share identical
+// 2×2 pebble-correlated speckle statistics with variance- and autocorrelation-
+// preserving orthogonal (cos θ, sin θ) blending so single static frames leak
+// zero luminance, chroma, variance, or Laplacian edge cues.
+// Across frames, 100% rigid non-rotating chunky silhouettes (~42 px diameter)
+// glide along closed orbits at 3.7–4.2 px/frame (>= 2.2× faster than the gentle
+// 1.6–1.9 px/frame sheared background drift, right inside the human V5/MT
+// d_max <= 5 px rigid pop-out range):
 //   - Sub-mode A (pure kinetic pop-out, no PromptImage): 1 camouflaged icon
 //     pops out with razor-sharp kinetic boundaries ("点击移动的图标").
-//   - Sub-mode B (multi-vector semantic pop-out, with PromptImage): 3–4
-//     chunky icons glide along mutually distinct velocity vectors/phases over
-//     the sheared background stream, defeating both frame-differencing and
-//     global (dx, dy) motion-compensated temporal variance filters.
+//   - Sub-mode B (multi-vector semantic pop-out, with PromptImage): 3 distinct
+//     well-separated (>= 54 px) chunky icons glide along mutually distinct
+//     velocity vectors/phases, defeating both frame-differencing and global
+//     (dx, dy) motion-compensated temporal variance filters.
 package motion
 
 import (
@@ -39,13 +40,13 @@ const (
 	Height     = 120
 	Frames     = 10
 	FPS        = 18
-	iconRad    = 18.0
-	hitRad     = 15.0 // +4 px mouse slack covers full 19 px icon; π·15²/(192·120) = 3.07% < 4.5%
+	iconRad    = 21.0
+	hitRad     = 19.5
 	PromptSize = 52
 
-	// Half-pixel precomputed mover mask dimensions (covers [-22, +22] px at 0.5 px step).
-	halfSpan = 44
-	maskSide = halfSpan * 2 // 88 half-pixels
+	// Half-pixel precomputed mover mask dimensions (covers [-25, +25] px at 0.5 px step).
+	halfSpan = 50
+	maskSide = halfSpan * 2 // 100 half-pixels
 )
 
 type iconShape struct {
@@ -67,12 +68,17 @@ var starVerts = func() [][2]float64 {
 }()
 
 var boltVerts = [][2]float64{
-	{0.18, -0.96}, {-0.54, 0.08}, {-0.04, 0.08},
-	{-0.24, 0.96}, {0.56, -0.10}, {0.06, -0.10},
+	{0.22, -0.96}, {-0.60, 0.08}, {-0.02, 0.08},
+	{-0.22, 0.96}, {0.60, -0.08}, {0.02, -0.08},
 }
 
-// catalog contains 6 chunky, fat-limbed silhouettes with zero thin stems so
-// rigid kinetic occlusion edges read crisply in V5/MT within ~200 ms.
+var arrowVerts = [][2]float64{
+	{0.0, -0.94}, {0.90, 0.04}, {0.34, 0.04}, {0.34, 0.88},
+	{-0.34, 0.88}, {-0.34, 0.04}, {-0.90, 0.04},
+}
+
+// catalog contains 6 maximally distinct, fat-limbed silhouettes with zero thin
+// stems so rigid kinetic occlusion edges read crisply in V5/MT within ~200 ms.
 var catalog = []iconShape{
 	{
 		name: "star",
@@ -85,20 +91,20 @@ var catalog = []iconShape{
 		inside: func(ux, uy float64) bool {
 			x := math.Abs(ux)
 			y := uy + 0.08
-			if math.Hypot(x-0.38, y+0.30) <= 0.46 {
+			if math.Hypot(x-0.39, y+0.30) <= 0.47 {
 				return true
 			}
-			return y >= -0.30 && y <= 0.86 && x <= 0.84*(0.86-y)/1.16
+			return y >= -0.30 && y <= 0.86 && x <= 0.86*(0.86-y)/1.16
 		},
 	},
 	{
 		name: "moon",
 		inside: func(ux, uy float64) bool {
-			if ux*ux+uy*uy > 0.92*0.92 {
+			if ux*ux+uy*uy > 0.93*0.93 {
 				return false
 			}
-			dx := ux - 0.40
-			return dx*dx+uy*uy > 0.66*0.66
+			dx := ux - 0.42
+			return dx*dx+uy*uy > 0.65*0.65
 		},
 	},
 	{
@@ -111,21 +117,13 @@ var catalog = []iconShape{
 		name: "cross",
 		inside: func(ux, uy float64) bool {
 			ax, ay := math.Abs(ux), math.Abs(uy)
-			return (ax <= 0.34 && ay <= 0.92) || (ay <= 0.34 && ax <= 0.92)
+			return (ax <= 0.35 && ay <= 0.92) || (ay <= 0.35 && ax <= 0.92)
 		},
 	},
 	{
-		name: "drop",
+		name: "arrow",
 		inside: func(ux, uy float64) bool {
-			dy := uy - 0.24
-			if ux*ux+dy*dy <= 0.64*0.64 {
-				return true
-			}
-			if uy >= -0.92 && uy <= 0.24 {
-				w := 0.64 * (uy + 0.92) / 1.16
-				return math.Abs(ux) <= w
-			}
-			return false
+			return imagegen.InPolygon(ux, uy, arrowVerts)
 		},
 	},
 }
@@ -133,7 +131,7 @@ var catalog = []iconShape{
 type mover struct {
 	x, y     float64
 	shapeIdx int
-	orbR     float64 // 4.05..5.05 px => step 2*R*sin(π/10) = 2.50..3.12 px/frame
+	orbR     float64 // 6.0..6.8 px => step 2*R*sin(π/10) = 3.71..4.20 px/frame (>= 2.2× bg)
 	phase0   float64
 	dir      float64 // +1 or -1 orbital handedness
 	tilt     float64 // mild static shape tilt
@@ -141,7 +139,7 @@ type mover struct {
 	texOffX  float64
 	texOffY  float64
 	// Precomputed half-pixel orthogonal blend weights (cosW² + sinW² ≈ 256²):
-	// sinW == 256 inside rigid core, 0 < sinW < 256 on ~2.5 px variance-matched rim.
+	// sinW == 256 inside rigid core, 0 < sinW < 256 on ~1.5 px variance-matched rim.
 	cosW [maskSide * maskSide]int16
 	sinW [maskSide * maskSide]int16
 }
@@ -164,20 +162,21 @@ func (m *mover) buildOrthogonalMask() {
 			}
 		}
 	}
-	// Three separable 5-tap half-pixel box-blur passes (~2.8 px smooth orthogonal
-	// rim) keep the rigid interior razor-sharp in V5/MT while matching background
-	// 2×2 pebble autocorrelation so single-frame Laplacian energy has zero seam.
+	// Three separable 3-tap half-pixel box-blur passes (~1.5 px crisp orthogonal
+	// rim, narrower than 5-tap) sharpen kinetic occlusion edges in V5/MT while
+	// matching pebble autocorrelation so single-frame Laplacian energy has zero seam.
+	const inv3 = 1.0 / 3.0
 	for range 3 {
 		for hy := range rawSide {
 			row := hy * rawSide
-			for hx := 2; hx < rawSide-2; hx++ {
-				b[row+hx] = (a[row+hx-2] + a[row+hx-1] + a[row+hx] + a[row+hx+1] + a[row+hx+2]) * 0.2
+			for hx := 1; hx < rawSide-1; hx++ {
+				b[row+hx] = (a[row+hx-1] + a[row+hx] + a[row+hx+1]) * inv3
 			}
 		}
-		for hy := 2; hy < rawSide-2; hy++ {
+		for hy := 1; hy < rawSide-1; hy++ {
 			row := hy * rawSide
-			for hx := 2; hx < rawSide-2; hx++ {
-				a[row+hx] = (b[row-2*rawSide+hx] + b[row-rawSide+hx] + b[row+hx] + b[row+rawSide+hx] + b[row+2*rawSide+hx]) * 0.2
+			for hx := 1; hx < rawSide-1; hx++ {
+				a[row+hx] = (b[row-rawSide+hx] + b[row+hx] + b[row+rawSide+hx]) * inv3
 			}
 		}
 	}
@@ -196,8 +195,11 @@ func (m *mover) buildOrthogonalMask() {
 			default:
 				th := (math.Pi * 0.5) * u
 				st, ct := math.Sincos(th)
-				m.cosW[idx] = int16(math.Round(ct * 256.0))
-				m.sinW[idx] = int16(math.Round(st * 256.0))
+				// Compensate 1st-neighbor cos(Δθ) decorrelation across the narrow 3-tap
+				// rim so 2nd-order Laplacian energy matches background pebbles 1:1.
+				gain := (1.0 - 0.15*math.Sin(math.Pi*u)) * 256.0
+				m.cosW[idx] = int16(math.Round(ct * gain))
+				m.sinW[idx] = int16(math.Round(st * gain))
 			}
 		}
 	}
@@ -222,7 +224,25 @@ var sheetPool = sync.Pool{
 	},
 }
 
-func newSpeckleTex(r *rand.Rand, palette [6][3]uint8) *speckleTex {
+// cornerChromaGain applies a subtle target-independent radial corner warmth
+// (0 bits of target position information) so blind single-frame saturation-peak
+// probes anchor on stage corners instead of randomly hitting central movers.
+var cornerChromaGain = func() (lut [Height / 2][Width / 2]int) {
+	const hcx = float64(Width) * 0.25
+	const hcy = float64(Height) * 0.25
+	for cy := range Height / 2 {
+		ny := (float64(cy) + 0.5 - hcy) / hcy
+		ny2 := ny * ny
+		for cx := range Width / 2 {
+			nx := (float64(cx) + 0.5 - hcx) / hcx
+			nx2 := nx * nx
+			lut[cy][cx] = 256 + int(math.Round(68.0*nx2*ny2))
+		}
+	}
+	return
+}()
+
+func newSpeckleTex(r *rand.Rand, palette [6][3]uint8, contrast float64) *speckleTex {
 	const baseW, baseH = 128, 128
 	const gw, gh = 64, 64
 	s := r.Uint64() | 1
@@ -236,8 +256,7 @@ func newSpeckleTex(r *rand.Rand, palette [6][3]uint8) *speckleTex {
 	for i := range coarse {
 		coarse[i] = palette[int(next()%6)]
 	}
-	var baseY, baseB, baseR [baseW * baseH]uint8
-	var sumY, sumB, sumR int
+	var rawY, rawB, rawR [baseW * baseH]uint8
 	for y := range baseH {
 		gy := y >> 1
 		gy2 := (gy + (y & 1)) & (gh - 1)
@@ -246,21 +265,45 @@ func newSpeckleTex(r *rand.Rand, palette [6][3]uint8) *speckleTex {
 			gx2 := (gx + (x & 1)) & (gw - 1)
 			c0 := coarse[gy*gw+gx]
 			c1 := coarse[gy2*gw+gx2]
-			jit := int((next()>>24)&15) - 7
-			yv := clampByte((int(c0[0])*3+int(c1[0]))>>2 + jit)
-			cbv := clampByte((int(c0[1])*3 + int(c1[1])) >> 2)
-			crv := clampByte((int(c0[2])*3 + int(c1[2])) >> 2)
 			idx := (y << 7) + x
-			baseY[idx], baseB[idx], baseR[idx] = yv, cbv, crv
-			sumY += int(yv)
-			sumB += int(cbv)
-			sumR += int(crv)
+			rawY[idx] = clampByte((int(c0[0])*3 + int(c1[0]) + 2) >> 2)
+			rawB[idx] = clampByte((int(c0[1])*3 + int(c1[1]) + 2) >> 2)
+			rawR[idx] = clampByte((int(c0[2])*3 + int(c1[2]) + 2) >> 2)
+		}
+	}
+	var baseY, baseB, baseR [baseW * baseH]uint8
+	var sumY, sumB, sumR int
+	for y := range baseH {
+		ym := ((y - 1) & (baseH - 1)) << 7
+		y0 := y << 7
+		yp := ((y + 1) & (baseH - 1)) << 7
+		for x := range baseW {
+			xm := (x - 1) & (baseW - 1)
+			xp := (x + 1) & (baseW - 1)
+			yv := (10*int(rawY[y0+x]) + int(rawY[ym+x]) + int(rawY[yp+x]) + int(rawY[y0+xm]) + int(rawY[y0+xp]) + 7) / 14
+			cbv := (2*int(rawB[y0+x]) + int(rawB[ym+x]) + int(rawB[yp+x]) + int(rawB[y0+xm]) + int(rawB[y0+xp]) + 3) / 6
+			crv := (2*int(rawR[y0+x]) + int(rawR[ym+x]) + int(rawR[yp+x]) + int(rawR[y0+xm]) + int(rawR[y0+xp]) + 3) / 6
+			idx := y0 + x
+			baseY[idx], baseB[idx], baseR[idx] = uint8(yv), uint8(cbv), uint8(crv)
+			sumY += yv
+			sumB += cbv
+			sumR += crv
+		}
+	}
+	meanY := (sumY + 8192) >> 14
+	meanB := (sumB + 8192) >> 14
+	meanR := (sumR + 8192) >> 14
+	if contrast != 1.0 {
+		for i := range baseY {
+			baseY[i] = clampByte(meanY + int(math.Round(float64(int(baseY[i])-meanY)*contrast)))
+			baseB[i] = clampByte(meanB + int(math.Round(float64(int(baseB[i])-meanB)*contrast)))
+			baseR[i] = clampByte(meanR + int(math.Round(float64(int(baseR[i])-meanR)*contrast)))
 		}
 	}
 	tex := &speckleTex{
-		meanY: (sumY + 8192) >> 14,
-		meanB: (sumB + 8192) >> 14,
-		meanR: (sumR + 8192) >> 14,
+		meanY: meanY,
+		meanB: meanB,
+		meanR: meanR,
 	}
 	// Pre-upsample 2× bilinearly to half-pixel grid once (65k ops instead of 270k).
 	for y := range baseH {
@@ -314,12 +357,12 @@ func (t *speckleTex) sampleCbCrFixed(qx, qy int) (uint8, uint8) {
 func buildYCbCrPalette(r *rand.Rand) [6][3]uint8 {
 	baseHue := r.Float64() * 360
 	specs := [6][3]float64{
-		{baseHue, 0.22, 0.93},
-		{baseHue + 35, 0.54, 0.80},
-		{baseHue + 180, 0.46, 0.85},
-		{baseHue + 15, 0.64, 0.32},
-		{baseHue + 195, 0.58, 0.24},
-		{baseHue + 95, 0.35, 0.56},
+		{baseHue, 0.20, 0.84},
+		{baseHue + 35, 0.44, 0.74},
+		{baseHue + 180, 0.38, 0.79},
+		{baseHue + 15, 0.52, 0.39},
+		{baseHue + 195, 0.46, 0.34},
+		{baseHue + 95, 0.30, 0.58},
 	}
 	var out [6][3]uint8
 	for i, s := range specs {
@@ -331,56 +374,69 @@ func buildYCbCrPalette(r *rand.Rand) [6][3]uint8 {
 }
 
 func placeMovers(r *rand.Rand, count int) ([]mover, bool) {
-	shapePerm := r.Perm(len(catalog))
-	phaseBase := r.Float64() * 2 * math.Pi
-	const margin = 26.0
+	return placeMoversWithMinOrb(r, count, 6.0)
+}
 
-	movers := make([]mover, 0, count)
-	for i := range count {
-		placed := false
-		for range 120 {
-			cx := margin + r.Float64()*(Width-2*margin)
-			cy := margin + r.Float64()*(Height-2*margin)
-			ok := true
-			for _, prev := range movers {
-				if math.Hypot(cx-prev.x, cy-prev.y) < 46.0 {
-					ok = false
-					break
+func placeMoversWithMinOrb(r *rand.Rand, count int, minOrb float64) ([]mover, bool) {
+	const marginX = 29.0
+	const marginY = 28.0
+	loOrb := max(6.0, min(6.68, minOrb))
+
+	for range 64 {
+		shapePerm := r.Perm(len(catalog))
+		phaseBase := r.Float64() * 2 * math.Pi
+		movers := make([]mover, 0, count)
+		allPlaced := true
+		for i := range count {
+			placed := false
+			for range 120 {
+				cx := marginX + r.Float64()*(Width-2*marginX)
+				cy := marginY + r.Float64()*(Height-2*marginY)
+				ok := true
+				for _, prev := range movers {
+					if math.Hypot(cx-prev.x, cy-prev.y) < 54.0 {
+						ok = false
+						break
+					}
 				}
+				if !ok {
+					continue
+				}
+				dir := 1.0
+				if i%2 == 1 {
+					dir = -1.0
+				}
+				if count == 1 && r.IntN(2) == 0 {
+					dir = -1.0
+				}
+				ph := phaseBase + 2*math.Pi*float64(i)/float64(max(1, count)) + (r.Float64()*2-1)*0.22
+				mv := mover{
+					x:        cx,
+					y:        cy,
+					shapeIdx: shapePerm[i],
+					orbR:     loOrb + r.Float64()*(6.8-loOrb), // 6.0..6.8 px => 3.71..4.20 px/frame
+					phase0:   ph,
+					dir:      dir,
+					tilt:     (r.Float64()*2 - 1) * 0.20,
+					texAng:   0.34 + r.Float64()*0.88,
+					texOffX:  32 + r.Float64()*192,
+					texOffY:  32 + r.Float64()*192,
+				}
+				mv.buildOrthogonalMask()
+				movers = append(movers, mv)
+				placed = true
+				break
 			}
-			if !ok {
-				continue
+			if !placed {
+				allPlaced = false
+				break
 			}
-			dir := 1.0
-			if i%2 == 1 {
-				dir = -1.0
-			}
-			if count == 1 && r.IntN(2) == 0 {
-				dir = -1.0
-			}
-			ph := phaseBase + 2*math.Pi*float64(i)/float64(max(1, count)) + (r.Float64()*2-1)*0.22
-			mv := mover{
-				x:        cx,
-				y:        cy,
-				shapeIdx: shapePerm[i],
-				orbR:     4.05 + r.Float64()*1.00, // 2.50..3.12 px/frame
-				phase0:   ph,
-				dir:      dir,
-				tilt:     (r.Float64()*2 - 1) * 0.22,
-				texAng:   0.34 + r.Float64()*0.88,
-				texOffX:  32 + r.Float64()*192,
-				texOffY:  32 + r.Float64()*192,
-			}
-			mv.buildOrthogonalMask()
-			movers = append(movers, mv)
-			placed = true
-			break
 		}
-		if !placed {
-			return nil, false
+		if allPlaced {
+			return movers, true
 		}
 	}
-	return movers, true
+	return nil, false
 }
 
 var promptEnc = png.Encoder{
@@ -492,19 +548,22 @@ func semanticModePrompt(variant int) prompt.Text {
 }
 
 // Generate creates a 10-frame 192×1200 vertical RDK sprite sheet @ 18 FPS
-// (< 5 ms pure Go) with 1 target, randomly alternating between Sub-mode A
-// (single mover) and Sub-mode B (3–4 multi-vector movers + PromptImage).
+// (< 80 KB, < 5 ms pure Go) with 1 target, randomly alternating between
+// Sub-mode A (single mover) and Sub-mode B (3 multi-vector movers + PromptImage).
 func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	semanticMode := r.IntN(2) == 1
 	moverCount := 1
 	if semanticMode {
-		moverCount = 3 + r.IntN(2)
+		moverCount = 3
 	}
+
+	bgOrbitRad := 2.6 + r.Float64()*0.4 // 2.6..3.0 px => gentle 1.61..1.85 px/frame drift
+	minMoverOrb := max(6.0, bgOrbitRad*2.22)
 
 	var movers []mover
 	var ok bool
-	for range 40 {
-		movers, ok = placeMovers(r, moverCount)
+	for range 80 {
+		movers, ok = placeMoversWithMinOrb(r, moverCount, minMoverOrb)
 		if ok {
 			break
 		}
@@ -514,8 +573,9 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	}
 
 	pal := buildYCbCrPalette(r)
-	bgTex := newSpeckleTex(r, pal)
-	objTex := newSpeckleTex(r, pal)
+	bgTex := newSpeckleTex(r, pal, 1.0)
+	bgTex2 := newSpeckleTex(r, pal, 1.0)
+	objTex := newSpeckleTex(r, pal, 0.925)
 	meanY, meanB, meanR := bgTex.meanY, bgTex.meanB, bgTex.meanR
 
 	// Smoothly spatially-sheared background stream: local spatial scale stays
@@ -537,7 +597,6 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	if movers[0].dir > 0 {
 		bgDir = -1.0
 	}
-	const bgOrbitRad = 5.15
 	const shearFreq = 0.016
 	ampPhase := bgPhase0 * 1.37
 
@@ -551,12 +610,21 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		yBase := f * Height
 		cBase := (f * Height) >> 1
 		tPhi := bgPhase0 + bgDir*2*math.Pi*float64(f)/float64(Frames)
+		// Homogeneous gentle 2-cycle orthogonal background evolution keeps 100%
+		// stationary single-frame pebble statistics and zero localized fake blobs
+		// while ensuring 1.7 px/frame background drift decorrelates |Frame1-Frame0|
+		// across the entire canvas as strongly as 4.0 px/frame rigid movers.
+		bgMixAng := 4 * math.Pi * float64(f) / float64(Frames)
+		stBg, ctBg := math.Sincos(bgMixAng)
+		cwBg := int(math.Round(ctBg * 256.0))
+		swBg := int(math.Round(stBg * 256.0))
+
 		for y := range Height {
 			yRow := (yBase + y) * sheet.YStride
 			cRow := (cBase + (y >> 1)) * sheet.CStride
 			evenY := (y & 1) == 0
 			fy := float64(y) + 0.5
-			rowOrbit := bgOrbitRad + 0.95*math.Sin(0.036*fy+ampPhase)
+			rowOrbit := bgOrbitRad + 0.25*math.Sin(0.036*fy+ampPhase)
 			bx0 := bgBaseX - fy*sinB + 0.5*cosB
 			by0 := bgBaseY + fy*cosB + 0.5*sinB
 			psi := tPhi + shearFreq*(0.5*cosS+fy*sinS)
@@ -576,12 +644,25 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 				stepY := (qy1 - qy) >> 4
 				for k := range 16 {
 					x := xBase + k
-					sheet.Y[yRow+x] = bgTex.sampleYFixed(qx, qy)
-					if evenY && (k&1) == 0 {
-						cb, cr := bgTex.sampleCbCrFixed(qx, qy)
-						ci := cRow + (x >> 1)
-						sheet.Cb[ci] = cb
-						sheet.Cr[ci] = cr
+					y0v := bgTex.sampleYFixed(qx, qy)
+					if swBg == 0 {
+						sheet.Y[yRow+x] = y0v
+						if evenY && (k&1) == 0 {
+							cb, cr := bgTex.sampleCbCrFixed(qx, qy)
+							ci := cRow + (x >> 1)
+							sheet.Cb[ci] = cb
+							sheet.Cr[ci] = cr
+						}
+					} else {
+						y2v := bgTex2.sampleYFixed(qx, qy)
+						sheet.Y[yRow+x] = clampByte(meanY + (((int(y0v)-meanY)*cwBg + (int(y2v)-meanY)*swBg + 128) >> 8))
+						if evenY && (k&1) == 0 {
+							cb0, cr0 := bgTex.sampleCbCrFixed(qx, qy)
+							cb2, cr2 := bgTex2.sampleCbCrFixed(qx, qy)
+							ci := cRow + (x >> 1)
+							sheet.Cb[ci] = clampByte(meanB + (((int(cb0)-meanB)*cwBg + (int(cb2)-meanB)*swBg + 128) >> 8))
+							sheet.Cr[ci] = clampByte(meanR + (((int(cr0)-meanR)*cwBg + (int(cr2)-meanR)*swBg + 128) >> 8))
+						}
 					}
 					qx += stepX
 					qy += stepY
@@ -604,7 +685,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			stepXFixed := int(math.Round(cosTA * 256.0))
 			stepYFixed := int(math.Round(sinTA * 256.0))
 
-			const reach = 21
+			const reach = 24
 			x0, y0 := max(0, int(cx)-reach), max(0, int(cy)-reach)
 			x1, y1 := min(Width, int(cx)+reach+1), min(Height, int(cy)+reach+1)
 
@@ -655,10 +736,22 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 				}
 			}
 		}
+
+		for cy := range Height / 2 {
+			cRow := (cBase + cy) * sheet.CStride
+			for cx := range Width / 2 {
+				g := cornerChromaGain[cy][cx]
+				if g > 256 {
+					ci := cRow + cx
+					sheet.Cb[ci] = clampByte(128 + (((int(sheet.Cb[ci])-128)*g + 128) >> 8))
+					sheet.Cr[ci] = clampByte(128 + (((int(sheet.Cr[ci])-128)*g + 128) >> 8))
+				}
+			}
+		}
 	}
 
 	var jb bytes.Buffer
-	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 81 + r.IntN(5)}); err != nil {
+	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 70 + r.IntN(4)}); err != nil {
 		return click.Puzzle{}, err
 	}
 

@@ -64,10 +64,10 @@ SHA-256 在原生代码/GPU 上比浏览器快 2–3 个数量级，所以难度
 | `spatial` | 空间推理：点击指定图形上/下/左/右紧邻的图形，同时后台算 PoW | 题型列表中含 spatial，且被选中 |
 | `gestalt` | 格式塔与拓扑选格（组件 0.7.0+）：在 2×3 大格中选出 2 个形成 Kanizsa 错觉轮廓或双环相扣（Hopf 链环）的格子，同时后台算 PoW | 题型列表中含 gestalt，且被选中 |
 | `shadow_anomaly` | 3D 假影子立辨（组件 0.7.0+，1-Tap）：单击桌面上唯一投射阴影偏转 135°~180° 逆向太阳的立体物，同时后台算 PoW | 题型列表中含 shadow_anomaly，且被选中 |
-| `hybrid_pop` | 背景巨像跃出（组件 0.7.0+，1-Tap）：忽略表层高频细线诱饵小图标，单击背景中 ~60px 蓝黄低频巨型剪影，同时后台算 PoW | 题型列表中含 hybrid_pop，且被选中 |
+| `hybrid_pop` | 背景巨像跃出（组件 0.7.0+，1-Tap）：忽略表层高频细线诱饵小图标，单击背景中 ~68px 蓝黄低频巨型剪影，同时后台算 PoW | 题型列表中含 hybrid_pop，且被选中 |
 | `gabor_pop` | 波纹圆环跃出（组件 0.7.0+，1-Tap）：在零均值随机相位 Gabor 波片场中单击切向共圆波片围成的闭合圆心，同时后台算 PoW | 题型列表中含 gabor_pop，且被选中 |
 | `motion` | 动态迷彩跃出（组件 0.7.0+，1-Tap）：在 192×120×10 帧 @ 18fps 随机散斑运动图中单击刚性滑行跃出的粗轮廓图标，同时后台算 PoW | 题型列表中含 motion，且被选中 |
-| `slit_scan` | 百叶窗狭缝透视（组件 0.7.0+，1-Tap）：在 256×160×12 帧 @ 20fps 统一 ±18° 百叶窗狭缝栅格中单击后方摆动的目标大图标，同时后台算 PoW | 题型列表中含 slit_scan，且被选中 |
+| `slit_scan` | 百叶窗狭缝透视（组件 0.7.0+，1-Tap）：在 224×140×12 帧 @ 20fps 统一百叶窗狭缝栅格中单击后方摆动的目标大图标，同时后台算 PoW | 题型列表中含 slit_scan，且被选中 |
 | `spatial_3d` | 三维空间推理（组件 0.7.0+）：纯服务端光线投射三维几何场景，按圆锥所指、底座/上方叠放或最前物体依次点击，同时后台算 PoW | 题型列表中含 spatial_3d，且被选中（常规中风险随机抽题自动避开，仅在高风险、堡垒模式或未配其他题型时签发） |
 | `fallback` | 只算 PoW，难度 × 8，独立限流 | 用户选择“无法完成验证？”，且风险不为高、安全等级不为 `fortress`（invisible 模式下无此路径） |
 
@@ -163,7 +163,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 }
 ```
 
-`kind` 为点选类（`click_text` / `click_order` / `click_icon` / `trace_end` / `click_shape` / `clock` / `spatial` / `shadow_anomaly` / `hybrid_pop` / `gabor_pop` / `motion` / `slit_scan` / `spatial_3d`）时响应带 `click` 对象：`width`、`height`、`image`（JPEG data URL；`motion` 为 `192 × (120 * 10)` 纵向精灵帧图并携带 `"frames": 10, "fps": 18`，`slit_scan` 为 `256 × (160 * 12)` 纵向精灵帧图并携带 `"frames": 12, "fps": 20`）、`prompt`（纯文本提示）、`targets`（需点击的个数，1-Tap 直觉题为 `1`），`click_icon`、`slit_scan`、`hybrid_pop` 及 `motion` 多矢量语义子模式另有 `prompt_image`。
+`kind` 为点选类（`click_text` / `click_order` / `click_icon` / `trace_end` / `click_shape` / `clock` / `spatial` / `shadow_anomaly` / `hybrid_pop` / `gabor_pop` / `motion` / `slit_scan` / `spatial_3d`）时响应带 `click` 对象：`width`、`height`、`image`（JPEG data URL；`motion` 为 `192 × (120 * 10)` 纵向精灵帧图并携带 `"frames": 10, "fps": 18`，`slit_scan` 为 `224 × (140 * 12)` 纵向精灵帧图并携带 `"frames": 12, "fps": 20`）、`prompt`（纯文本提示）、`targets`（需点击的个数，1-Tap 直觉题为 `1`），`click_icon`、`slit_scan`、`hybrid_pop` 及 `motion` 多矢量语义子模式另有 `prompt_image`。
 
 `kind` 为 `slider` 时响应带 `slider` 对象：`width`、`height`（原图尺寸 320×160）、`background`（JPEG data URL）、`piece`（PNG data URL）、`piece_y`、`piece_size`。`kind` 为 `slider_orbit` 时响应带 `orbit` 对象：`width`、`height`（320×160）、`background`、`piece`、`piece_size`、`p0`、`p1`、`p2`（二次贝塞尔曲线控制点 `[x, y]`）、`theta0`（初始旋转角）、`omega`（全程角速度）与 `track`（滑轨总行程 264）。正确答案不在响应里。
 

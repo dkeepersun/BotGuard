@@ -31,8 +31,8 @@ const (
 	Width      = 320
 	Height     = 200
 	PromptSize = 52
-	giantRad   = 30.0 // ~60 px diameter giant silhouette
-	hitRad     = 28.5 // π·28.5² / (320·200) = 3.99% (~4-5% blind-guess area)
+	giantRad   = 35.0 // ~70 px diameter solid giant target silhouette
+	hitRad     = 29.5 // π·29.5² / (320·200) = 4.27% (< 5.5% blind-guess area)
 )
 
 type shapeDef struct {
@@ -46,9 +46,9 @@ var (
 	starPoly = func() [][2]float64 {
 		pts := make([][2]float64, 11)
 		for i := range 10 {
-			r := 0.96
+			r := 0.98
 			if i%2 == 1 {
-				r = 0.46
+				r = 0.42
 			}
 			a := -math.Pi/2 + float64(i)*math.Pi/5
 			pts[i] = [2]float64{r * math.Cos(a), r * math.Sin(a)}
@@ -57,21 +57,34 @@ var (
 		return pts
 	}()
 	boltPoly = [][2]float64{
-		{0.18, -0.95}, {-0.54, 0.08}, {-0.04, 0.08},
-		{-0.24, 0.95}, {0.56, -0.10}, {0.06, -0.10}, {0.18, -0.95},
+		{0.22, -0.95}, {-0.58, 0.08}, {-0.04, 0.08},
+		{-0.22, 0.95}, {0.58, -0.08}, {0.04, -0.08}, {0.22, -0.95},
 	}
 	crownPoly = [][2]float64{
-		{-0.82, 0.66}, {-0.92, -0.44}, {-0.40, 0.12},
-		{0.00, -0.68}, {0.40, 0.12}, {0.92, -0.44}, {0.82, 0.66}, {-0.82, 0.66},
+		{-0.78, 0.72}, {-0.96, -0.58}, {-0.38, 0.24},
+		{0.00, -0.84}, {0.38, 0.24}, {0.96, -0.58}, {0.78, 0.72}, {-0.78, 0.72},
 	}
 	housePoly = [][2]float64{
-		{0.0, -0.92}, {0.88, -0.08}, {0.62, -0.08}, {0.62, 0.82},
-		{-0.62, 0.82}, {-0.62, -0.08}, {-0.88, -0.08}, {0.0, -0.92},
+		{0.0, -0.92}, {1.00, -0.06}, {0.56, -0.06}, {0.56, 0.84},
+		{-0.56, 0.84}, {-0.56, -0.06}, {-1.00, -0.06}, {0.0, -0.92},
 	}
 	arrowPoly = [][2]float64{
-		{0.0, -0.92}, {0.82, -0.06}, {0.36, -0.06}, {0.36, 0.86},
-		{-0.36, 0.86}, {-0.36, -0.06}, {-0.82, -0.06}, {0.0, -0.92},
+		{0.0, -0.95}, {0.92, 0.04}, {0.30, -0.10}, {0.30, 0.88},
+		{-0.30, 0.88}, {-0.30, -0.10}, {-0.92, 0.04}, {0.0, -0.95},
 	}
+	heartWire = func() [][2]float64 {
+		const n = 28
+		pts := make([][2]float64, n+1)
+		for i := 0; i <= n; i++ {
+			t := 2 * math.Pi * float64(i) / n
+			st := math.Sin(t)
+			x := 16 * st * st * st
+			y := -(13*math.Cos(t) - 5*math.Cos(2*t) - 2*math.Cos(3*t) - math.Cos(4*t))
+			pts[i] = [2]float64{x / 19.5, y/19.5 + 0.06}
+		}
+		pts[n] = pts[0]
+		return pts
+	}()
 )
 
 var catalog = []shapeDef{
@@ -87,12 +100,12 @@ var catalog = []shapeDef{
 		inside: func(ux, uy float64) bool {
 			x := math.Abs(ux)
 			y := uy + 0.08
-			if math.Hypot(x-0.38, y+0.30) <= 0.46 {
+			if math.Hypot(x-0.40, y+0.32) <= 0.48 {
 				return true
 			}
-			return y >= -0.30 && y <= 0.86 && x <= 0.84*(0.86-y)/1.16
+			return y >= -0.32 && y <= 0.88 && x <= 0.88*(0.88-y)/1.20
 		},
-		wire: [][][2]float64{{{0, 0.82}, {-0.76, -0.08}, {-0.68, -0.58}, {-0.26, -0.72}, {0, -0.40}, {0.26, -0.72}, {0.68, -0.58}, {0.76, -0.08}, {0, 0.82}}},
+		wire: [][][2]float64{heartWire},
 	},
 	{
 		name:   "moon",
@@ -219,10 +232,10 @@ func renderPromptIcon(r *rand.Rand, shapeIdx int) (string, error) {
 			img.SetRGBA(x, y, c)
 		}
 	}
-	tilt := (r.Float64()*2 - 1) * 0.08
+	tilt := (r.Float64()*2 - 1) * 0.05
 	cosT, sinT := math.Cos(tilt), math.Sin(tilt)
 	const half = float64(PromptSize) / 2
-	const rad = 18.5
+	const rad = 14.0 // ~2.5× scale decoupling against canvas giantRad = 35.0
 	inside := catalog[shapeIdx].inside
 
 	for y := 2; y < PromptSize-2; y++ {
@@ -274,17 +287,19 @@ func hybridPrompt(variant int) prompt.Text {
 
 func antiCorrelationTilt(r *rand.Rand, shapeIdx int) float64 {
 	sym := catalog[shapeIdx].symDeg
-	// Pick a human-readable rotation near half the shape's rotational symmetry
-	// period so direct upright 2D NCC template correlation against PromptImage
-	// fails while human shape recognition stays effortless.
+	// Keep chiral/1-fold shapes within an intuitive ±(14°..26°) human upright cone
+	// while using scale decoupling (16 px vs 34 px), random polarity, and oblique
+	// shading to defeat 1:1 upright template NCC.
 	var deg float64
 	switch {
-	case sym <= 75: // 5-fold star: anti-phase at 30°..42°
-		deg = 31.0 + r.Float64()*10.0
-	case sym <= 95: // 4-fold cross: anti-phase at 38°..52°
-		deg = 40.0 + r.Float64()*10.0
-	default: // chiral / 1-fold shapes: ±(42°..68°)
-		deg = 44.0 + r.Float64()*24.0
+	case sym <= 75: // 5-fold star: anti-phase at 28°..38°
+		deg = 28.0 + r.Float64()*10.0
+	case sym <= 95: // 4-fold cross: anti-phase at 34°..44°
+		deg = 34.0 + r.Float64()*10.0
+	case sym <= 185: // 2-fold bolt: ±(16°..26°)
+		deg = 16.0 + r.Float64()*10.0
+	default: // chiral / 1-fold shapes (crown/house/arrow/heart/moon): ±(14°..26°)
+		deg = 14.0 + r.Float64()*12.0
 	}
 	if r.IntN(2) == 0 {
 		deg = -deg
@@ -292,11 +307,24 @@ func antiCorrelationTilt(r *rand.Rand, shapeIdx int) float64 {
 	return deg * math.Pi / 180.0
 }
 
-func stampGiantMask(dstL, dstBY []float64, cx, cy, rad, tilt, stretch, gradAng, wL, wBY float64, shapeIdx int) {
+// shapeFillGain normalizes opponent-chroma mass across slender vs bulky shapes
+// so blind 41×41 |R-B| integration never singles out bulky target silhouettes.
+func shapeFillGain(shapeIdx int) float64 {
+	switch catalog[shapeIdx].name {
+	case "bolt", "moon":
+		return 1.30
+	case "arrow", "star", "cross":
+		return 1.12
+	default:
+		return 0.96
+	}
+}
+
+func stampGiantMask(dstL, dstBY []float64, cx, cy, rad, tilt, stretch, gradAng, wL, wBY, slope float64, shapeIdx int) {
 	cosT, sinT := math.Cos(tilt), math.Sin(tilt)
 	cosG, sinG := math.Cos(gradAng), math.Sin(gradAng)
 	inside := catalog[shapeIdx].inside
-	reach := rad*1.18 + 3
+	reach := rad*1.16 + 3
 	x0, y0 := max(0, int(cx-reach)), max(0, int(cy-reach))
 	x1, y1 := min(Width, int(cx+reach+1)), min(Height, int(cy+reach+1))
 	for y := y0; y < y1; y++ {
@@ -306,12 +334,15 @@ func stampGiantMask(dstL, dstBY []float64, cx, cy, rad, tilt, stretch, gradAng, 
 			ux := (fx*cosT + fy*sinT) / (rad * stretch)
 			uy := (-fx*sinT + fy*cosT) / (rad / stretch)
 			if inside(ux, uy) {
-				// Smooth directional watercolor shading ramp keeps silhouette crisp
-				// to human global shape perception while defeating flat disc NCC.
-				shade := 0.72 + 0.62*(ux*cosG+uy*sinG)
+				proj := ux*cosG + uy*sinG
+				// Cohesive single-polarity luminance + blue-yellow fill across the
+				// entire shape keeps every tip, notch, and shaft visually unified
+				// for instant 1-second human recognition.
+				shadeL := 0.96 + 0.18*proj
+				shadeBY := 0.88 + slope*proj
 				idx := y*Width + x
-				dstL[idx] += wL * shade
-				dstBY[idx] += wBY * shade
+				dstL[idx] += wL * shadeL
+				dstBY[idx] += wBY * max(0.28, shadeBY)
 			}
 		}
 	}
@@ -328,18 +359,22 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	perm := r.Perm(len(catalog))
 	targetShape := perm[0]
 
-	// Place 1 giant low-frequency target silhouette + 3 well-separated non-target
+	// Place 1 giant low-frequency target silhouette + 2 well-separated non-target
 	// low-frequency distractor silhouettes across the canvas.
-	const margin = 40.0
-	var centers [4][2]float64
+	const margin = 42.0
+	var centers [3][2]float64
 	placedGiants := 0
-	for i := range 4 {
-		for range 160 {
+	for i := range 3 {
+		minSep := 80.0
+		for attempt := range 200 {
+			if attempt == 130 {
+				minSep = 74.0
+			}
 			cx := margin + r.Float64()*(Width-2*margin)
 			cy := margin + r.Float64()*(Height-2*margin)
 			ok := true
 			for k := range placedGiants {
-				if math.Hypot(cx-centers[k][0], cy-centers[k][1]) < 72.0 {
+				if math.Hypot(cx-centers[k][0], cy-centers[k][1]) < minSep {
 					ok = false
 					break
 				}
@@ -365,32 +400,37 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	if r.IntN(2) == 0 {
 		pol0 = -1.0
 	}
-	// Target giant silhouette: crisp low-frequency luminance + blue-yellow envelope.
-	tRad := giantRad * (0.94 + r.Float64()*0.14)
+	// Target giant silhouette (~70 px diameter): unified single-colour luminance +
+	// blue-yellow fill (weight 1.05..1.12) with intuitive upright-ish tilt.
+	tRad := giantRad * (0.99 + r.Float64()*0.07)
 	tTilt := antiCorrelationTilt(r, targetShape)
-	tStretch := 1.06 + r.Float64()*0.10
+	tStretch := 1.05 + r.Float64()*0.07
 	if r.IntN(2) == 0 {
 		tStretch = 1.0 / tStretch
 	}
-	stampGiantMask(wb.envL[:], wb.envBY[:], tx, ty, tRad, tTilt, tStretch, r.Float64()*2*math.Pi, pol0*0.95, pol0*0.95, targetShape)
+	tWeight := 1.05 + r.Float64()*0.07
+	stampGiantMask(wb.envL[:], wb.envBY[:], tx, ty, tRad, tTilt, tStretch, r.Float64()*2*math.Pi, pol0*tWeight, pol0*tWeight*0.66, 0.34, targetShape)
 
-	// Distinct non-target low-frequency silhouettes with slightly stronger
-	// opponent weight so argmax |R-B| and generic blob NCC prefer distractors.
+	// 2 distinct non-target low-frequency distractor silhouettes: compact ~56 px
+	// diameter keeps the ~70 px target unmistakably dominant to human eyes while
+	// matching the 22 px rescaled PromptImage NCC scale and 41×41 core |R-B| box.
 	for d := 1; d < placedGiants; d++ {
 		dShape := perm[d]
 		pSign := -pol0
-		if d%2 == 0 {
+		if d == 2 {
 			pSign = pol0
 		}
-		dRad := giantRad * (0.96 + r.Float64()*0.14)
-		dTilt := (r.Float64()*2 - 1) * 0.25
-		dWeight := 1.12 + r.Float64()*0.16
-		stampGiantMask(wb.envL[:], wb.envBY[:], centers[d][0], centers[d][1], dRad, dTilt, 1.0, r.Float64()*2*math.Pi, pSign*dWeight*0.85, pSign*dWeight, dShape)
+		dRad := 27.5 + r.Float64()*2.0
+		dTilt := (r.Float64()*2 - 1) * 0.26
+		dWeight := 0.95 + r.Float64()*0.11
+		byGain := shapeFillGain(dShape) * 1.25
+		stampGiantMask(wb.envL[:], wb.envBY[:], centers[d][0], centers[d][1], dRad, dTilt, 1.0, r.Float64()*2*math.Pi, pSign*dWeight*0.72, pSign*dWeight*byGain, 0.14, dShape)
 	}
 
-	// Smooth over ~14 px transition band (σ ≈ 5.2 px): zero sharp Canny/Sobel edges!
-	boxBlur3(wb.envL[:], wb.tmp[:], Width, Height, 5)
-	boxBlur3(wb.envBY[:], wb.tmp[:], Width, Height, 5)
+	// Smooth with rad=3 (three 7×7 passes, ~9–10 px transition band): zero sharp
+	// Canny/Sobel edges under halftone noise while keeping spikes/notches crisp!
+	boxBlur3(wb.envL[:], wb.tmp[:], Width, Height, 3)
+	boxBlur3(wb.envBY[:], wb.tmp[:], Width, Height, 3)
 
 	// Multi-scale fBm clouds in BOTH luminance and blue-yellow opponent channels.
 	s := r.Uint64() | 1
@@ -408,7 +448,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	boxBlur3(wb.cloudL[:], wb.tmp[:], Width, Height, 17)
 	boxBlur3(wb.cloudBY[:], wb.tmp[:], Width, Height, 15)
 
-	// Synthesize base canvas: smooth luminance & blue-yellow clouds + low-freq
+	// Synthesize base canvas: gentle luminance & blue-yellow clouds + low-freq
 	// giant envelopes + zero-mean high-frequency luminance & chroma halftone.
 	img := image.NewRGBA(image.Rect(0, 0, Width, Height))
 	for y := range Height {
@@ -418,8 +458,8 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			idx := y*Width + x
 			eL := wb.envL[idx]
 			eBY := wb.envBY[idx]
-			clL := wb.cloudL[idx] * 520.0   // ±15 true macro luminance cloud
-			clBY := wb.cloudBY[idx] * 620.0 // ±18 true macro blue-yellow cloud
+			clL := wb.cloudL[idx] * 420.0   // gentle macro luminance cloud
+			clBY := wb.cloudBY[idx] * 340.0 // reduced macro blue-yellow cloud preserves silhouette borders
 
 			checkerL := 21.0
 			if ((x>>1)&1)^hy == 0 {
@@ -433,8 +473,8 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			jitL := float64(int((q>>20)&31)-15) * 0.85
 			jitBY := float64(int((q>>26)&31)-15) * 0.70
 
-			baseL := 146.0 + clL + checkerL + jitL + eL*26.0
-			by := clBY + checkerBY + jitBY + eBY*40.0
+			baseL := 146.0 + clL + checkerL + jitL + eL*42.0
+			by := clBY + checkerBY + jitBY + eBY*48.0
 			cr := baseL + by
 			cg := baseL + by*0.72
 			cb := baseL - by
@@ -447,22 +487,26 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		}
 	}
 
-	// Draw 6–8 razor-sharp fine-line high-frequency decoy icons on top, keeping
-	// decoy centers clear of the giant silhouettes so silhouettes read cleanly.
+	// Draw 6–8 continuous razor-sharp fine-line high-frequency decoy icons on top,
+	// keeping decoy centers clear of the target giant silhouette.
 	decoyCount := 6 + r.IntN(3)
 	type decoyPos struct{ x, y float64 }
 	var decoys []decoyPos
 	for i := range decoyCount {
 		dShape := perm[1+(i%(len(catalog)-1))] // never draws targetShape as a sharp decoy
-		for range 140 {
+		for attempt := range 160 {
+			minTargetClear := 50.0
+			if attempt > 100 {
+				minTargetClear = 45.0
+			}
 			dx := 22.0 + r.Float64()*(Width-44.0)
 			dy := 22.0 + r.Float64()*(Height-44.0)
-			if math.Hypot(dx-tx, dy-ty) < 46.0 {
+			if math.Hypot(dx-tx, dy-ty) < minTargetClear {
 				continue
 			}
 			ok := true
 			for _, p := range decoys {
-				if math.Hypot(dx-p.x, dy-p.y) < 36.0 {
+				if math.Hypot(dx-p.x, dy-p.y) < 35.0 {
 					ok = false
 					break
 				}
@@ -475,7 +519,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			ang := (r.Float64()*2 - 1) * 0.40
 			ca, sa := math.Cos(ang), math.Sin(ang)
 			halo := color.RGBA{250, 252, 255, 255}
-			ink := imagegen.HSV(r.Float64()*360, 0.85, 0.24)
+			ink := imagegen.HSV(r.Float64()*360, 0.85, 0.22)
 			for _, stroke := range catalog[dShape].wire {
 				pts := make([][2]float64, len(stroke))
 				for k, p := range stroke {
@@ -484,8 +528,11 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 						dy + (p[0]*sa+p[1]*ca)*rad,
 					}
 				}
-				imagegen.Stroke(img, pts, 3.0, halo, 0.92)
-				imagegen.Stroke(img, pts, 1.4, ink, 0.98)
+				// Dense <= 0.5 px interpolation ensures continuous sharp fine-line strokes
+				// instead of beaded vertex dots.
+				dense := imagegen.Polyline(pts...)
+				imagegen.Stroke(img, dense, 2.5, halo, 0.92)
+				imagegen.Stroke(img, dense, 1.2, ink, 0.98)
 			}
 			break
 		}

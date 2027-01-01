@@ -15,7 +15,10 @@ import (
 )
 
 func TestGenerateSlitScan(t *testing.T) {
-	for seed := uint64(1); seed <= 25; seed++ {
+	maxBytes := 0
+	totalBytes := 0
+	const trials = 50
+	for seed := uint64(1); seed <= trials; seed++ {
 		p, err := Generate(rand.New(rand.NewPCG(seed, 71)), imagegen.Source{})
 		if err != nil {
 			t.Fatal(err)
@@ -30,14 +33,38 @@ func TestGenerateSlitScan(t *testing.T) {
 			t.Fatalf("seed %d: missing PromptImage", seed)
 		}
 		tg := p.Targets[0]
+		if tg.R != hitRad {
+			t.Fatalf("seed %d: got target R=%.1f, want %.1f", seed, tg.R, hitRad)
+		}
 		if tg.X < 30 || tg.X > Width-30 || tg.Y < 28 || tg.Y > Height-28 {
 			t.Fatalf("seed %d: target out of stage margins: %+v", seed, tg)
+		}
+
+		rCheck := rand.New(rand.NewPCG(seed, 89))
+		icons, _, ok := buildBackIcons(rCheck, 3, 0.10)
+		if !ok {
+			t.Fatalf("seed %d: buildBackIcons failed", seed)
+		}
+		for _, ic := range icons {
+			if ic.harmonic != 1 {
+				t.Fatalf("seed %d: expected harmonic=1 for smooth gliding, got %d", seed, ic.harmonic)
+			}
+			if ic.amp < 13.0 || ic.amp > 15.0 {
+				t.Fatalf("seed %d: amp %.2f outside [13, 15]", seed, ic.amp)
+			}
 		}
 
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(p.Image, "data:image/jpeg;base64,"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(raw) >= 70*1024 {
+			t.Fatalf("seed %d: raw JPEG %d bytes >= 70 KB budget", seed, len(raw))
+		}
+		if len(raw) > maxBytes {
+			maxBytes = len(raw)
+		}
+		totalBytes += len(raw)
 		img, err := jpeg.Decode(bytes.NewReader(raw))
 		if err != nil || img.Bounds().Dx() != Width || img.Bounds().Dy() != Height*Frames {
 			t.Fatalf("seed %d: decode bounds %v err=%v", seed, img.Bounds(), err)
@@ -60,6 +87,8 @@ func TestGenerateSlitScan(t *testing.T) {
 			t.Fatalf("seed %d: expected full-canvas grille motion across frames, got %.2f", seed, frameDiff/samples)
 		}
 	}
+	t.Logf("slit_scan JPEG size across %d seeds: avg=%.1f KB max=%.1f KB",
+		trials, float64(totalBytes)/float64(trials)/1024.0, float64(maxBytes)/1024.0)
 }
 
 func TestSlitScanFast(t *testing.T) {
