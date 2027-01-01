@@ -97,19 +97,19 @@ func hardenTiles(r *rand.Rand, img *image.RGBA) {
 		for tx := range Cols {
 			ox, oy := tx*TileW, ty*TileH
 			var gain, offset, chroma [3]float64
-			baseGain := 0.74 + r.Float64()*0.44
-			baseOff := r.Float64()*64 - 32
+			baseGain := 0.88 + r.Float64()*0.24
+			baseOff := r.Float64()*28 - 14
 			for c := range gain {
-				gain[c] = baseGain * (0.90 + r.Float64()*0.20)
-				offset[c] = baseOff + (r.Float64()*36 - 18)
+				gain[c] = baseGain * (0.95 + r.Float64()*0.10)
+				offset[c] = baseOff + (r.Float64()*14 - 7)
 			}
-			// Warm/cool opposite-sign chroma slope across the tile.
-			tilt := (r.Float64()*2 - 1) * 26.0
-			chroma[0], chroma[1], chroma[2] = tilt, (r.Float64()*2-1)*14.0, -tilt
-			sx := (r.Float64()*2 - 1) * 0.32
-			sy := (r.Float64()*2 - 1) * 0.32
-			quad := (r.Float64()*2 - 1) * 0.16
-			rimBias := (r.Float64()*2 - 1) * 26.0
+			// Mild warm/cool opposite-sign chroma slope across the tile.
+			tilt := (r.Float64()*2 - 1) * 12.0
+			chroma[0], chroma[1], chroma[2] = tilt, (r.Float64()*2-1)*6.0, -tilt
+			sx := (r.Float64()*2 - 1) * 0.16
+			sy := (r.Float64()*2 - 1) * 0.16
+			quad := (r.Float64()*2 - 1) * 0.08
+			rimBias := (r.Float64()*2 - 1) * 24.0
 			phi := r.Float64() * 2 * math.Pi
 			cosP, sinP := math.Cos(phi), math.Sin(phi)
 

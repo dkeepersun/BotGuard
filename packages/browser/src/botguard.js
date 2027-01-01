@@ -56,8 +56,11 @@ const COOLDOWN_MS = 10_000;
 const MAX_POINTS = 400; // the gateway's slider.MaxPoints
 const MAX_GRID_CLICKS = 24; // the gateway's grid.MaxClicks
 const MAX_CLICK_PATH = 120; // downsampled pointer path cap for click and grid puzzles
-// Kinds answered with ordered clicks on the picture.
-const CLICK_KINDS = ['click_text', 'click_order', 'click_icon', 'click_shape', 'clock', 'spatial', 'trace_end', 'spatial_3d', 'motion'];
+// Kinds answered with ordered clicks (or 1-Tap single click) on the picture.
+const CLICK_KINDS = [
+  'click_text', 'click_order', 'click_icon', 'click_shape', 'clock', 'spatial',
+  'trace_end', 'spatial_3d', 'motion', 'slit_scan', 'shadow_anomaly', 'hybrid_pop', 'gabor_pop',
+];
 // Kinds answered by selecting cells of a grid, then confirming.
 const GRID_KINDS = ['grid_count', 'mirror', 'gestalt'];
 
@@ -90,7 +93,7 @@ const PROGRESS_MS = 100; // minimum spacing of progress repaints
 export const MESSAGES = {
   'zh-CN': {
     dialog: '人机验证', close: '关闭', retry: '重试', confirm: '确认', clear: '重置', refresh: '换一张', fallback: '无法完成验证？',
-    bgAlt: '拼图背景', pieceAlt: '拼图块', discAlt: '需要转正的圆盘', iconsAlt: '按顺序要点击的图标', clickAlt: '点选图片', refAlt: '示例图形',
+    bgAlt: '拼图背景', pieceAlt: '拼图块', discAlt: '需要转正的圆盘', iconsAlt: '按顺序要点击的图标', singleIconAlt: '要寻找的目标图形', clickAlt: '点选图片', refAlt: '示例图形',
     jigsawAria: '拖动一块拼图到另一块上交换位置',
     idle: '点击进行人机验证', idleSub: '大多数情况下无需操作，必要时会出现拼图或点选题', expired: '验证已过期，点击重新验证',
     loading: '正在获取验证…', loadingFallback: '正在准备无障碍验证…', checking: '正在校验…', fallbackSolving: '正在进行无障碍验证，需要几秒…',
@@ -104,7 +107,8 @@ export const MESSAGES = {
     rotateTitle: '请转正中间的立像圆盘', rotateSub: '拖动滑块，按重力与光影将立像旋转至竖直向上', rotateHint: '向右拖动，转正圆盘',
     rotateAria: '拖动滑块转动圆盘，也可以用左右方向键转动、回车确认', degrees: '{n} 度',
     stepUpNotice: '请继续完成第二轮安全验证',
-    clickTitle: '请按提示依次点击', clickSub: '共 {n} 处', gridTitle: '请按提示选出所有符合的格子', gridSub: '选好后点“确认”',
+    clickTitle: '请按提示依次点击', clickSub: '共 {n} 处', clickOneTitle: '请点击目标位置', clickOneSub: '按提示点一下即可',
+    gridTitle: '请按提示选出所有符合的格子', gridSub: '选好后点“确认”',
     jigsawTitle: '请把错位的两块交换回来', jigsawSub: '拖动其中一块，放到另一块上', jigsawDrop: '请把这一块拖到另一块上',
     dragBroken: '拖动被打断，请重新拖动滑块', jigsawBroken: '拖动被打断，请重新拖动',
     wrongSlider: '没有对准，请再试一次', wrongJigsaw: '交换的两块不对，请再试一次', wrongGrid: '选择不正确，请再试一次',
@@ -114,7 +118,7 @@ export const MESSAGES = {
   },
   'zh-TW': {
     dialog: '人機驗證', close: '關閉', retry: '重試', confirm: '確認', clear: '重置', refresh: '換一張', fallback: '無法完成驗證？',
-    bgAlt: '拼圖背景', pieceAlt: '拼圖塊', discAlt: '需要轉正的圓盤', iconsAlt: '按順序要點擊的圖示', clickAlt: '點選圖片', refAlt: '示例圖形',
+    bgAlt: '拼圖背景', pieceAlt: '拼圖塊', discAlt: '需要轉正的圓盤', iconsAlt: '按順序要點擊的圖示', singleIconAlt: '要尋找的目標圖形', clickAlt: '點選圖片', refAlt: '示例圖形',
     jigsawAria: '拖動一塊拼圖到另一塊上交換位置',
     idle: '點擊進行人機驗證', idleSub: '大多數情況下無需操作，必要時會出現拼圖或點選題', expired: '驗證已過期，點擊重新驗證',
     loading: '正在取得驗證…', loadingFallback: '正在準備無障礙驗證…', checking: '正在校驗…', fallbackSolving: '正在進行無障礙驗證，需要幾秒…',
@@ -128,7 +132,8 @@ export const MESSAGES = {
     rotateTitle: '請轉正中間的立像圓盤', rotateSub: '拖動滑塊，按重力與光影將立像旋轉至豎直向上', rotateHint: '向右拖動，轉正圓盤',
     rotateAria: '拖動滑塊轉動圓盤，也可以用左右方向鍵轉動、Enter 確認', degrees: '{n} 度',
     stepUpNotice: '請繼續完成第二輪安全驗證',
-    clickTitle: '請按提示依次點擊', clickSub: '共 {n} 處', gridTitle: '請按提示選出所有符合的格子', gridSub: '選好後點「確認」',
+    clickTitle: '請按提示依次點擊', clickSub: '共 {n} 處', clickOneTitle: '請點擊目標位置', clickOneSub: '按提示點一下即可',
+    gridTitle: '請按提示選出所有符合的格子', gridSub: '選好後點「確認」',
     jigsawTitle: '請把錯位的兩塊交換回來', jigsawSub: '拖動其中一塊，放到另一塊上', jigsawDrop: '請把這一塊拖到另一塊上',
     dragBroken: '拖動被打斷，請重新拖動滑塊', jigsawBroken: '拖動被打斷，請重新拖動',
     wrongSlider: '沒有對準，請再試一次', wrongJigsaw: '交換的兩塊不對，請再試一次', wrongGrid: '選擇不正確，請再試一次',
@@ -142,7 +147,7 @@ export const MESSAGES = {
   },
   en: {
     dialog: 'Human verification', close: 'Close', retry: 'Retry', confirm: 'Confirm', clear: 'Reset', refresh: 'New puzzle', fallback: 'Can’t complete it?',
-    bgAlt: 'Puzzle background', pieceAlt: 'Puzzle piece', discAlt: 'Disc to turn upright', iconsAlt: 'Icons to click in order', clickAlt: 'Picture to click on', refAlt: 'Example shape',
+    bgAlt: 'Puzzle background', pieceAlt: 'Puzzle piece', discAlt: 'Disc to turn upright', iconsAlt: 'Icons to click in order', singleIconAlt: 'Target shape to find', clickAlt: 'Picture to click on', refAlt: 'Example shape',
     jigsawAria: 'Drag one tile onto another to swap them',
     idle: 'Click to verify you are human', idleSub: 'Usually nothing to do; a puzzle appears only when needed', expired: 'Verification expired, click to verify again',
     loading: 'Loading…', loadingFallback: 'Preparing the accessible check…', checking: 'Checking…', fallbackSolving: 'Running the accessible check, a few seconds…',
@@ -156,7 +161,8 @@ export const MESSAGES = {
     rotateTitle: 'Turn the 3D figure upright', rotateSub: 'Drag the slider until the object stands upright under gravity', rotateHint: 'Drag right to turn',
     rotateAria: 'Drag to turn the disc; or use the arrow keys and press Enter', degrees: '{n} degrees',
     stepUpNotice: 'Please complete step 2 of 2',
-    clickTitle: 'Click as the prompt says', clickSub: '{n} to click', gridTitle: 'Select every matching cell', gridSub: 'Then press Confirm',
+    clickTitle: 'Click as the prompt says', clickSub: '{n} to click', clickOneTitle: 'Click the target', clickOneSub: 'Tap once as prompted',
+    gridTitle: 'Select every matching cell', gridSub: 'Then press Confirm',
     jigsawTitle: 'Swap the two misplaced tiles back', jigsawSub: 'Drag one onto the other', jigsawDrop: 'Drop this tile onto another one',
     dragBroken: 'The drag was interrupted, please drag again', jigsawBroken: 'The drag was interrupted, please drag again',
     wrongSlider: 'Not lined up, please try again', wrongJigsaw: 'Those are not the two tiles, please try again', wrongGrid: 'Not the right cells, please try again',
@@ -270,10 +276,12 @@ const STYLE = `
   color: #fff; font: 600 13px/24px sans-serif; text-align: center; box-shadow: 0 0 0 2px #fff; pointer-events: none; }
 .foot .left button { margin-right: 12px; }
 .prompt-img { display: block; height: 30px; margin: -2px 0 8px; border-radius: 6px; }
+.prompt-img.single { height: 46px; width: auto; border: 1px solid var(--bg-line); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
 .prompt-img.ref { height: 56px; }
 /* Grid kinds: cells over the picture toggle on click; Confirm submits. */
 .cstage .cells { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: grid; }
-.cstage .cell { position: relative; border-radius: 3px; }
+.cstage .cell { position: relative; border-radius: 3px; cursor: pointer; transition: background-color .12s, box-shadow .12s; }
+@media (hover: hover) { .cstage .cell:hover:not(.on) { background: rgba(9, 105, 218, .07); } }
 .cstage .cell.on { box-shadow: inset 0 0 0 3px var(--bg-accent); background: rgba(9, 105, 218, .16); }
 .cstage .cell.on::after { content: "✓"; position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%;
   background: var(--bg-accent); color: #fff; font: 700 12px/18px sans-serif; text-align: center; box-shadow: 0 0 0 2px #fff; }
@@ -1385,9 +1393,11 @@ export class BotGuardWidget extends ElementBase {
     this.#root.querySelector('.confirm').hidden = true;
     this.#root.querySelector('.prompt').textContent = c.prompt;
     stage.style.aspectRatio = `${c.width} / ${c.height}`;
+    const single = Number(c.targets) === 1;
     const promptImg = this.#root.querySelector('.prompt-img');
     promptImg.classList.remove('ref');
-    promptImg.alt = this.#t('iconsAlt');
+    promptImg.classList.toggle('single', single && Boolean(c.prompt_image));
+    promptImg.alt = this.#t(single ? 'singleIconAlt' : 'iconsAlt');
     promptImg.hidden = !c.prompt_image;
     if (c.prompt_image) promptImg.src = c.prompt_image;
     if (stepNote) {
@@ -1397,7 +1407,7 @@ export class BotGuardWidget extends ElementBase {
       delete msg.dataset.tone;
       msg.textContent = '';
     }
-    clear.hidden = false;
+    clear.hidden = single;
     img.style.height = '100%';
     img.style.top = '0';
     img.hidden = false;
@@ -1406,7 +1416,8 @@ export class BotGuardWidget extends ElementBase {
     const stopAnim = this.#startSpriteAnimation(round, img, canvas, c);
     marks.replaceChildren();
     this.#view = 'puzzle';
-    this.#show('puzzle', this.#t('clickTitle'), this.#t('clickSub', { n: c.targets }));
+    if (single) this.#show('puzzle', this.#t('clickOneTitle'), this.#t('clickOneSub'));
+    else this.#show('puzzle', this.#t('clickTitle'), this.#t('clickSub', { n: c.targets }));
     const shownAt = performance.now();
 
     return new Promise((resolve) => {
@@ -1612,6 +1623,7 @@ export class BotGuardWidget extends ElementBase {
     this.#root.querySelector('.prompt').textContent = g.prompt;
     stage.style.aspectRatio = `${g.width} / ${g.height}`;
     const promptImg = this.#root.querySelector('.prompt-img');
+    promptImg.classList.remove('single');
     promptImg.classList.add('ref');
     promptImg.alt = this.#t('refAlt');
     promptImg.hidden = !g.prompt_image;

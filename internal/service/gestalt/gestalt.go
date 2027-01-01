@@ -28,32 +28,32 @@ const (
 	Width  = 320
 	Height = 200
 	Rows   = 2
-	Cols   = 4
+	Cols   = 3
 )
 
 func kanizsaPrompt(variant, sides int) prompt.Text {
-	cnShape, twShape, enShape := "三角形", "三角形", "triangle"
+	cnShape, twShape, enShape := "三角", "三角", "triangle"
 	if sides == 4 {
-		cnShape, twShape, enShape = "四边形", "四邊形", "four-sided quadrilateral"
+		cnShape, twShape, enShape = "方框", "方框", "quadrilateral"
 	}
 	switch variant % 3 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: "找出所有由圆饼缺口向内围出隐形【" + cnShape + "】轮廓的方格",
-			prompt.ZhTW: "找出所有由圓餅缺口向內圍出隱形【" + twShape + "】輪廓的方格",
-			prompt.En:   "Find all cells where the notched discs align inward to form an illusory " + enShape,
+			prompt.ZhCN: "点错觉" + cnShape + "的格子",
+			prompt.ZhTW: "點錯覺" + twShape + "的格子",
+			prompt.En:   "Tap cells with illusory " + enShape,
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: "请勾选缺口对齐形成错觉【" + cnShape + "】的全部格子（缺口错开或其它形状不选）",
-			prompt.ZhTW: "請勾選缺口對齊形成錯覺【" + twShape + "】的全部格子（缺口錯開或其它形狀不選）",
-			prompt.En:   "Mark every tile enclosing a phantom " + enShape + " between the Pac-Man cutouts (skip misaligned or other shapes)",
+			prompt.ZhCN: "选围出" + cnShape + "的方格",
+			prompt.ZhTW: "選圍出" + twShape + "的方格",
+			prompt.En:   "Pick tiles forming phantom " + enShape,
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "请选出所有由缺口围出隐形【" + cnShape + "】的方格",
-			prompt.ZhTW: "請選出所有由缺口圍出隱形【" + twShape + "】的方格",
-			prompt.En:   "Select every cell whose inward cutouts form an illusory " + enShape,
+			prompt.ZhCN: "选隐形" + cnShape + "的格子",
+			prompt.ZhTW: "選隱形" + twShape + "的格子",
+			prompt.En:   "Select cells with illusory " + enShape,
 		}
 	}
 }
@@ -62,21 +62,21 @@ func ringsPrompt(variant int) prompt.Text {
 	switch variant % 3 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: "找出所有两个圆环真正【互相穿插锁扣在一起】的方格（仅上下叠放未扣住的不要选）",
-			prompt.ZhTW: "找出所有兩個圓環真正【互相穿插鎖扣在一起】的方格（僅上下疊放未扣住的不要選）",
-			prompt.En:   "Find all cells where the two rings are physically interlocked (skip pairs where one ring merely rests on top of the other)",
+			prompt.ZhCN: "点两环套住的格子",
+			prompt.ZhTW: "點兩環套住的格子",
+			prompt.En:   "Tap cells with linked rings",
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: "请勾选双环一上一下互相套住的全部格子；直接平叠在上面可分开的不要选",
-			prompt.ZhTW: "請勾選雙環一上一下互相套住的全部格子；直接平疊在上面可分開的不要選",
-			prompt.En:   "Pick every tile showing two linked rings hooked through each other, ignoring unlinked rings stacked flat",
+			prompt.ZhCN: "选圆环互扣的方格",
+			prompt.ZhTW: "選圓環互扣的方格",
+			prompt.En:   "Pick tiles with interlocked rings",
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "请选出所有两个圆环真正【互相扣连套住】的方格，单纯上下叠放的不选",
-			prompt.ZhTW: "請選出所有兩個圓環真正【互相扣連套住】的方格，單純上下疊放的不選",
-			prompt.En:   "Select every cell where the two rings are interlocked (linked together); skip unlinked stacked pairs",
+			prompt.ZhCN: "选双环相扣的格子",
+			prompt.ZhTW: "選雙環相扣的格子",
+			prompt.En:   "Select cells with interlocked rings",
 		}
 	}
 }
@@ -84,9 +84,9 @@ func ringsPrompt(variant int) prompt.Text {
 func drawKanizsaCell(r *rand.Rand, img *image.RGBA, cx, cy float64, sides int, aligned bool) {
 	verts := make([][2]float64, sides)
 	baseRot := (r.Float64()*2 - 1) * 0.75
-	polyRad := 22.0 + (r.Float64()*2-1)*1.8
+	polyRad := 28.0 + (r.Float64()*2-1)*2.0
 	if sides == 3 {
-		polyRad = 23.5 + (r.Float64()*2-1)*1.8
+		polyRad = 30.0 + (r.Float64()*2-1)*2.0
 	}
 	for k := range sides {
 		ang := baseRot - math.Pi/2 + 2*math.Pi*float64(k)/float64(sides)
@@ -95,7 +95,7 @@ func drawKanizsaCell(r *rand.Rand, img *image.RGBA, cx, cy float64, sides int, a
 	}
 
 	discCol := imagegen.HSV(r.Float64()*360, 0.68+r.Float64()*0.20, 0.28+r.Float64()*0.14)
-	discRad := 10.6 + r.Float64()*1.0
+	discRad := 13.6 + r.Float64()*1.2
 
 	// Precompute misalignment twists when !aligned so no closed illusory shape emerges.
 	twists := make([]float64, sides)
@@ -152,19 +152,19 @@ func drawKanizsaCell(r *rand.Rand, img *image.RGBA, cx, cy float64, sides int, a
 }
 
 func paintRingPixel(img *image.RGBA, px, py int, d float64, col color.RGBA) {
-	const halfW = 3.3
-	const rimW = 4.4
+	const halfW = 4.3
+	const rimW = 5.7
 	if d > rimW+0.5 {
 		return
 	}
-	dark := color.RGBA{24, 28, 36, 255}
+	dark := color.RGBA{20, 24, 32, 255}
 	if d > halfW {
 		cov := math.Max(0, math.Min(1, rimW+0.5-d))
 		imagegen.Blend(img, px, py, dark, cov)
 		return
 	}
-	if d < 1.25 {
-		mix := (1.25 - d) / 1.25 * 0.55
+	if d < 1.75 {
+		mix := (1.75 - d) / 1.75 * 0.62
 		hi := color.RGBA{
 			uint8(min(255, int(float64(col.R)*(1-mix)+255*mix))),
 			uint8(min(255, int(float64(col.G)*(1-mix)+255*mix))),
@@ -182,8 +182,8 @@ func drawRingsCell(r *rand.Rand, img *image.RGBA, cx, cy float64, linked bool) {
 	ux, uy := math.Cos(ang), math.Sin(ang)
 	vx, vy := -uy, ux
 
-	ringR := 16.2 + (r.Float64()*2-1)*0.8
-	sep := 14.4 + (r.Float64()*2-1)*0.8
+	ringR := 21.0 + (r.Float64()*2-1)*0.9
+	sep := 18.6 + (r.Float64()*2-1)*0.9
 	c0x, c0y := cx-0.5*sep*ux, cy-0.5*sep*uy
 	c1x, c1y := cx+0.5*sep*ux, cy+0.5*sep*uy
 
@@ -198,20 +198,35 @@ func drawRingsCell(r *rand.Rand, img *image.RGBA, cx, cy float64, linked bool) {
 		ring0OverBot = !ring0OverTop
 	}
 
-	const reach = 31
+	const reach = 42
 	x0, y0 := max(0, int(cx)-reach), max(0, int(cy)-reach)
 	x1, y1 := min(Width, int(cx)+reach+1), min(Height, int(cy)+reach+1)
-	const shadW = 6.3
-	const rimW = 4.4
+	const shadW = 8.8
+	const rimW = 5.7
+	minR := math.Max(0, ringR-shadW)
+	minR2 := minR * minR
+	maxR2 := (ringR + shadW) * (ringR + shadW)
 
 	for py := y0; py < y1; py++ {
 		fy := float64(py) + 0.5
+		dy0, dy1 := fy-c0y, fy-c1y
+		dy0Sq, dy1Sq := dy0*dy0, dy1*dy1
 		for px := x0; px < x1; px++ {
 			fx := float64(px) + 0.5
-			d0 := math.Abs(math.Hypot(fx-c0x, fy-c0y) - ringR)
-			d1 := math.Abs(math.Hypot(fx-c1x, fy-c1y) - ringR)
-			if d0 > shadW && d1 > shadW {
+			dx0, dx1 := fx-c0x, fx-c1x
+			r0Sq := dx0*dx0 + dy0Sq
+			r1Sq := dx1*dx1 + dy1Sq
+			in0 := r0Sq >= minR2 && r0Sq <= maxR2
+			in1 := r1Sq >= minR2 && r1Sq <= maxR2
+			if !in0 && !in1 {
 				continue
+			}
+			d0, d1 := 100.0, 100.0
+			if in0 {
+				d0 = math.Abs(math.Sqrt(r0Sq) - ringR)
+			}
+			if in1 {
+				d1 = math.Abs(math.Sqrt(r1Sq) - ringR)
 			}
 			side := (fx-cx)*vx + (fy-cy)*vy
 			zeroOnTop := ring0OverTop
@@ -222,15 +237,15 @@ func drawRingsCell(r *rand.Rand, img *image.RGBA, cx, cy float64, linked bool) {
 			if zeroOnTop {
 				paintRingPixel(img, px, py, d1, col1)
 				if d1 <= rimW+0.5 && d0 <= shadW {
-					a := 0.48 * math.Max(0, math.Min(1, (shadW-d0)/2.2))
-					imagegen.Blend(img, px, py, color.RGBA{10, 14, 22, 255}, a)
+					a := 0.64 * math.Max(0, math.Min(1, (shadW-d0)/3.1))
+					imagegen.Blend(img, px, py, color.RGBA{8, 12, 20, 255}, a)
 				}
 				paintRingPixel(img, px, py, d0, col0)
 			} else {
 				paintRingPixel(img, px, py, d0, col0)
 				if d0 <= rimW+0.5 && d1 <= shadW {
-					a := 0.48 * math.Max(0, math.Min(1, (shadW-d1)/2.2))
-					imagegen.Blend(img, px, py, color.RGBA{10, 14, 22, 255}, a)
+					a := 0.64 * math.Max(0, math.Min(1, (shadW-d1)/3.1))
+					imagegen.Blend(img, px, py, color.RGBA{8, 12, 20, 255}, a)
 				}
 				paintRingPixel(img, px, py, d1, col1)
 			}
@@ -238,21 +253,20 @@ func drawRingsCell(r *rand.Rand, img *image.RGBA, cx, cy float64, linked bool) {
 	}
 }
 
-// Generate creates a 2×4 Gestalt or topological-ring grid puzzle.
+// Generate creates a 2×3 Gestalt or topological-ring grid puzzle with 2 answer cells.
 func Generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, error) {
 	total := Rows * Cols
-	ansCount := 2 + r.IntN(2) // 2 or 3 answer cells
+	const ansCount = 2
 	ans := slices.Clone(r.Perm(total)[:ansCount])
 	slices.Sort(ans)
 
 	bg, _ := src.Background(r, Width, Height)
 	// Bright clean paper surface so Kanizsa illusory brightness and 3D crossing
 	// shadows read effortlessly at compact widget sizes.
-	paper := color.RGBA{245, 247, 250, 255}
-	for y := range Height {
-		for x := range Width {
-			imagegen.Blend(bg, x, y, paper, 0.72)
-		}
+	for i := 0; i < len(bg.Pix); i += 4 {
+		bg.Pix[i] = uint8((int(bg.Pix[i])*72 + 245*184) >> 8)
+		bg.Pix[i+1] = uint8((int(bg.Pix[i+1])*72 + 247*184) >> 8)
+		bg.Pix[i+2] = uint8((int(bg.Pix[i+2])*72 + 250*184) >> 8)
 	}
 
 	var pt prompt.Text

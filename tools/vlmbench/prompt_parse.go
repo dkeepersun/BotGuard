@@ -48,9 +48,13 @@ func BuildUserPrompt(s Sample) string {
 	case domain.ClickKind(s.Kind):
 		fmt.Fprintf(&b, "Instruction: %s\n", s.Prompt)
 		if s.PromptImageDataURL != "" {
-			b.WriteString("A second reference image is attached showing the target icons in left-to-right click order.\n")
+			if s.Targets == 1 {
+				b.WriteString("A second reference image is attached showing the single target shape to locate.\n")
+			} else {
+				b.WriteString("A second reference image is attached showing the target icons in left-to-right click order.\n")
+			}
 		}
-		if s.Kind == domain.KindMotion && s.MotionMode == "multi" && s.Frames > 1 {
+		if s.MotionMode == "multi" && s.Frames > 1 {
 			fmt.Fprintf(&b, "Note: The attached vertical sprite sheet stacks %d animation frames (%dx%d each, top-to-bottom at %d FPS). Report target coordinates [x, y] within a single %dx%d frame.\n",
 				s.Frames, s.Width, s.Height, s.FPS, s.Width, s.Height)
 		}

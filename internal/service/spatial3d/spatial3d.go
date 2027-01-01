@@ -13,7 +13,6 @@ import (
 	"image"
 	"math"
 	"math/rand/v2"
-	"strings"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -39,19 +38,19 @@ type namedColor struct {
 }
 
 var palette = []namedColor{
-	{prompt.Text{prompt.ZhCN: "红色", prompt.ZhTW: "紅色", prompt.En: "red"}, [3]float64{0.88, 0.22, 0.24}},
-	{prompt.Text{prompt.ZhCN: "蓝色", prompt.ZhTW: "藍色", prompt.En: "blue"}, [3]float64{0.20, 0.44, 0.88}},
-	{prompt.Text{prompt.ZhCN: "绿色", prompt.ZhTW: "綠色", prompt.En: "green"}, [3]float64{0.18, 0.66, 0.36}},
-	{prompt.Text{prompt.ZhCN: "黄色", prompt.ZhTW: "黃色", prompt.En: "yellow"}, [3]float64{0.94, 0.74, 0.12}},
-	{prompt.Text{prompt.ZhCN: "紫色", prompt.ZhTW: "紫色", prompt.En: "purple"}, [3]float64{0.60, 0.28, 0.82}},
+	{prompt.Text{prompt.ZhCN: "红", prompt.ZhTW: "紅", prompt.En: "red"}, [3]float64{0.88, 0.22, 0.24}},
+	{prompt.Text{prompt.ZhCN: "蓝", prompt.ZhTW: "藍", prompt.En: "blue"}, [3]float64{0.20, 0.44, 0.88}},
+	{prompt.Text{prompt.ZhCN: "绿", prompt.ZhTW: "綠", prompt.En: "green"}, [3]float64{0.18, 0.66, 0.36}},
+	{prompt.Text{prompt.ZhCN: "黄", prompt.ZhTW: "黃", prompt.En: "yellow"}, [3]float64{0.94, 0.74, 0.12}},
+	{prompt.Text{prompt.ZhCN: "紫", prompt.ZhTW: "紫", prompt.En: "purple"}, [3]float64{0.60, 0.28, 0.82}},
 }
 
 var shapeNames = []prompt.Text{
-	{prompt.ZhCN: "球体", prompt.ZhTW: "球體", prompt.En: "sphere"},
+	{prompt.ZhCN: "球", prompt.ZhTW: "球", prompt.En: "sphere"},
 	{prompt.ZhCN: "圆柱", prompt.ZhTW: "圓柱", prompt.En: "cylinder"},
-	{prompt.ZhCN: "立方体", prompt.ZhTW: "立方體", prompt.En: "cube"},
+	{prompt.ZhCN: "方块", prompt.ZhTW: "方塊", prompt.En: "cube"},
 	{prompt.ZhCN: "圆锥", prompt.ZhTW: "圓錐", prompt.En: "cone"},
-	{prompt.ZhCN: "六棱柱", prompt.ZhTW: "六稜柱", prompt.En: "hexagonal prism"},
+	{prompt.ZhCN: "柱块", prompt.ZhTW: "柱塊", prompt.En: "prism"},
 }
 
 type vec3 struct{ x, y, z float64 }
@@ -340,40 +339,39 @@ func clausePhrase(c clause, solids []solid, lang string) string {
 		a := solids[c.anchor].label(lang)
 		switch lang {
 		case prompt.ZhTW:
-			return fmt.Sprintf("疊在%s正上方的立體物", a)
+			return a + "上方"
 		case prompt.En:
-			return fmt.Sprintf("the 3D object stacked directly on top of the %s", a)
+			return "object on top of " + a
 		default:
-			return fmt.Sprintf("叠在%s正上方的立体物", a)
+			return a + "上方"
 		}
 	case qStackBase:
 		a := solids[c.anchor].label(lang)
 		switch lang {
 		case prompt.ZhTW:
-			return fmt.Sprintf("在下方托住%s的底座立體物", a)
+			return a + "底座"
 		case prompt.En:
-			return fmt.Sprintf("the base 3D object supporting the %s from underneath", a)
+			return "base under " + a
 		default:
-			return fmt.Sprintf("在下方托住%s的底座立体物", a)
+			return a + "底座"
 		}
 	case qPointedByCone:
-		a := solids[c.anchor].label(lang)
 		switch lang {
 		case prompt.ZhTW:
-			return fmt.Sprintf("被%s尖端所指向的立體物", a)
+			return "圓錐所指"
 		case prompt.En:
-			return fmt.Sprintf("the 3D object pointed at by the sharp tip of the %s", a)
+			return "object cone points to"
 		default:
-			return fmt.Sprintf("被%s尖端所指向的立体物", a)
+			return "圆锥所指"
 		}
 	default:
 		switch lang {
 		case prompt.ZhTW:
-			return "桌面上離鏡頭最近（最靠前）的那個立體物"
+			return "最前物體"
 		case prompt.En:
-			return "the 3D object closest to the viewer at the front edge of the table"
+			return "frontmost object"
 		default:
-			return "桌面上离镜头最近（最靠前）的那个立体物"
+			return "最前物体"
 		}
 	}
 }
@@ -385,27 +383,27 @@ func buildPrompt(variant int, solids []solid, c0, c1 clause) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("观察三维桌面场景，先点击%s，再点击%s", p0CN, p1CN),
-			prompt.ZhTW: fmt.Sprintf("觀察三維桌面場景，先點擊%s，再點擊%s", p0TW, p1TW),
-			prompt.En:   fmt.Sprintf("Inspect the 3D scene: first click %s, then click %s", p0EN, p1EN),
+			prompt.ZhCN: fmt.Sprintf("先%s再%s", p0CN, p1CN),
+			prompt.ZhTW: fmt.Sprintf("先%s再%s", p0TW, p1TW),
+			prompt.En:   fmt.Sprintf("First %s, then %s", p0EN, p1EN),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请按顺序点选立体目标：1) %s；2) %s", p0CN, p1CN),
-			prompt.ZhTW: fmt.Sprintf("請按順序點選立體目標：1) %s；2) %s", p0TW, p1TW),
-			prompt.En:   fmt.Sprintf("Select in sequence: (1) %s, (2) %s", p0EN, p1EN),
+			prompt.ZhCN: fmt.Sprintf("点选%s→%s", p0CN, p1CN),
+			prompt.ZhTW: fmt.Sprintf("點選%s→%s", p0TW, p1TW),
+			prompt.En:   fmt.Sprintf("Select: %s -> %s", p0EN, p1EN),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("按先后顺序找出三维物体：%s → %s", p0CN, p1CN),
-			prompt.ZhTW: fmt.Sprintf("按先後順序找出三維物體：%s → %s", p0TW, p1TW),
-			prompt.En:   fmt.Sprintf("Find and click in 3D space: %s -> %s", p0EN, p1EN),
+			prompt.ZhCN: fmt.Sprintf("依次%s→%s", p0CN, p1CN),
+			prompt.ZhTW: fmt.Sprintf("依次%s→%s", p0TW, p1TW),
+			prompt.En:   fmt.Sprintf("Tap in order: %s -> %s", p0EN, p1EN),
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "依次点击：" + strings.Join([]string{"①" + p0CN, "②" + p1CN}, "，"),
-			prompt.ZhTW: "依次點擊：" + strings.Join([]string{"①" + p0TW, "②" + p1TW}, "，"),
-			prompt.En:   "Click in order: " + strings.Join([]string{"① " + p0EN, "② " + p1EN}, "; "),
+			prompt.ZhCN: fmt.Sprintf("点：%s→%s", p0CN, p1CN),
+			prompt.ZhTW: fmt.Sprintf("點：%s→%s", p0TW, p1TW),
+			prompt.En:   fmt.Sprintf("Click: %s -> %s", p0EN, p1EN),
 		}
 	}
 }
@@ -430,9 +428,12 @@ func makeSolid(r *rand.Rand, shape, col int, pos vec3, rad, hh float64) solid {
 }
 
 func buildScene(r *rand.Rand) ([]solid, []clause) {
-	// Pick unique (color, shape) combinations: index 0 is reserved for the horizontal pointer cone.
+	// Pick unique (color, shape) combinations: sCone is the sole cone in the
+	// scene so "圆锥所指" is 100% unambiguous without colour qualification, and
+	// shapeHexPrism ("六棱柱") is retired in favour of familiar everyday solids.
 	coneColor := r.IntN(len(palette))
-	flatBases := []int{shapeCylinder, shapeCube, shapeHexPrism}
+	flatBases := []int{shapeCylinder, shapeCube}
+	everydayShapes := []int{shapeSphere, shapeCylinder, shapeCube}
 
 	type pair struct{ c, s int }
 	used := map[pair]bool{{coneColor, shapeCone}: true}
@@ -445,12 +446,11 @@ func buildScene(r *rand.Rand) ([]solid, []clause) {
 			}
 		}
 	}
-	allShapes := []int{shapeSphere, shapeCylinder, shapeCube, shapeCone, shapeHexPrism}
 	basePair := pickUnique(flatBases)
-	topPair := pickUnique(allShapes)
-	pointedPair := pickUnique([]int{shapeSphere, shapeCylinder, shapeCube, shapeHexPrism})
-	frontPair := pickUnique([]int{shapeSphere, shapeCylinder, shapeCube, shapeHexPrism})
-	extraPair := pickUnique(allShapes)
+	topPair := pickUnique(everydayShapes)
+	pointedPair := pickUnique(everydayShapes)
+	frontPair := pickUnique(everydayShapes)
+	extraPair := pickUnique(everydayShapes)
 
 	// Left/right flip so scenes never memorize a fixed side.
 	flipX := 1.0

@@ -28,9 +28,11 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/clicktext"
 	"github.com/dkeepersun/BotGuard/internal/service/clientip"
 	"github.com/dkeepersun/BotGuard/internal/service/clock"
+	"github.com/dkeepersun/BotGuard/internal/service/gaborpop"
 	"github.com/dkeepersun/BotGuard/internal/service/gestalt"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/gridcount"
+	"github.com/dkeepersun/BotGuard/internal/service/hybridpop"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
@@ -40,8 +42,10 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
+	"github.com/dkeepersun/BotGuard/internal/service/shadowanomaly"
 	"github.com/dkeepersun/BotGuard/internal/service/slider"
 	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
+	"github.com/dkeepersun/BotGuard/internal/service/slitscan"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial3d"
 	"github.com/dkeepersun/BotGuard/internal/service/traceend"
@@ -281,23 +285,40 @@ func (g *Gateway) chooseKind(policy domain.ActionPolicy, level string, fallback 
 	case policy.Mode == domain.ModeInvisible:
 		return domain.KindInvisible, factor
 	case secLevel == domain.SecurityFortress:
-		// L4 Fortress never allows invisible bypass or PoW-only fallback:
-		// when the action offers both kinematic drag/swap kinds and cognitive
-		// click/grid kinds, Round 1 starts with kinematic drag/swap so Round 2
-		// can escalate to a heterogeneous high-cognition/motion puzzle.
-		var dragPool, otherPool []string
+		// L4 Fortress never allows invisible bypass or PoW-only fallback.
+		// Round 1 draws randomly from configured kinematic drag/swap kinds and
+		// System-1 static intuition high-defense kinds (shadow_anomaly,
+		// hybrid_pop, gabor_pop) that have at least one heterogeneous perceptual
+		// family available for Round 2 (~2.4s smooth two-round completion).
+		var starterPool []string
 		for _, k := range kinds {
-			if domain.DragKind(k) || k == domain.KindJigsaw {
-				dragPool = append(dragPool, k)
-			} else {
-				otherPool = append(otherPool, k)
+			if !fortressStarterKind(k) {
+				continue
+			}
+			fam := kindFamily(k)
+			for _, other := range kinds {
+				if kindFamily(other) != fam {
+					starterPool = append(starterPool, k)
+					break
+				}
 			}
 		}
 		pool := kinds
-		if len(dragPool) > 0 && len(otherPool) > 0 {
-			pool = dragPool
+		if len(starterPool) > 0 {
+			pool = starterPool
 		}
 		if level == risk.LevelHigh {
+			// Under high risk, prefer L4 high-defense starters randomly rather
+			// than deadlocking onto a single kind.
+			var highPool []string
+			for _, k := range pool {
+				if domain.NeedsL4Widget(k) {
+					highPool = append(highPool, k)
+				}
+			}
+			if len(highPool) > 0 {
+				return highPool[pick(len(highPool))], factor
+			}
 			return domain.Hardest(pool), factor
 		}
 		return pool[pick(len(pool))], factor
@@ -430,8 +451,16 @@ func (g *Gateway) generate(kind string, src imagegen.Source) (any, error) {
 		return spatial.Generate(r, src)
 	case domain.KindSpatial3D:
 		return spatial3d.Generate(r, src)
+	case domain.KindShadowAnomaly:
+		return shadowanomaly.Generate(r, src)
+	case domain.KindHybridPop:
+		return hybridpop.Generate(r, src)
+	case domain.KindGaborPop:
+		return gaborpop.Generate(r, src)
 	case domain.KindMotion:
 		return motion.Generate(r, src)
+	case domain.KindSlitScan:
+		return slitscan.Generate(r, src)
 	case domain.KindClickShape:
 		return clickshape.Generate(r, src)
 	case domain.KindClock:
@@ -1484,47 +1513,67 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	return &SolveOutput{Token: token, ExpiresAt: exp, ExpiresIn: int64(g.Settings.TokenTTL / time.Second)}, origin, nil
 }
 
+// kindFamily classifies the 20 interactive kinds into 3 orthogonal perceptual
+// mechanisms for L4 heterogeneous multi-round defense:
+//   - "kinematic": continuous drag / tile-swap motor control (slider, rotate, jigsaw, slider_orbit)
+//   - "temporal":  multi-frame spatiotemporal integration (motion, slit_scan)
+//   - "static":    static 3D / spatial-frequency / V1 contour / spatial cognition
 func kindFamily(k string) string {
 	switch {
-	case domain.DragKind(k):
-		return "drag"
-	case k == domain.KindJigsaw:
-		return "jigsaw"
-	case domain.GridKind(k):
-		return "grid"
+	case domain.DragKind(k) || k == domain.KindJigsaw:
+		return "kinematic"
+	case k == domain.KindMotion || k == domain.KindSlitScan:
+		return "temporal"
 	default:
-		return "click"
+		return "static"
 	}
 }
 
-// pickHeterogeneousKind chooses a Round 2 interactive kind from another
-// interaction family than round1Kind whenever the action offers one, preferring
-// the harder half of available candidates.
+func fortressStarterKind(k string) bool {
+	return kindFamily(k) == "kinematic" ||
+		k == domain.KindShadowAnomaly ||
+		k == domain.KindHybridPop ||
+		k == domain.KindGaborPop
+}
+
+// pickHeterogeneousKind switches Round 2 to a different perceptual family from
+// round1Kind, preferring spatiotemporal kinds (motion/slit_scan) after static
+// intuition starters or uniform draw across heterogeneous L4 high-defense kinds
+// without deadlocking onto a rigid topHalf pair.
 func pickHeterogeneousKind(policy domain.ActionPolicy, lang, round1Kind string) string {
 	pol := readable(policy, lang)
 	offered := actionKinds(pol)
 	fam1 := kindFamily(round1Kind)
-	var diffFam, diffKind []string
+	var diffFam, diffKind, temporalPool, highDefPool []string
 	for _, k := range offered {
-		if k != round1Kind {
-			diffKind = append(diffKind, k)
-			if kindFamily(k) != fam1 {
-				diffFam = append(diffFam, k)
+		if k == round1Kind {
+			continue
+		}
+		diffKind = append(diffKind, k)
+		if kindFamily(k) != fam1 {
+			diffFam = append(diffFam, k)
+			if kindFamily(k) == "temporal" {
+				temporalPool = append(temporalPool, k)
+			}
+			if domain.NeedsL4Widget(k) {
+				highDefPool = append(highDefPool, k)
 			}
 		}
 	}
-	pool := offered
-	if len(diffFam) > 0 {
-		pool = diffFam
-	} else if len(diffKind) > 0 {
-		pool = diffKind
+	switch {
+	case fam1 == "static" && len(temporalPool) > 0:
+		return temporalPool[rand.IntN(len(temporalPool))]
+	case len(highDefPool) > 0:
+		return highDefPool[rand.IntN(len(highDefPool))]
+	case len(temporalPool) > 0:
+		return temporalPool[rand.IntN(len(temporalPool))]
+	case len(diffFam) > 0:
+		return diffFam[rand.IntN(len(diffFam))]
+	case len(diffKind) > 0:
+		return diffKind[rand.IntN(len(diffKind))]
+	default:
+		return offered[rand.IntN(len(offered))]
 	}
-	// Sort pool by InteractiveKinds hardness order and pick from the upper half.
-	slices.SortFunc(pool, func(a, b string) int {
-		return slices.Index(domain.InteractiveKinds, a) - slices.Index(domain.InteractiveKinds, b)
-	})
-	topHalf := pool[len(pool)/2:]
-	return topHalf[rand.IntN(len(topHalf))]
 }
 
 func (g *Gateway) issueStepUpRound2(ctx context.Context, app *domain.App, action, origin string, policy domain.ActionPolicy, round1Kind string, final risk.Assessment, prev sealedState, in SolveInput, now time.Time) (*IssueOutput, error) {

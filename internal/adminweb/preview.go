@@ -13,9 +13,11 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/clickshape"
 	"github.com/dkeepersun/BotGuard/internal/service/clicktext"
 	"github.com/dkeepersun/BotGuard/internal/service/clock"
+	"github.com/dkeepersun/BotGuard/internal/service/gaborpop"
 	"github.com/dkeepersun/BotGuard/internal/service/gestalt"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/gridcount"
+	"github.com/dkeepersun/BotGuard/internal/service/hybridpop"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
 	"github.com/dkeepersun/BotGuard/internal/service/mirror"
@@ -23,8 +25,10 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"github.com/dkeepersun/BotGuard/internal/service/qrcode"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
+	"github.com/dkeepersun/BotGuard/internal/service/shadowanomaly"
 	"github.com/dkeepersun/BotGuard/internal/service/slider"
 	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
+	"github.com/dkeepersun/BotGuard/internal/service/slitscan"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial3d"
 	"github.com/dkeepersun/BotGuard/internal/service/traceend"
@@ -106,11 +110,14 @@ func (s *Server) previewAPI(w http.ResponseWriter, r *http.Request, p *logic.Pri
 		}
 		out["jigsaw"] = map[string]any{"width": jigsaw.Width, "height": jigsaw.Height, "image": pz.Image, "rows": jigsaw.Rows, "cols": jigsaw.Cols,
 			"swap": []int{pz.A, pz.B}}
-	case domain.KindClickText, domain.KindClickOrder, domain.KindClickIcon, domain.KindTraceEnd, domain.KindClickShape, domain.KindClock, domain.KindSpatial, domain.KindMotion, domain.KindSpatial3D:
+	case domain.KindClickText, domain.KindClickOrder, domain.KindClickIcon, domain.KindTraceEnd, domain.KindClickShape, domain.KindClock, domain.KindSpatial,
+		domain.KindShadowAnomaly, domain.KindHybridPop, domain.KindGaborPop, domain.KindMotion, domain.KindSlitScan, domain.KindSpatial3D:
 		generate := map[string]func(*rand.Rand, imagegen.Source) (click.Puzzle, error){
 			domain.KindClickText: clicktext.Generate, domain.KindClickOrder: clicktext.GenerateOrder, domain.KindClickIcon: clickicon.Generate,
 			domain.KindTraceEnd: traceend.Generate, domain.KindClickShape: clickshape.Generate, domain.KindClock: clock.Generate,
-			domain.KindSpatial: spatial.Generate, domain.KindMotion: motion.Generate, domain.KindSpatial3D: spatial3d.Generate,
+			domain.KindSpatial: spatial.Generate, domain.KindShadowAnomaly: shadowanomaly.Generate,
+			domain.KindHybridPop: hybridpop.Generate, domain.KindGaborPop: gaborpop.Generate,
+			domain.KindMotion: motion.Generate, domain.KindSlitScan: slitscan.Generate, domain.KindSpatial3D: spatial3d.Generate,
 		}[kind]
 		pz, err := generate(rnd, src)
 		if err != nil {

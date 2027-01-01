@@ -14,7 +14,6 @@ import (
 	"image/color"
 	"math"
 	"math/rand/v2"
-	"strings"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -34,20 +33,19 @@ type namedColor struct {
 }
 
 var palette = []namedColor{
-	{prompt.Text{prompt.ZhCN: "红色", prompt.ZhTW: "紅色", prompt.En: "red"}, color.RGBA{220, 50, 55, 255}},
-	{prompt.Text{prompt.ZhCN: "蓝色", prompt.ZhTW: "藍色", prompt.En: "blue"}, color.RGBA{45, 95, 215, 255}},
-	{prompt.Text{prompt.ZhCN: "绿色", prompt.ZhTW: "綠色", prompt.En: "green"}, color.RGBA{35, 150, 85, 255}},
-	{prompt.Text{prompt.ZhCN: "黄色", prompt.ZhTW: "黃色", prompt.En: "yellow"}, color.RGBA{240, 185, 0, 255}},
-	{prompt.Text{prompt.ZhCN: "紫色", prompt.ZhTW: "紫色", prompt.En: "purple"}, color.RGBA{135, 70, 190, 255}},
+	{prompt.Text{prompt.ZhCN: "红", prompt.ZhTW: "紅", prompt.En: "red"}, color.RGBA{220, 50, 55, 255}},
+	{prompt.Text{prompt.ZhCN: "蓝", prompt.ZhTW: "藍", prompt.En: "blue"}, color.RGBA{45, 95, 215, 255}},
+	{prompt.Text{prompt.ZhCN: "绿", prompt.ZhTW: "綠", prompt.En: "green"}, color.RGBA{35, 150, 85, 255}},
+	{prompt.Text{prompt.ZhCN: "黄", prompt.ZhTW: "黃", prompt.En: "yellow"}, color.RGBA{240, 185, 0, 255}},
+	{prompt.Text{prompt.ZhCN: "紫", prompt.ZhTW: "紫", prompt.En: "purple"}, color.RGBA{135, 70, 190, 255}},
 }
 
 var shapeNames = []prompt.Text{
-	{prompt.ZhCN: "圆形", prompt.ZhTW: "圓形", prompt.En: "circle"},
-	{prompt.ZhCN: "正方形", prompt.ZhTW: "正方形", prompt.En: "square"},
-	{prompt.ZhCN: "三角形", prompt.ZhTW: "三角形", prompt.En: "triangle"},
-	{prompt.ZhCN: "五角星", prompt.ZhTW: "五角星", prompt.En: "star"},
+	{prompt.ZhCN: "圆", prompt.ZhTW: "圓", prompt.En: "circle"},
+	{prompt.ZhCN: "方块", prompt.ZhTW: "方塊", prompt.En: "square"},
+	{prompt.ZhCN: "三角", prompt.ZhTW: "三角", prompt.En: "triangle"},
+	{prompt.ZhCN: "星", prompt.ZhTW: "星", prompt.En: "star"},
 	{prompt.ZhCN: "菱形", prompt.ZhTW: "菱形", prompt.En: "diamond"},
-	{prompt.ZhCN: "六边形", prompt.ZhTW: "六邊形", prompt.En: "hexagon"},
 }
 
 type object struct {
@@ -124,16 +122,16 @@ type question struct {
 	dir            direction
 }
 
-// layout fills 8–10 of the 12 cells and returns the objects.
+// layout fills 6–7 of the 12 cells with wider visual spacing.
 func layout(r *rand.Rand) []object {
 	cw, ch := float64(Width)/cols, float64(Height)/rows
-	cells := r.Perm(cols * rows)[:8+r.IntN(3)]
+	cells := r.Perm(cols * rows)[:6+r.IntN(2)]
 	objs := make([]object, 0, len(cells))
 	for _, cell := range cells {
 		col, row := cell%cols, cell/cols
 		objs = append(objs, object{col: col, row: row,
-			x: cw*(float64(col)+0.5) + (r.Float64()*2-1)*6, y: ch*(float64(row)+0.5) + (r.Float64()*2-1)*5,
-			r: 17 + r.Float64()*4, shape: r.IntN(len(shapeNames)), color: r.IntN(len(palette))})
+			x: cw*(float64(col)+0.5) + (r.Float64()*2-1)*3.5, y: ch*(float64(row)+0.5) + (r.Float64()*2-1)*3.0,
+			r: 17 + r.Float64()*3, shape: r.IntN(len(shapeNames)), color: r.IntN(len(palette))})
 	}
 	return objs
 }
@@ -162,7 +160,7 @@ func questions(objs []object) []question {
 
 // Generate asks two questions about different shapes.
 func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
-	for attempt := 0; attempt < 100; attempt++ {
+	for attempt := 0; attempt < 200; attempt++ {
 		objs := layout(r)
 		qs := questions(objs)
 		if len(qs) < 2 {
@@ -216,39 +214,27 @@ func spatialPrompt(variant int, objs []object, first, second question) prompt.Te
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("先点击%s%s相邻的那个图形，再点击%s%s相邻的那个图形", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("先點擊%s%s相鄰的那個圖形，再點擊%s%s相鄰的那個圖形", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
-			prompt.En:   fmt.Sprintf("First tap the neighbour immediately %s the %s, then tap the neighbour immediately %s the %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
+			prompt.ZhCN: fmt.Sprintf("先%s%s→再%s%s", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
+			prompt.ZhTW: fmt.Sprintf("先%s%s→再%s%s", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.En:   fmt.Sprintf("First %s %s -> then %s %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请按顺序点选：1) 紧靠%s%s的图形；2) 紧靠%s%s的图形", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("請按順序點選：1) 緊靠%s%s的圖形；2) 緊靠%s%s的圖形", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
-			prompt.En:   fmt.Sprintf("Select in sequence: (1) the shape just %s the %s, (2) the shape just %s the %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
+			prompt.ZhCN: fmt.Sprintf("按序：%s%s→%s%s", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
+			prompt.ZhTW: fmt.Sprintf("按序：%s%s→%s%s", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.En:   fmt.Sprintf("In order: %s %s -> %s %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("按先后顺序找出：位于%s%s紧邻处的图形 → 位于%s%s紧邻处的图形", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("按先後順序找出：位於%s%s緊鄰處的圖形 → 位於%s%s緊鄰處的圖形", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
-			prompt.En:   fmt.Sprintf("Find and click one by one: the adjacent shape %s the %s -> the adjacent shape %s the %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
+			prompt.ZhCN: fmt.Sprintf("依次：%s%s→%s%s", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
+			prompt.ZhTW: fmt.Sprintf("依次：%s%s→%s%s", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.En:   fmt.Sprintf("Tap: %s %s -> %s %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
 		}
 	default:
-		cn := []string{
-			fmt.Sprintf("①%s%s紧挨着的图形", a0.name(prompt.ZhCN), d0[prompt.ZhCN]),
-			fmt.Sprintf("②%s%s紧挨着的图形", a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
-		}
-		tw := []string{
-			fmt.Sprintf("①%s%s緊挨著的圖形", a0.name(prompt.ZhTW), d0[prompt.ZhTW]),
-			fmt.Sprintf("②%s%s緊挨著的圖形", a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
-		}
-		en := []string{
-			fmt.Sprintf("① the shape directly %s the %s", d0[prompt.En], a0.name(prompt.En)),
-			fmt.Sprintf("② the shape directly %s the %s", d1[prompt.En], a1.name(prompt.En)),
-		}
 		return prompt.Text{
-			prompt.ZhCN: "依次点击：" + strings.Join(cn, "，"),
-			prompt.ZhTW: "依次點擊：" + strings.Join(tw, "，"),
-			prompt.En:   "Click in order: " + strings.Join(en, "; "),
+			prompt.ZhCN: fmt.Sprintf("点：%s%s→%s%s", a0.name(prompt.ZhCN), d0[prompt.ZhCN], a1.name(prompt.ZhCN), d1[prompt.ZhCN]),
+			prompt.ZhTW: fmt.Sprintf("點：%s%s→%s%s", a0.name(prompt.ZhTW), d0[prompt.ZhTW], a1.name(prompt.ZhTW), d1[prompt.ZhTW]),
+			prompt.En:   fmt.Sprintf("Click: %s %s -> %s %s", d0[prompt.En], a0.name(prompt.En), d1[prompt.En], a1.name(prompt.En)),
 		}
 	}
 }

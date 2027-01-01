@@ -392,8 +392,8 @@ func renderUprightDisc(r *rand.Rand, dst *image.RGBA, cx, cy, radius int) {
 	const floorY = -0.58
 	prims, waterFloor, baseHue := buildMonument(r)
 
-	camPos := vec3{(r.Float64()*2 - 1) * 0.22, 0.72 + r.Float64()*0.18, -2.55}
-	lookAt := vec3{0, 0.10, 0}
+	camPos := vec3{0, 0.70 + r.Float64()*0.15, -2.55}
+	lookAt := vec3{0, 0.08, 0}
 	fwd := lookAt.sub(camPos).norm()
 	right := vec3{0, 1, 0}.cross(fwd).norm()
 	up := fwd.cross(right).norm()
@@ -460,9 +460,9 @@ func renderUprightDisc(r *rand.Rand, dst *image.RGBA, cx, cy, radius int) {
 				gp := camPos.add(rd.mul(groundT))
 				var base [3]float64
 				if waterFloor {
-					rip := 0.5 + 0.5*math.Sin(gp.z*18+math.Sin(gp.x*10)*1.5)
+					rip := 0.5 + 0.5*math.Sin(gp.z*19+math.Sin(gp.x*8)*1.1)
 					for c := range 3 {
-						base[c] = tileA[c]*(1-0.35*rip) + tileB[c]*(0.35*rip)
+						base[c] = tileA[c]*(1-0.42*rip) + tileB[c]*(0.42*rip)
 					}
 				} else {
 					ix := int(math.Floor(gp.x * 2.6))
@@ -473,14 +473,18 @@ func renderUprightDisc(r *rand.Rand, dst *image.RGBA, cx, cy, radius int) {
 						base = tileB
 					}
 				}
-				shade := 0.92
+				shade := 0.94
 				if inShadow(gp) {
 					shade = 0.42
 				}
-				fog := math.Min(1.0, math.Max(0, (groundT-2.0)/9.5))
+				fog := math.Min(1.0, math.Max(0, (groundT-3.2)/10.2))
+				// Crisp horizontal shoreline / horizon band at the far edge of the plane.
+				horizonLine := math.Exp(-math.Pow((groundT-12.6)/1.3, 2))
+				horizonBand := [3]float64{0.28, 0.34, 0.44}
 				for c := range 3 {
 					lit := base[c] * shade
-					rgb[c] = lit*(1-fog) + skyHorizon[c]*fog
+					blended := lit*(1-0.75*fog) + skyHorizon[c]*(0.75*fog)
+					rgb[c] = blended*(1-0.55*horizonLine) + horizonBand[c]*(0.55*horizonLine)
 				}
 
 			case hitIdx >= 0:
@@ -510,10 +514,12 @@ func renderUprightDisc(r *rand.Rand, dst *image.RGBA, cx, cy, radius int) {
 				}
 
 			default:
-				// Sky gradient with warm horizon glow.
-				t := max(0, min(1, rd.y*1.9+0.12))
+				// Sky gradient with crisp horizontal horizon glow reference.
+				t := max(0, min(1, rd.y*2.1+0.08))
+				glow := math.Exp(-math.Pow((rd.y+0.02)/0.045, 2))
 				for c := range 3 {
-					rgb[c] = skyHorizon[c]*(1-t) + skyTop[c]*t
+					sky := skyHorizon[c]*(1-t) + skyTop[c]*t
+					rgb[c] = min(1.0, sky*(1-0.25*glow)+0.98*(0.25*glow))
 				}
 			}
 

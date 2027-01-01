@@ -70,7 +70,8 @@ const usage = `用法：botguard-ctl <命令> [参数]
                                                     adaptive（按风险出题，新建 action 的默认值）；slider 等同
                                                     interactive 且只出滑块。kinds：可出的交互题型，默认为任何版本
                                                     的浏览器组件都能显示的 8 种；mirror、clock、grid_count 需要
-                                                    组件 0.3.0 及以上，slider_orbit、trace_end、gestalt、motion、
+                                                    组件 0.3.0 及以上，slider_orbit、trace_end、gestalt、
+                                                    shadow_anomaly、hybrid_pop、gabor_pop、motion、slit_scan、
                                                     spatial_3d 需要组件 0.7.0 及以上，要显式加上
                                                     client-kinds：是否采纳页面请求里的 kinds / levels，默认否
                                                     require-intent：是否强制要求服务端预签发 bgi1 业务意图，默认否

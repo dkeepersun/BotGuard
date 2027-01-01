@@ -89,8 +89,10 @@ var kindNames = map[string]string{
 	domain.KindInvisible: "无感", domain.KindSlider: "滑块拼图", domain.KindRotate: "旋转对齐", domain.KindJigsaw: "推理拼图",
 	domain.KindSliderOrbit: "曲线轨道滑块",
 	domain.KindClickText:   "文字点选", domain.KindClickOrder: "语序点选", domain.KindClickIcon: "图标点选", domain.KindTraceEnd: "穿插丝带追踪",
-	domain.KindClickShape: "图形点选", domain.KindClock: "时钟读数", domain.KindGridCount: "九宫格计数", domain.KindMirror: "镜像辨别",
-	domain.KindSpatial: "空间推理", domain.KindGestalt: "格式塔与拓扑选格", domain.KindMotion: "动态随机点选", domain.KindSpatial3D: "三维空间推理",
+	domain.KindClickShape: "图形点选", domain.KindClock: "时钟读数", domain.KindGridCount: "六宫格计数", domain.KindMirror: "镜像辨别",
+	domain.KindSpatial: "空间推理", domain.KindGestalt: "格式塔与拓扑选格",
+	domain.KindShadowAnomaly: "3D假影子立辨", domain.KindHybridPop: "背景巨像跃出", domain.KindGaborPop: "波纹圆环跃出",
+	domain.KindMotion: "动态迷彩跃出", domain.KindSlitScan: "百叶窗狭缝透视", domain.KindSpatial3D: "三维空间推理",
 	domain.KindFallback: "无障碍备用",
 }
 

@@ -121,17 +121,22 @@ type placed struct {
 // colour threshold does not cut it out.
 func draw(img *image.RGBA, i int, x, y, r, rot float64, c color.RGBA, glass bool) {
 	sin, cos := math.Sincos(-rot)
+	sh := icons[i].shape
 	inside := func(px, py, grow float64) bool {
 		dx, dy := (px-x)/r, (py-y)/r
-		u, v := dx*cos-dy*sin, dx*sin+dy*cos
 		s := 1 + grow
-		return icons[i].shape(u/s, v/s)
+		if dx*dx+dy*dy > 1.55*s*s {
+			return false
+		}
+		u, v := dx*cos-dy*sin, dx*sin+dy*cos
+		return sh(u/s, v/s)
 	}
 	x0, y0, x1, y1 := int(x-r*1.3), int(y-r*1.3), int(x+r*1.3)+3, int(y+r*1.3)+3
 	if glass {
-		shadow := color.RGBA{0, 0, 0, 255}
-		imagegen.FillShape(img, x0, y0, x1, y1, shadow, 0.45, func(px, py float64) bool { return inside(px-1.5, py-1.5, 1.5/r) })
-		imagegen.FillShape(img, x0, y0, x1, y1, color.RGBA{255, 255, 255, 255}, 0.82, func(px, py float64) bool { return inside(px, py, 0) })
+		rim := color.RGBA{24, 28, 36, 255}
+		imagegen.FillShape(img, x0, y0, x1, y1, rim, 0.58, func(px, py float64) bool { return inside(px, py, 2.1/r) })
+		imagegen.FillShape(img, x0, y0, x1, y1, rim, 0.35, func(px, py float64) bool { return inside(px+1.4, py+1.6, 1.4/r) })
+		imagegen.FillShape(img, x0, y0, x1, y1, color.RGBA{255, 255, 255, 255}, 0.84, func(px, py float64) bool { return inside(px, py, 0) })
 		return
 	}
 	outline := color.RGBA{30, 30, 30, 255}
@@ -145,13 +150,10 @@ func vivid(r *rand.Rand) color.RGBA {
 	return palette[r.IntN(len(palette))]
 }
 
-// Generate draws 3 targets (4 a quarter of the time) among 3–4 decoys.
+// Generate draws 2–3 targets among decoys (5–6 total icons).
 func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
-	n := 3
-	if r.IntN(4) == 0 {
-		n = 4
-	}
-	total := n + 3 + r.IntN(2)
+	n := 2 + r.IntN(2)
+	total := 5 + r.IntN(2)
 	kinds := r.Perm(len(icons))[:total]
 	for attempt := 0; attempt < 50; attempt++ {
 		var objs []placed
@@ -185,11 +187,12 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 		if photo {
 			wash = 0.12
 		}
-		white := color.RGBA{255, 255, 255, 255}
-		for y := 0; y < Height; y++ {
-			for x := 0; x < Width; x++ {
-				imagegen.Blend(bg, x, y, white, wash)
-			}
+		wA := int(wash * 256)
+		invW := 256 - wA
+		for i := 0; i < len(bg.Pix); i += 4 {
+			bg.Pix[i] = uint8((int(bg.Pix[i])*invW + 255*wA) >> 8)
+			bg.Pix[i+1] = uint8((int(bg.Pix[i+1])*invW + 255*wA) >> 8)
+			bg.Pix[i+2] = uint8((int(bg.Pix[i+2])*invW + 255*wA) >> 8)
 		}
 		imagegen.Clutter(r, bg, false)
 		fg := imagegen.NewLayer(Width, Height)
@@ -206,7 +209,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 		if err != nil {
 			return click.Puzzle{}, err
 		}
-		t := prompt.Text{prompt.ZhCN: "请依次点击下列图标", prompt.ZhTW: "請依次點擊下列圖示", prompt.En: "Click the icons below in order"}
+		t := prompt.Text{prompt.ZhCN: "按序点击图标", prompt.ZhTW: "按序點擊圖示", prompt.En: "Click icons in order"}
 		return click.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t, PromptImage: strip, Width: Width, Height: Height,
 			Targets: targets[:n]}, nil
 	}

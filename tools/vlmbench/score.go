@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	DefaultSliderTolerance    = 4
-	DefaultRotateToleranceDeg = 7.0
+	DefaultSliderTolerance    = 6
+	DefaultRotateToleranceDeg = 10.0
 )
 
 // ScoreConfig holds geometric scoring tolerances matching BotGuard Gateway.

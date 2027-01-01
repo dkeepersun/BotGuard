@@ -23,9 +23,11 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/clickshape"
 	"github.com/dkeepersun/BotGuard/internal/service/clicktext"
 	"github.com/dkeepersun/BotGuard/internal/service/clock"
+	"github.com/dkeepersun/BotGuard/internal/service/gaborpop"
 	"github.com/dkeepersun/BotGuard/internal/service/gestalt"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/gridcount"
+	"github.com/dkeepersun/BotGuard/internal/service/hybridpop"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen/photos"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
@@ -33,8 +35,10 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/motion"
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
+	"github.com/dkeepersun/BotGuard/internal/service/shadowanomaly"
 	"github.com/dkeepersun/BotGuard/internal/service/slider"
 	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
+	"github.com/dkeepersun/BotGuard/internal/service/slitscan"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial3d"
 	"github.com/dkeepersun/BotGuard/internal/service/traceend"
@@ -367,8 +371,35 @@ func generateOne(r *rand.Rand, src imagegen.Source, kind, bgMode, lang, motionMo
 		}
 		return fillClickSample(base, pz, lang), nil
 
-	case domain.KindMotion:
-		pz, err := motion.Generate(r, src)
+	case domain.KindShadowAnomaly:
+		pz, err := shadowanomaly.Generate(r, src)
+		if err != nil {
+			return Sample{}, err
+		}
+		return fillClickSample(base, pz, lang), nil
+
+	case domain.KindHybridPop:
+		pz, err := hybridpop.Generate(r, src)
+		if err != nil {
+			return Sample{}, err
+		}
+		return fillClickSample(base, pz, lang), nil
+
+	case domain.KindGaborPop:
+		pz, err := gaborpop.Generate(r, src)
+		if err != nil {
+			return Sample{}, err
+		}
+		return fillClickSample(base, pz, lang), nil
+
+	case domain.KindMotion, domain.KindSlitScan:
+		var pz click.Puzzle
+		var err error
+		if kind == domain.KindSlitScan {
+			pz, err = slitscan.Generate(r, src)
+		} else {
+			pz, err = motion.Generate(r, src)
+		}
 		if err != nil {
 			return Sample{}, err
 		}
@@ -380,7 +411,7 @@ func generateOne(r *rand.Rand, src imagegen.Source, kind, bgMode, lang, motionMo
 		if motionMode != "multi" {
 			frame0, ferr := cropTopFrame(pz.Image, pz.Width, pz.Height)
 			if ferr != nil {
-				return Sample{}, fmt.Errorf("crop motion frame 0: %w", ferr)
+				return Sample{}, fmt.Errorf("crop %s frame 0: %w", kind, ferr)
 			}
 			s.ImageDataURL = frame0
 		}

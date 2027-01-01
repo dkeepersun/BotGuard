@@ -24,7 +24,7 @@ const (
 	// KindAll in a selection stands for every kind the action offers.
 	KindAll = "*"
 	// MaxSelectKinds bounds the kinds in a selection or in one ladder tier.
-	MaxSelectKinds = 16
+	MaxSelectKinds = 24
 	// MaxLevels bounds the ladder; the stored rung never exceeds it.
 	MaxLevels = 8
 )
@@ -36,11 +36,11 @@ func (s Selection) Validate() error {
 		return errx.InvalidRequest("kinds 和 levels 只能二选一")
 	}
 	if len(s.Kinds) > MaxSelectKinds || len(s.Levels) > MaxLevels {
-		return errx.InvalidRequest("kinds 最多 16 个，levels 最多 8 档")
+		return errx.InvalidRequest("kinds 最多 24 个，levels 最多 8 档")
 	}
 	for _, tier := range s.Levels {
 		if len(tier) > MaxSelectKinds {
-			return errx.InvalidRequest("levels 每档最多 16 个题型")
+			return errx.InvalidRequest("levels 每档最多 24 个题型")
 		}
 	}
 	return nil

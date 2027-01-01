@@ -61,9 +61,9 @@ func oracleJSONForSample(t *testing.T, s Sample, rotateViaX bool) string {
 	}
 }
 
-func TestCorpusGenerationAndScoringAll16Kinds(t *testing.T) {
-	if len(domain.InteractiveKinds) != 16 {
-		t.Fatalf("expected 16 interactive kinds, got %d", len(domain.InteractiveKinds))
+func TestCorpusGenerationAndScoringAll20Kinds(t *testing.T) {
+	if len(domain.InteractiveKinds) != 20 {
+		t.Fatalf("expected 20 interactive kinds, got %d", len(domain.InteractiveKinds))
 	}
 
 	for _, bg := range []string{domain.BackgroundProcedural, domain.BackgroundPhoto, domain.BackgroundMixed} {
@@ -78,8 +78,8 @@ func TestCorpusGenerationAndScoringAll16Kinds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GenerateCorpus(bg=%s, lang=%s): %v", bg, lang, err)
 			}
-			if len(samples) != 16 {
-				t.Fatalf("expected 16 samples, got %d", len(samples))
+			if len(samples) != 20 {
+				t.Fatalf("expected 20 samples, got %d", len(samples))
 			}
 
 			for _, s := range samples {
@@ -90,7 +90,7 @@ func TestCorpusGenerationAndScoringAll16Kinds(t *testing.T) {
 				if img.Bounds().Dx() != s.Width || img.Bounds().Dy() != s.Height {
 					t.Fatalf("%s image size %v != %dx%d", s.ID, img.Bounds(), s.Width, s.Height)
 				}
-				if s.Kind == domain.KindClickIcon || s.Kind == domain.KindMirror {
+				if s.Kind == domain.KindClickIcon || s.Kind == domain.KindMirror || s.Kind == domain.KindSlitScan || s.Kind == domain.KindHybridPop {
 					if s.PromptImageDataURL == "" {
 						t.Fatalf("%s expected non-empty PromptImageDataURL", s.ID)
 					}
@@ -121,17 +121,17 @@ func TestCorpusGenerationAndScoringAll16Kinds(t *testing.T) {
 func TestGeometricScoringBoundaries(t *testing.T) {
 	cfg := DefaultScoreConfig()
 
-	// 1. Slider: |x - targetX| <= 4 px
+	// 1. Slider: |x - targetX| <= 6 px
 	sliderSample := Sample{Kind: domain.KindSlider, Truth: GroundTruth{TargetX: 150}}
 	for _, tc := range []struct {
 		x    float64
 		want bool
 	}{
 		{150, true},
-		{154.0, true},
-		{146.0, true},
-		{154.1, false},
-		{145.9, false},
+		{156.0, true},
+		{144.0, true},
+		{156.1, false},
+		{143.9, false},
 	} {
 		ok, _ := ScorePrediction(sliderSample, Prediction{HasX: true, X: tc.x}, cfg)
 		if ok != tc.want {
@@ -139,7 +139,7 @@ func TestGeometricScoringBoundaries(t *testing.T) {
 		}
 	}
 
-	// 2. Rotate: shortest circular angular error <= 7 degrees, plus {"x": ...}
+	// 2. Rotate: shortest circular angular error <= 10 degrees, plus {"x": ...}
 	rotSample := Sample{
 		Kind:  domain.KindRotate,
 		Track: 280,
@@ -150,9 +150,9 @@ func TestGeometricScoringBoundaries(t *testing.T) {
 		want bool
 	}{
 		{Prediction{HasDegrees: true, Degrees: 356.0}, true},
-		{Prediction{HasDegrees: true, Degrees: 3.0}, true},  // circular wraparound 7 deg
+		{Prediction{HasDegrees: true, Degrees: 6.0}, true},  // circular wraparound 10 deg
 		{Prediction{HasDegrees: true, Degrees: -4.0}, true}, // negative equivalent
-		{Prediction{HasDegrees: true, Degrees: 3.2}, false}, // 7.2 deg > 7
+		{Prediction{HasDegrees: true, Degrees: 6.2}, false}, // 10.2 deg > 10
 		{Prediction{HasX: true, X: 356.0 / 360.0 * 280}, true},
 		{Prediction{HasX: true, X: 200.0 / 360.0 * 280}, false},
 	} {
@@ -254,13 +254,13 @@ func TestHeuristicProviderEndToEndAndExport(t *testing.T) {
 	if err := json.Unmarshal(rawReport, &rep); err != nil {
 		t.Fatalf("unmarshal report json: %v", err)
 	}
-	if rep.Aggregate.Attempts != 32 || len(rep.Kinds) != 16 {
+	if rep.Aggregate.Attempts != 40 || len(rep.Kinds) != 20 {
 		t.Fatalf("unexpected report counts: attempts=%d kinds=%d", rep.Aggregate.Attempts, len(rep.Kinds))
 	}
 	if rep.Aggregate.ParseErrors != 0 || rep.Aggregate.RequestErrors != 0 {
 		t.Fatalf("heuristic had errors: parse=%d req=%d", rep.Aggregate.ParseErrors, rep.Aggregate.RequestErrors)
 	}
-	seenRanks := make(map[int]bool, 16)
+	seenRanks := make(map[int]bool, 20)
 	for _, k := range rep.Kinds {
 		if k.CILow < 0 || k.CILow > k.PassRate+1e-9 || k.PassRate > k.CIHigh+1e-9 || k.CIHigh > 1 {
 			t.Errorf("%s invalid Wilson CI [%.4f, %.4f] for rate %.4f", k.Kind, k.CILow, k.CIHigh, k.PassRate)
@@ -270,8 +270,8 @@ func TestHeuristicProviderEndToEndAndExport(t *testing.T) {
 		}
 		seenRanks[k.EmpiricalRank] = true
 	}
-	if len(seenRanks) != 16 {
-		t.Fatalf("expected 16 distinct empirical ranks 1..16, got %v", seenRanks)
+	if len(seenRanks) != 20 {
+		t.Fatalf("expected 20 distinct empirical ranks 1..20, got %v", seenRanks)
 	}
 
 	// Validate -export-dir manifest and image assets (and ensure no answer leakage).
@@ -289,8 +289,8 @@ func TestHeuristicProviderEndToEndAndExport(t *testing.T) {
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
 		t.Fatalf("unmarshal manifest.json: %v", err)
 	}
-	if len(manifest.Samples) != 32 {
-		t.Fatalf("expected 32 exported manifest entries, got %d", len(manifest.Samples))
+	if len(manifest.Samples) != 40 {
+		t.Fatalf("expected 40 exported manifest entries, got %d", len(manifest.Samples))
 	}
 	for _, entry := range manifest.Samples {
 		checkImageFile(t, filepath.Join(exportDir, entry.ImageFile), entry.Width, entry.Height)
@@ -312,24 +312,32 @@ func TestHeuristicProviderEndToEndAndExport(t *testing.T) {
 
 func TestMotionSingleVsMultiFrameCorpus(t *testing.T) {
 	single, err := GenerateCorpus(CorpusOptions{
-		Kinds: []string{domain.KindMotion}, SamplesPerKind: 1, BgMode: domain.BackgroundMixed, Lang: "en", Seed: 42, MotionMode: "single",
+		Kinds: []string{domain.KindMotion, domain.KindSlitScan}, SamplesPerKind: 1, BgMode: domain.BackgroundMixed, Lang: "en", Seed: 42, MotionMode: "single",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sImg, _, err := decodeDataURLImage(single[0].ImageDataURL)
-	if err != nil || sImg.Bounds().Dx() != 240 || sImg.Bounds().Dy() != 150 {
+	if err != nil || sImg.Bounds().Dx() != 192 || sImg.Bounds().Dy() != 120 {
 		t.Fatalf("single motion image bounds: %v %v", sImg.Bounds(), err)
 	}
+	slitSingle, _, err := decodeDataURLImage(single[1].ImageDataURL)
+	if err != nil || slitSingle.Bounds().Dx() != 256 || slitSingle.Bounds().Dy() != 160 {
+		t.Fatalf("single slit_scan image bounds: %v %v", slitSingle.Bounds(), err)
+	}
 	multi, err := GenerateCorpus(CorpusOptions{
-		Kinds: []string{domain.KindMotion}, SamplesPerKind: 1, BgMode: domain.BackgroundMixed, Lang: "en", Seed: 42, MotionMode: "multi",
+		Kinds: []string{domain.KindMotion, domain.KindSlitScan}, SamplesPerKind: 1, BgMode: domain.BackgroundMixed, Lang: "en", Seed: 42, MotionMode: "multi",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	mImg, _, err := decodeDataURLImage(multi[0].ImageDataURL)
-	if err != nil || mImg.Bounds().Dx() != 240 || mImg.Bounds().Dy() != 150*8 {
+	if err != nil || mImg.Bounds().Dx() != 192 || mImg.Bounds().Dy() != 120*10 {
 		t.Fatalf("multi motion sprite bounds: %v %v", mImg.Bounds(), err)
+	}
+	slitMulti, _, err := decodeDataURLImage(multi[1].ImageDataURL)
+	if err != nil || slitMulti.Bounds().Dx() != 256 || slitMulti.Bounds().Dy() != 160*12 {
+		t.Fatalf("multi slit_scan sprite bounds: %v %v", slitMulti.Bounds(), err)
 	}
 }
 
@@ -445,11 +453,11 @@ func TestOpenAIProviderOracleFencedAndErrors(t *testing.T) {
 		Score:           DefaultScoreConfig(),
 	})
 
-	if rep.Aggregate.Attempts != 32 || rep.Aggregate.Passed != 32 || rep.Aggregate.PassRate != 1.0 {
-		t.Fatalf("expected 32/32 oracle pass across all 16 kinds, got %d/%d (parseErr=%d, reqErr=%d)",
+	if rep.Aggregate.Attempts != 40 || rep.Aggregate.Passed != 40 || rep.Aggregate.PassRate != 1.0 {
+		t.Fatalf("expected 40/40 oracle pass across all 20 kinds, got %d/%d (parseErr=%d, reqErr=%d)",
 			rep.Aggregate.Passed, rep.Aggregate.Attempts, rep.Aggregate.ParseErrors, rep.Aggregate.RequestErrors)
 	}
-	if rep.Aggregate.InputTokens != 32_000 || rep.Aggregate.OutputTokens != 1_600 {
+	if rep.Aggregate.InputTokens != 40_000 || rep.Aggregate.OutputTokens != 2_000 {
 		t.Fatalf("unexpected token totals: in=%d out=%d", rep.Aggregate.InputTokens, rep.Aggregate.OutputTokens)
 	}
 	// Each call costs (1000/1e6)*2.50 + (50/1e6)*10.00 = $0.003 -> 1,000 passes = $3.00.
@@ -581,11 +589,11 @@ func TestGeminiProviderOracleFencedAndErrors(t *testing.T) {
 		OutputCostPer1M: 2.50,
 		Score:           DefaultScoreConfig(),
 	})
-	if rep.Aggregate.Attempts != 16 || rep.Aggregate.Passed != 16 || rep.Aggregate.PassRate != 1.0 {
-		t.Fatalf("expected 16/16 gemini oracle pass, got %d/%d (parseErr=%d, reqErr=%d)",
+	if rep.Aggregate.Attempts != 20 || rep.Aggregate.Passed != 20 || rep.Aggregate.PassRate != 1.0 {
+		t.Fatalf("expected 20/20 gemini oracle pass, got %d/%d (parseErr=%d, reqErr=%d)",
 			rep.Aggregate.Passed, rep.Aggregate.Attempts, rep.Aggregate.ParseErrors, rep.Aggregate.RequestErrors)
 	}
-	if rep.Aggregate.InputTokens != 12_800 || rep.Aggregate.OutputTokens != 640 {
+	if rep.Aggregate.InputTokens != 16_000 || rep.Aggregate.OutputTokens != 800 {
 		t.Fatalf("unexpected gemini tokens: in=%d out=%d", rep.Aggregate.InputTokens, rep.Aggregate.OutputTokens)
 	}
 

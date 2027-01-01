@@ -19,6 +19,10 @@ test('VERSION is 0.7.0 and classifyChallenge falls back to payload shape for unk
   assert.equal(VERSION, '0.7.0');
   assert.equal(classifyChallenge({ kind: 'slider_orbit', orbit: {} }), 'orbit');
   assert.equal(classifyChallenge({ kind: 'motion', click: {} }), 'click');
+  assert.equal(classifyChallenge({ kind: 'slit_scan', click: {} }), 'click');
+  assert.equal(classifyChallenge({ kind: 'shadow_anomaly', click: {} }), 'click');
+  assert.equal(classifyChallenge({ kind: 'hybrid_pop', click: {} }), 'click');
+  assert.equal(classifyChallenge({ kind: 'gabor_pop', click: {} }), 'click');
   assert.equal(classifyChallenge({ kind: 'trace_end', click: {} }), 'click');
   assert.equal(classifyChallenge({ kind: 'spatial_3d', click: {} }), 'click');
   assert.equal(classifyChallenge({ kind: 'gestalt', grid: {} }), 'grid');
@@ -182,4 +186,82 @@ test('cancelled first tap never serializes sparse null hole into dwell_ms', asyn
   await pending;
 
   assert.equal(solutions()[0].body.answer.dwell_ms, undefined, 'sparse dwell_ms must be omitted rather than sending [null, 85]');
+});
+
+test('1-Tap Moravec challenge hides Reset button, uses concise single-click header, enlarges single prompt_image, and renders 2x3 grid step-up cleanly', async () => {
+  gateway.challenge = () => ({
+    kind: 'slit_scan',
+    challenge_id: 'c_slit',
+    challenge: 'sig_slit',
+    algorithm: 'sha256-target-v1',
+    params: { puzzles: 1, target: 'f'.repeat(64) },
+    expires_at: Math.floor(Date.now() / 1000) + 120,
+    click: {
+      width: 256, height: 160, frames: 12, fps: 20,
+      image: 'data:,', prompt: '点击栅栏后的此图', prompt_image: 'data:image/png;base64,AA==', targets: 1,
+    },
+  });
+  let roundCount = 0;
+  gateway.solution = () => {
+    roundCount++;
+    if (roundCount === 1) {
+      return {
+        step_up: true,
+        challenge: {
+          kind: 'grid_count',
+          challenge_id: 'c_gc',
+          challenge: 'sig_gc',
+          algorithm: 'sha256-target-v1',
+          params: { puzzles: 1, target: 'f'.repeat(64) },
+          expires_at: Math.floor(Date.now() / 1000) + 120,
+          grid: {
+            width: 320, height: 200, rows: 2, cols: 3,
+            image: 'data:,', prompt: '选含2个星的格子',
+          },
+        },
+      };
+    }
+    return { token: 'tok_moravec_1tap', expires_at: Math.floor(Date.now() / 1000) + 120, expires_in: 120 };
+  };
+
+  const el = widget();
+  const pending = el.verify();
+  await flush();
+
+  // Verify 1-Tap UI polish: Reset hidden, concise title (not "共 1 处"), .prompt-img.single applied, 1200% sprite fallback.
+  assert.equal($(el, '.clear').hidden, true, '1-Tap puzzle must hide redundant Reset button');
+  assert.equal($(el, '.title').textContent, '请点击目标位置');
+  assert.doesNotMatch($(el, '.sub').textContent, /共 1 处/);
+  const promptImg = $(el, '.prompt-img');
+  assert.equal(promptImg.hidden, false);
+  assert.equal(promptImg.classList.contains('single'), true);
+  assert.equal($(el, '.cimg').style.height, '1200%');
+
+  const stage = $(el, '.cstage');
+  const t0 = performance.now();
+  pointer(stage, 'pointerdown', 120, 80, t0 + 850);
+  pointer(stage, 'pointerup', 120, 80, t0 + 932);
+  tick(300);
+  await solveAll();
+
+  assert.equal(solutions().length, 1);
+  assert.deepEqual(solutions()[0].body.answer.dwell_ms, [82]);
+
+  // Round 2: 2x3 (6-cell) grid layout restores Reset button and clears .single on prompt-img.
+  assert.equal($(el, '.clear').hidden, false);
+  assert.equal(promptImg.classList.contains('single'), false);
+  const cellsEl = $(el, '.cells');
+  assert.equal(cellsEl.children.length, 6);
+  assert.equal(cellsEl.style.gridTemplateColumns, 'repeat(3, 1fr)');
+  assert.equal(cellsEl.style.gridTemplateRows, 'repeat(2, 1fr)');
+
+  const t1 = performance.now();
+  pointer(stage, 'pointerdown', 50, 50, t1 + 780);
+  pointer(stage, 'pointerup', 50, 50, t1 + 850);
+  pointer(stage, 'pointerdown', 270, 150, t1 + 1450);
+  pointer(stage, 'pointerup', 270, 150, t1 + 1530);
+  $(el, '.confirm').click();
+  await solveAll();
+
+  assert.equal(await pending, 'tok_moravec_1tap');
 });

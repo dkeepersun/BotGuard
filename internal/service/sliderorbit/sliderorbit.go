@@ -28,7 +28,7 @@ const (
 	Height    = 160
 	PieceSize = 56
 	Track     = Width - PieceSize // 264 px horizontal drag range
-	Tolerance = 5.0               // ±5 px on the 264 px slider track
+	Tolerance = 7.0               // ±7 px on the 264 px slider track
 	Decoys    = 2
 )
 
@@ -64,27 +64,46 @@ func (p Puzzle) Angle(u float64) float64 {
 	return p.Theta0 + p.Omega*u
 }
 
-// medallionSD returns the signed distance (negative inside) of local offset
-// (dx, dy) from an asymmetric 3-tabbed medallion centered at (0, 0) in its
-// canonical upright orientation. Max radius is ~23.5 px < PieceSize/2 (28 px),
-// so any rotation fits inside the 56×56 piece box without clipping.
-func medallionSD(dx, dy, tabPhase float64) float64 {
-	d := math.Hypot(dx, dy) - 18.0
-	// Three asymmetric tabs at 0°, 112°, 238° relative to tabPhase.
+type medallionGeom struct {
+	tx, ty [3]float64
+	tr     [3]float64
+	nx, ny float64
+}
+
+func newMedallionGeom(tabPhase float64) medallionGeom {
 	angles := [3]float64{tabPhase, tabPhase + 112*math.Pi/180, tabPhase + 238*math.Pi/180}
 	radii := [3]float64{6.2, 5.4, 5.8}
 	dists := [3]float64{17.2, 17.0, 17.0}
+	var g medallionGeom
+	g.tr = radii
 	for i, a := range angles {
-		tx, ty := math.Cos(a)*dists[i], math.Sin(a)*dists[i]
-		td := math.Hypot(dx-tx, dy-ty) - radii[i]
+		s, c := math.Sincos(a)
+		g.tx[i], g.ty[i] = c*dists[i], s*dists[i]
+	}
+	ns, nc := math.Sincos(tabPhase + 176*math.Pi/180)
+	g.nx, g.ny = nc*18.2, ns*18.2
+	return g
+}
+
+// sd returns the signed distance (negative inside) of local offset (dx, dy)
+// from an asymmetric 3-tabbed medallion centered at (0, 0) in its canonical
+// upright orientation. Max radius is ~23.5 px < PieceSize/2 (28 px), so any
+// rotation fits inside the 56×56 piece box without clipping.
+func (g medallionGeom) sd(dx, dy float64) float64 {
+	r2 := dx*dx + dy*dy
+	if r2 > 34.0*34.0 {
+		return 10.5
+	}
+	d := math.Sqrt(r2) - 18.0
+	for i := range 3 {
+		ux, uy := dx-g.tx[i], dy-g.ty[i]
+		td := math.Sqrt(ux*ux+uy*uy) - g.tr[i]
 		if td < d {
 			d = td
 		}
 	}
-	// One concave notch at tabPhase + 176° for unmistakable rotational parity.
-	na := tabPhase + 176*math.Pi/180
-	nx, ny := math.Cos(na)*18.2, math.Sin(na)*18.2
-	nd := math.Hypot(dx-nx, dy-ny) - 4.8
+	ux, uy := dx-g.nx, dy-g.ny
+	nd := math.Sqrt(ux*ux+uy*uy) - 4.8
 	if -nd > d {
 		d = -nd
 	}
@@ -155,7 +174,7 @@ func sampleOrbit(r *rand.Rand) (p0, p1, p2 [2]float64, theta0, omega, uStar floa
 			continue
 		}
 		theta0 = math.Round((r.Float64()*320-160)*10) / 10
-		mag := 125 + r.Float64()*95
+		mag := 65 + r.Float64()*45
 		if r.IntN(2) == 0 {
 			mag = -mag
 		}
@@ -167,7 +186,7 @@ func sampleOrbit(r *rand.Rand) (p0, p1, p2 [2]float64, theta0, omega, uStar floa
 	p0 = [2]float64{34, 118}
 	p1 = [2]float64{160, 14}
 	p2 = [2]float64{286, 114}
-	theta0, omega = -75, 165
+	theta0, omega = -75, 88
 	uStar = 0.62
 	decoys = [Decoys]float64{0.24, 0.88}
 	return
@@ -260,12 +279,76 @@ func clamp8(v float64) uint8 {
 	return uint8(math.Max(0, math.Min(255, math.Round(v))))
 }
 
+// macroOrbitContrast scores how clearly the macro colour-block structure
+// outside the 9.5 px feathered halo distinguishes the true slot P(uStar) from
+// the orientation-matched decoy P(d0) (quadrant hue/structure contrast) while
+// keeping scalar ring luminance balanced so 1D ring-luma probes cannot rank them.
+func macroOrbitContrast(img *image.RGBA, p Puzzle, d0 float64) float64 {
+	quadRGB := func(cx, cy float64) ([4][3]float64, float64) {
+		var q [4][3]float64
+		var qn [4]float64
+		var lumaSum, n float64
+		for _, rad := range [2]float64{31.0, 38.0} {
+			for k := range 16 {
+				a := 2 * math.Pi * float64(k) / 16
+				px := int(math.Round(cx + rad*math.Cos(a)))
+				py := int(math.Round(cy + rad*math.Sin(a)))
+				if px < 0 || py < 0 || px >= Width || py >= Height {
+					continue
+				}
+				qi := k / 4
+				i := img.PixOffset(px, py)
+				r0, g0, b0 := float64(img.Pix[i]), float64(img.Pix[i+1]), float64(img.Pix[i+2])
+				q[qi][0] += r0
+				q[qi][1] += g0
+				q[qi][2] += b0
+				qn[qi]++
+				lumaSum += 0.299*r0 + 0.587*g0 + 0.114*b0
+				n++
+			}
+		}
+		for qi := range 4 {
+			if qn[qi] > 0 {
+				q[qi][0] /= qn[qi]
+				q[qi][1] /= qn[qi]
+				q[qi][2] /= qn[qi]
+			}
+		}
+		if n == 0 {
+			return q, 128
+		}
+		return q, lumaSum / n
+	}
+	sx, sy := p.Pos(p.U)
+	dx, dy := p.Pos(d0)
+	qTrue, lTrue := quadRGB(sx, sy)
+	qDecoy, lDecoy := quadRGB(dx, dy)
+	var patternDiff, structTrue float64
+	for qi := range 4 {
+		next := (qi + 1) & 3
+		for c := range 3 {
+			patternDiff += math.Abs((qTrue[qi][c] - lTrue) - (qDecoy[qi][c] - lDecoy))
+			structTrue += math.Abs(qTrue[qi][c] - qTrue[next][c])
+		}
+	}
+	return patternDiff + 0.35*structTrue - 1.6*math.Abs(lTrue-lDecoy)
+}
+
 // Generate creates a slider_orbit challenge.
 func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 	bg, _ := src.Background(r, Width, Height)
 	p0, p1, p2, theta0, omega, uStar, decoys := sampleOrbit(r)
 	p := Puzzle{P0: p0, P1: p1, P2: p2, Theta0: theta0, Omega: omega, U: uStar}
-	tabPhase := r.Float64() * 2 * math.Pi
+	bestScore := macroOrbitContrast(bg, p, decoys[0])
+	for range 5 {
+		cp0, cp1, cp2, ct0, com, cu, cdec := sampleOrbit(r)
+		cp := Puzzle{P0: cp0, P1: cp1, P2: cp2, Theta0: ct0, Omega: com, U: cu}
+		if sc := macroOrbitContrast(bg, cp, cdec[0]); sc > bestScore {
+			bestScore = sc
+			p, uStar, decoys = cp, cu, cdec
+		}
+	}
+	med := newMedallionGeom(r.Float64() * 2 * math.Pi)
 
 	orig := image.NewRGBA(bg.Rect)
 	copy(orig.Pix, bg.Pix)
@@ -306,7 +389,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 				// Rotate backwards by deltaRad into true-slot world frame.
 				ux := lx*cosD + ly*sinD
 				uy := -lx*sinD + ly*cosD
-				sd := medallionSD(ux, uy, tabPhase)
+				sd := med.sd(ux, uy)
 				if sd > haloWidth {
 					continue
 				}
@@ -345,7 +428,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 			lx, ly := float64(px)+0.5-half, float64(py)+0.5-half
 			wx := lx*cosS - ly*sinS
 			wy := lx*sinS + ly*cosS
-			sd := medallionSD(wx, wy, tabPhase)
+			sd := med.sd(wx, wy)
 			if sd > 0.6 {
 				continue
 			}
@@ -417,7 +500,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 				lx, ly := float64(px)+0.5-cx, float64(py)+0.5-cy
 				ux := lx*cosD + ly*sinD
 				uy := -lx*sinD + ly*cosD
-				sd := medallionSD(ux, uy, tabPhase)
+				sd := med.sd(ux, uy)
 				if sd > rimWidth {
 					continue
 				}

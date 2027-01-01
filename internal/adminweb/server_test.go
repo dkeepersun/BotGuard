@@ -703,13 +703,17 @@ func TestL4FortressPolicyAndPreviewAPI(t *testing.T) {
 		}
 	}
 
-	// Verify /api/preview for all 5 new L4 challenge kinds.
+	// Verify /api/preview for all 9 L4 challenge kinds (including 5 Moravec 1-Tap kinds).
 	for kind, expectSub := range map[string]string{
-		"slider_orbit": `"orbit":{`,
-		"trace_end":    `"click":{`,
-		"gestalt":      `"grid":{`,
-		"motion":       `"frames":8`,
-		"spatial_3d":   `"click":{`,
+		"slider_orbit":   `"orbit":{`,
+		"trace_end":      `"click":{`,
+		"gestalt":        `"grid":{`,
+		"shadow_anomaly": `"click":{`,
+		"hybrid_pop":     `"prompt_image":"data:image/png;base64,`,
+		"gabor_pop":      `"click":{`,
+		"motion":         `"frames":10`,
+		"slit_scan":      `"frames":12`,
+		"spatial_3d":     `"click":{`,
 	} {
 		pr, pbody := b.get("/api/preview?kind=" + kind)
 		if pr.StatusCode != 200 || !strings.Contains(pbody, expectSub) {

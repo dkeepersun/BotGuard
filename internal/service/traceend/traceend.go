@@ -17,7 +17,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
-	"strings"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -27,24 +26,23 @@ import (
 const (
 	Width      = 320
 	Height     = 200
-	numRibbons = 5
-	badgeX     = 22.0
+	numRibbons = 4
+	badgeX     = 24.0
 	padX       = 298.0
-	xStart     = 35.0
+	xStart     = 39.0
 	xEnd       = 285.0
-	padRadius  = 14.0
+	padRadius  = 14.5
 )
 
-var slotY = [numRibbons]float64{24, 62, 100, 138, 176}
-var labels = [numRibbons]string{"A", "B", "C", "D", "E"}
+var slotY = [numRibbons]float64{28, 76, 124, 172}
+var labels = [numRibbons]string{"A", "B", "C", "D"}
 
-// 5×7 bitmap glyphs for A..E.
+// 5×7 bitmap glyphs for A..D.
 var glyphs = [numRibbons][7]uint8{
 	{0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001}, // A
 	{0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110}, // B
 	{0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111}, // C
 	{0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110}, // D
-	{0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111}, // E
 }
 
 type crossing struct {
@@ -139,12 +137,12 @@ func buildBraid(r *rand.Rand) (braid, bool) {
 							valid = false
 							break
 						}
-						// Require clean crossing angle >= 20 degrees.
+						// Require clean crossing angle >= 23 degrees.
 						i0, i1 := max(0, ix-3), min(span, ix+3)
 						dx := float64(i1 - i0)
 						angI := math.Atan2(ys[i][i1]-ys[i][i0], dx)
 						angJ := math.Atan2(ys[j][i1]-ys[j][i0], dx)
-						if math.Abs(angI-angJ) < 20*math.Pi/180 {
+						if math.Abs(angI-angJ) < 23*math.Pi/180 {
 							valid = false
 							break
 						}
@@ -155,21 +153,19 @@ func buildBraid(r *rand.Rand) (braid, bool) {
 							y:      cy,
 							iOverJ: r.IntN(2) == 0,
 						})
-					} else if math.Abs(diff) < 8.5 && ix > 8 && ix < span-8 {
-						// Also forbid near-grazing non-crossing ribbons unless near a real crossing.
 					}
 					prevDiff = diff
 				}
 			}
 		}
-		if !valid || len(crosses) < 4 || len(crosses) > 9 {
+		if !valid || len(crosses) < 2 || len(crosses) > 6 {
 			continue
 		}
-		// Ensure all crossings are pairwise well-separated (>= 20 px) and ribbons
+		// Ensure all crossings are pairwise well-separated (>= 22 px) and ribbons
 		// don't graze without crossing.
 		for a := 0; a < len(crosses) && valid; a++ {
 			for b := a + 1; b < len(crosses); b++ {
-				if math.Hypot(crosses[a].x-crosses[b].x, crosses[a].y-crosses[b].y) < 20 {
+				if math.Hypot(crosses[a].x-crosses[b].x, crosses[a].y-crosses[b].y) < 22 {
 					valid = false
 					break
 				}
@@ -315,22 +311,44 @@ func drawRibbonSlice(img *image.RGBA, x0, y0, x1, y1, startHue, hueShift float64
 func applyFrostedBar(img *image.RGBA, barX int) {
 	const halfBar = 6
 	x0, x1 := max(2, barX-halfBar), min(Width-2, barX+halfBar)
-	snap := make([]uint8, len(img.Pix))
-	copy(snap, img.Pix)
-	for y := 6; y < Height-6; y++ {
-		for x := x0; x < x1; x++ {
-			var sum [3]int
-			n := 0
-			for ky := max(0, y-4); ky <= min(Height-1, y+4); ky++ {
-				for kx := max(0, x-4); kx <= min(Width-1, x+4); kx++ {
-					j := img.PixOffset(kx, ky)
-					sum[0] += int(snap[j])
-					sum[1] += int(snap[j+1])
-					sum[2] += int(snap[j+2])
-					n++
-				}
+	sx0, sx1 := max(0, x0-4), min(Width, x1+4)
+	sw := sx1 - sx0
+
+	// Separable 9×9 box average over just the [sx0, sx1) vertical strip.
+	hSum := make([][3]int, Height*sw)
+	hCnt := make([]int, sw)
+	for x := sx0; x < sx1; x++ {
+		kx0, kx1 := max(0, x-4), min(Width-1, x+4)
+		hCnt[x-sx0] = kx1 - kx0 + 1
+	}
+	for y := range Height {
+		row := y * img.Stride
+		for x := sx0; x < sx1; x++ {
+			kx0, kx1 := max(0, x-4), min(Width-1, x+4)
+			var s [3]int
+			for kx := kx0; kx <= kx1; kx++ {
+				j := row + kx*4
+				s[0] += int(img.Pix[j])
+				s[1] += int(img.Pix[j+1])
+				s[2] += int(img.Pix[j+2])
 			}
-			i := img.PixOffset(x, y)
+			hSum[y*sw+(x-sx0)] = s
+		}
+	}
+	for y := 6; y < Height-6; y++ {
+		ky0, ky1 := max(0, y-4), min(Height-1, y+4)
+		row := y * img.Stride
+		for x := x0; x < x1; x++ {
+			xi := x - sx0
+			var sum [3]int
+			n := (ky1 - ky0 + 1) * hCnt[xi]
+			for ky := ky0; ky <= ky1; ky++ {
+				hs := hSum[ky*sw+xi]
+				sum[0] += hs[0]
+				sum[1] += hs[1]
+				sum[2] += hs[2]
+			}
+			i := row + x*4
 			// Frosted glass: strongly blurs & lifts to milky glass so connected-component
 			// pixel color tracing breaks completely while human amodal completion sees straight through.
 			for c := range 3 {
@@ -345,21 +363,53 @@ func applyFrostedBar(img *image.RGBA, barX int) {
 	}
 }
 
-func drawBadgesAndPads(img *image.RGBA, startCols [numRibbons]color.RGBA) {
+func fillDisc(img *image.RGBA, cx, cy, rad float64, col color.RGBA, alpha float64) {
+	x0, y0 := max(0, int(cx-rad-1)), max(0, int(cy-rad-1))
+	x1, y1 := min(Width, int(cx+rad+2)), min(Height, int(cy+rad+2))
+	outer2 := (rad + 0.6) * (rad + 0.6)
+	inner2 := math.Max(0, rad-0.6)
+	inner2 *= inner2
+	for py := y0; py < y1; py++ {
+		dy := float64(py) + 0.5 - cy
+		dy2 := dy * dy
+		for px := x0; px < x1; px++ {
+			dx := float64(px) + 0.5 - cx
+			d2 := dx*dx + dy2
+			if d2 > outer2 {
+				continue
+			}
+			if d2 <= inner2 {
+				imagegen.Blend(img, px, py, col, alpha)
+				continue
+			}
+			cov := math.Max(0, math.Min(1, rad+0.5-math.Sqrt(d2)))
+			if cov > 0 {
+				imagegen.Blend(img, px, py, col, alpha*cov)
+			}
+		}
+	}
+}
+
+func drawBadgesAndPads(img *image.RGBA, startCols [numRibbons]color.RGBA, q0, q1 int) {
 	dark := color.RGBA{28, 34, 44, 255}
 	white := color.RGBA{250, 251, 253, 255}
+	goldOuter := color.RGBA{245, 165, 16, 255}
+	goldInner := color.RGBA{255, 232, 145, 255}
 	for i := range numRibbons {
-		// Left start badge with ribbon i's starting color rim and bold letter A..E.
+		// Left start badge with ribbon i's starting color rim and bold letter A..D.
+		// Queried start badges get a prominent double outer highlight ring so the
+		// user's eye locks onto them immediately without hunting for letters.
 		cy := slotY[i]
-		imagegen.FillShape(img, int(badgeX-15), int(cy-15), int(badgeX+16), int(cy+16), dark, 0.92, func(x, y float64) bool {
-			return math.Hypot(x-badgeX, y-cy) <= 13.8
-		})
-		imagegen.FillShape(img, int(badgeX-14), int(cy-14), int(badgeX+15), int(cy+15), startCols[i], 1, func(x, y float64) bool {
-			return math.Hypot(x-badgeX, y-cy) <= 12.2
-		})
-		imagegen.FillShape(img, int(badgeX-11), int(cy-11), int(badgeX+12), int(cy+12), white, 0.94, func(x, y float64) bool {
-			return math.Hypot(x-badgeX, y-cy) <= 9.2
-		})
+		queried := i == q0 || i == q1
+		if queried {
+			fillDisc(img, badgeX, cy, 18.6, goldOuter, 0.96)
+			fillDisc(img, badgeX, cy, 16.2, dark, 0.95)
+			fillDisc(img, badgeX, cy, 14.6, goldInner, 0.98)
+		} else {
+			fillDisc(img, badgeX, cy, 13.4, dark, 0.88)
+		}
+		fillDisc(img, badgeX, cy, 12.2, startCols[i], 1.0)
+		fillDisc(img, badgeX, cy, 9.2, white, 0.95)
 		// Draw 5×7 glyph scaled 1.5× centered at (badgeX, cy).
 		g := glyphs[i]
 		gx0, gy0 := int(math.Round(badgeX))-4, int(math.Round(cy))-5
@@ -387,15 +437,9 @@ func drawBadgesAndPads(img *image.RGBA, startCols [numRibbons]color.RGBA) {
 		}
 
 		// Right landing pad (neutral target bullseye at padX, slotY[i]).
-		imagegen.FillShape(img, int(padX-16), int(cy-16), int(padX+17), int(cy+17), dark, 0.90, func(x, y float64) bool {
-			return math.Hypot(x-padX, y-cy) <= padRadius
-		})
-		imagegen.FillShape(img, int(padX-14), int(cy-14), int(padX+15), int(cy+15), white, 0.94, func(x, y float64) bool {
-			return math.Hypot(x-padX, y-cy) <= padRadius-2.0
-		})
-		imagegen.FillShape(img, int(padX-6), int(cy-6), int(padX+7), int(cy+7), color.RGBA{96, 108, 126, 255}, 0.85, func(x, y float64) bool {
-			return math.Hypot(x-padX, y-cy) <= 4.2
-		})
+		fillDisc(img, padX, cy, padRadius, dark, 0.90)
+		fillDisc(img, padX, cy, padRadius-2.0, white, 0.94)
+		fillDisc(img, padX, cy, 4.2, color.RGBA{96, 108, 126, 255}, 0.85)
 	}
 }
 
@@ -403,30 +447,27 @@ func tracePrompt(variant int, l0, l1 string) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("沿着丝带追踪，先点击从【%s】出发丝带的右侧终点圆盘，再点击从【%s】出发丝带的右侧终点圆盘", l0, l1),
-			prompt.ZhTW: fmt.Sprintf("沿著絲帶追蹤，先點擊從【%s】出發絲帶的右側終點圓盤，再點擊從【%s】出發絲帶的右側終點圓盤", l0, l1),
-			prompt.En:   fmt.Sprintf("Follow each ribbon from left to right: first click the right landing pad of ribbon %s, then ribbon %s", l0, l1),
+			prompt.ZhCN: fmt.Sprintf("按序点%s→%s丝带终点", l0, l1),
+			prompt.ZhTW: fmt.Sprintf("按序點%s→%s絲帶終點", l0, l1),
+			prompt.En:   fmt.Sprintf("Click ribbon ends: %s -> %s", l0, l1),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请按顺序点选丝带右端落点：1) 起点 %s 的终点；2) 起点 %s 的终点", l0, l1),
-			prompt.ZhTW: fmt.Sprintf("請按順序點選絲帶右端落點：1) 起點 %s 的終點；2) 起點 %s 的終點", l0, l1),
-			prompt.En:   fmt.Sprintf("Select the right-hand endpoints in sequence: (1) ribbon %s, (2) ribbon %s", l0, l1),
+			prompt.ZhCN: fmt.Sprintf("追丝带点终点：%s→%s", l0, l1),
+			prompt.ZhTW: fmt.Sprintf("追絲帶點終點：%s→%s", l0, l1),
+			prompt.En:   fmt.Sprintf("Trace ribbons to ends: %s -> %s", l0, l1),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("追踪穿插丝带的右端终点并依次点击：%s 的终点 → %s 的终点", l0, l1),
-			prompt.ZhTW: fmt.Sprintf("追蹤穿插絲帶的右端終點並依次點擊：%s 的終點 → %s 的終點", l0, l1),
-			prompt.En:   fmt.Sprintf("Trace the interwoven ribbons and click their right endpoints one by one: %s -> %s", l0, l1),
+			prompt.ZhCN: fmt.Sprintf("点%s、%s丝带右端终点", l0, l1),
+			prompt.ZhTW: fmt.Sprintf("點%s、%s絲帶右端終點", l0, l1),
+			prompt.En:   fmt.Sprintf("Tap right endpoints: %s, %s", l0, l1),
 		}
 	default:
-		cn := []string{fmt.Sprintf("①起点 %s 丝带的右端落点", l0), fmt.Sprintf("②起点 %s 丝带的右端落点", l1)}
-		tw := []string{fmt.Sprintf("①起點 %s 絲帶的右端落點", l0), fmt.Sprintf("②起點 %s 絲帶的右端落點", l1)}
-		en := []string{fmt.Sprintf("① the right endpoint of ribbon %s", l0), fmt.Sprintf("② the right endpoint of ribbon %s", l1)}
 		return prompt.Text{
-			prompt.ZhCN: "依次点击丝带终点：" + strings.Join(cn, "，"),
-			prompt.ZhTW: "依次點擊絲帶終點：" + strings.Join(tw, "，"),
-			prompt.En:   "Click the ribbon endpoints in order: " + strings.Join(en, "; "),
+			prompt.ZhCN: fmt.Sprintf("依次点%s、%s丝带终点", l0, l1),
+			prompt.ZhTW: fmt.Sprintf("依次點%s、%s絲帶終點", l0, l1),
+			prompt.En:   fmt.Sprintf("Click ribbon endpoints: %s, %s", l0, l1),
 		}
 	}
 }
@@ -439,11 +480,10 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 	}
 
 	bg, _ := src.Background(r, Width, Height)
-	cream := color.RGBA{246, 247, 250, 255}
-	for y := range Height {
-		for x := range Width {
-			imagegen.Blend(bg, x, y, cream, 0.56)
-		}
+	for i := 0; i < len(bg.Pix); i += 4 {
+		bg.Pix[i] = uint8((int(bg.Pix[i])*113 + 246*143) >> 8)
+		bg.Pix[i+1] = uint8((int(bg.Pix[i+1])*113 + 247*143) >> 8)
+		bg.Pix[i+2] = uint8((int(bg.Pix[i+2])*113 + 250*143) >> 8)
 	}
 
 	// Assign distinct starting hues and continuous hue shifts along x.
@@ -452,7 +492,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 	var startCols [numRibbons]color.RGBA
 	permH := r.Perm(numRibbons)
 	for i := range numRibbons {
-		startHues[i] = math.Mod(baseHue+float64(permH[i])*72+r.Float64()*14, 360)
+		startHues[i] = math.Mod(baseHue+float64(permH[i])*90+r.Float64()*14, 360)
 		shift := 62 + r.Float64()*46
 		if r.IntN(2) == 0 {
 			shift = -shift
@@ -521,16 +561,16 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 		drawRibbonSlice(bg, s.x0, s.y0, s.x1, s.y1, startHues[s.rib], hueShifts[s.rib], false)
 	}
 
+	pick := r.Perm(numRibbons)[:2]
+	q0, q1 := pick[0], pick[1]
 	applyFrostedBar(bg, br.barX)
-	drawBadgesAndPads(bg, startCols)
+	drawBadgesAndPads(bg, startCols, q0, q1)
 	imagegen.Finish(r, bg)
 	url, err := imagegen.JPEG(r, bg)
 	if err != nil {
 		return click.Puzzle{}, err
 	}
 
-	pick := r.Perm(numRibbons)[:2]
-	q0, q1 := pick[0], pick[1]
 	targets := []click.Target{
 		{X: padX, Y: slotY[br.endPerm[q0]], R: padRadius + 2},
 		{X: padX, Y: slotY[br.endPerm[q1]], R: padRadius + 2},

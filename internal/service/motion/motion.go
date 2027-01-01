@@ -1,24 +1,30 @@
-// Package motion generates multi-target Random-Dot Kinematogram (RDK) motion
-// challenges ("motion").
+// Package motion generates System-1 1-Tap Random-Dot Kinematogram (RDK) motion
+// pop-out challenges ("motion").
 //
-// Six foreground shapes share the exact same multi-tone micro-speckle texture
-// statistics as the background, leaving zero luminosity, hue, or edge boundary
-// in any single static screenshot frame. Across an 8-frame periodic loop at
-// 15 FPS (encoded as a 240×1200 vertical JPEG sprite sheet), each shape moves
-// according to one of 5 coherent motion classes (clockwise spin, counter-
-// clockwise spin, breathing scale pulse, vertical bounce, horizontal sway).
-// Human visual area V5/MT segments coherent motion within ~200 ms, whereas
-// single-frame screenshot GUI Agents see uniform speckle noise.
+// Each puzzle is a 10-frame periodic loop at 18 FPS encoded as a 192×1200
+// vertical JPEG sprite sheet (single-frame stage 192×120, targets = 1).
+// Foreground icons and background share identical 2×2 pebble-correlated
+// speckle statistics (zero single-frame luminance, hue, or sharpness edge).
+// Across frames, rigid non-rotating chunky silhouettes glide along closed
+// orbits at 2.45–3.15 px/frame (the human V5/MT short-range motion sweet spot)
+// over a smoothly spatially-sheared drifting speckle field:
+//   - Sub-mode A (pure kinetic pop-out, no PromptImage): 1 camouflaged icon
+//     pops out with razor-sharp kinetic boundaries ("点击移动的图标").
+//   - Sub-mode B (multi-vector semantic pop-out, with PromptImage): 3–4
+//     chunky icons glide along mutually distinct velocity vectors/phases over
+//     the sheared background stream, defeating both frame-differencing and
+//     global (dx, dy) motion-compensated temporal variance filters.
 package motion
 
 import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
+	"image/png"
 	"math"
 	"math/rand/v2"
-	"strings"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -26,68 +32,130 @@ import (
 )
 
 const (
-	Width  = 240
-	Height = 150
-	Frames = 8
-	FPS    = 15
-	objRad = 19.0
+	Width      = 192
+	Height     = 120
+	Frames     = 10
+	FPS        = 18
+	iconRad    = 18.0
+	hitRad     = 16.5 // π·16.5² / (192·120) = 3.71% < 4.5% blind-guess area
+	PromptSize = 52
 )
 
-type motionClass struct {
-	id   int
-	name prompt.Text
+type iconShape struct {
+	name   string
+	inside func(ux, uy float64) bool
 }
 
-var classes = []motionClass{
-	{0, prompt.Text{prompt.ZhCN: "顺时针旋转", prompt.ZhTW: "順時針旋轉", prompt.En: "spinning clockwise"}},
-	{1, prompt.Text{prompt.ZhCN: "逆时针旋转", prompt.ZhTW: "逆時針旋轉", prompt.En: "spinning counter-clockwise"}},
-	{2, prompt.Text{prompt.ZhCN: "放大缩小呼吸", prompt.ZhTW: "放大縮小呼吸", prompt.En: "pulsing larger and smaller"}},
-	{3, prompt.Text{prompt.ZhCN: "上下往复移动", prompt.ZhTW: "上下往復移動", prompt.En: "moving up and down"}},
-	{4, prompt.Text{prompt.ZhCN: "左右往复移动", prompt.ZhTW: "左右往復移動", prompt.En: "moving left and right"}},
+var starVerts = func() [][2]float64 {
+	pts := make([][2]float64, 10)
+	for i := range pts {
+		r := 0.98
+		if i%2 == 1 {
+			r = 0.50
+		}
+		a := -math.Pi/2 + float64(i)*math.Pi/5
+		pts[i] = [2]float64{r * math.Cos(a), r * math.Sin(a)}
+	}
+	return pts
+}()
+
+var boltVerts = [][2]float64{
+	{0.18, -0.96}, {-0.54, 0.08}, {-0.04, 0.08},
+	{-0.24, 0.96}, {0.56, -0.10}, {0.06, -0.10},
+}
+
+// catalog contains 6 chunky, fat-limbed silhouettes with zero thin stems so
+// rigid kinetic occlusion edges read crisply in V5/MT within ~200 ms.
+var catalog = []iconShape{
+	{
+		name: "star",
+		inside: func(ux, uy float64) bool {
+			return imagegen.InPolygon(ux, uy, starVerts)
+		},
+	},
+	{
+		name: "heart",
+		inside: func(ux, uy float64) bool {
+			x := math.Abs(ux)
+			y := uy + 0.08
+			// Two upper circular lobes + broad V lower body.
+			if math.Hypot(x-0.38, y+0.30) <= 0.46 {
+				return true
+			}
+			return y >= -0.30 && y <= 0.86 && x <= 0.84*(0.86-y)/1.16
+		},
+	},
+	{
+		name: "moon",
+		inside: func(ux, uy float64) bool {
+			if ux*ux+uy*uy > 0.92*0.92 {
+				return false
+			}
+			dx := ux - 0.40
+			return dx*dx+uy*uy > 0.66*0.66
+		},
+	},
+	{
+		name: "bolt",
+		inside: func(ux, uy float64) bool {
+			return imagegen.InPolygon(ux, uy, boltVerts)
+		},
+	},
+	{
+		name: "cross",
+		inside: func(ux, uy float64) bool {
+			ax, ay := math.Abs(ux), math.Abs(uy)
+			return (ax <= 0.34 && ay <= 0.92) || (ay <= 0.34 && ax <= 0.92)
+		},
+	},
+	{
+		name: "drop",
+		inside: func(ux, uy float64) bool {
+			// Plump raindrop: rounded lower bulb + broad upper apex.
+			dy := uy - 0.24
+			if ux*ux+dy*dy <= 0.64*0.64 {
+				return true
+			}
+			if uy >= -0.92 && uy <= 0.24 {
+				w := 0.64 * (uy + 0.92) / 1.16
+				return math.Abs(ux) <= w
+			}
+			return false
+		},
+	},
 }
 
 type mover struct {
 	x, y     float64
-	classIdx int
-	phase0   int // frame offset 0..7
+	shapeIdx int
+	orbR     float64 // 4.05..5.05 px => step 2*R*sin(π/10) = 2.50..3.12 px/frame
+	phase0   float64
+	dir      float64 // +1 or -1 orbital handedness
+	tilt     float64 // mild static shape tilt (±14°)
+	texAng   float64 // fixed oblique texture angle matching background bilinear statistics
 	texOffX  float64
 	texOffY  float64
-	shapeAng float64
 }
 
-// insideShape defines a bold 1-fold asymmetric rounded droplet/pointer disc
-// inside radius 1.0 so 8-frame ±45° rotation steps never suffer wagon-wheel
-// symmetry aliasing.
-func insideShape(ux, uy float64) bool {
-	// Main rounded body + single prominent directional lobe at +x.
-	if ux*ux+uy*uy <= 0.72*0.72 {
-		return true
-	}
-	dx := ux - 0.42
-	if dx*dx+uy*uy <= 0.46*0.46 {
-		return true
-	}
-	// Smooth tangent bridge between main disc and lobe.
-	if ux >= 0 && ux <= 0.48 && math.Abs(uy) <= 0.70-0.46*ux {
-		return true
-	}
-	return false
-}
-
-// speckleTex holds a tileable W×H RGB micro-speckle texture with 2×2 pebble
-// correlation so JPEG compression preserves crisp coherent motion speckles.
+// speckleTex holds a tileable 256×256 RGB micro-speckle texture with 2×2 pebble
+// correlation so JPEG 4:2:0 compression preserves crisp coherent speckles.
 type speckleTex struct {
 	w, h int
-	pix  []uint8 // 3 bytes per pixel (R, G, B)
+	pix  []uint8
 }
 
 func newSpeckleTex(r *rand.Rand, w, h int, palette [6][3]uint8) speckleTex {
-	// Generate on a half-resolution grid with jittered 2×2 blocks + fine grain
-	// so every speckle spans ~2 px (survives JPEG 4:2:0 subsampling cleanly).
 	gw, gh := (w+1)/2, (h+1)/2
+	s := r.Uint64() | 1
+	next := func() uint64 {
+		s ^= s << 13
+		s ^= s >> 7
+		s ^= s << 17
+		return s
+	}
 	coarse := make([][3]uint8, gw*gh)
 	for i := range coarse {
-		coarse[i] = palette[r.IntN(len(palette))]
+		coarse[i] = palette[int(next()%uint64(len(palette)))]
 	}
 	pix := make([]uint8, w*h*3)
 	for y := range h {
@@ -98,8 +166,7 @@ func newSpeckleTex(r *rand.Rand, w, h int, palette [6][3]uint8) speckleTex {
 			gx2 := (gx + int(x&1)) % gw
 			c0 := coarse[gy*gw+gx]
 			c1 := coarse[gy2*gw+gx2]
-			// 75/25 blend + zero-mean micro jitter keeps exact marginal statistics.
-			jit := r.IntN(19) - 9
+			jit := int((next()>>24)&15) - 7
 			idx := (y*w + x) * 3
 			for c := range 3 {
 				v := (int(c0[c])*3+int(c1[c]))/4 + jit
@@ -111,9 +178,9 @@ func newSpeckleTex(r *rand.Rand, w, h int, palette [6][3]uint8) speckleTex {
 }
 
 func (t speckleTex) sample(fx, fy float64) (uint8, uint8, uint8) {
-	// Fast 256×256 power-of-two fixed-point (24.8) bilinear sampler.
-	qx := int(math.Floor(fx * 256))
-	qy := int(math.Floor(fy * 256))
+	// Bias +65536 guarantees non-negative truncation without math.Floor call.
+	qx := int(fx*256 + 16777216)
+	qy := int(fy*256 + 16777216)
 	x0, y0 := (qx>>8)&255, (qy>>8)&255
 	x1, y1 := (x0+1)&255, (y0+1)&255
 	tx, ty := qx&255, qy&255
@@ -122,22 +189,20 @@ func (t speckleTex) sample(fx, fy float64) (uint8, uint8, uint8) {
 	w01, w11 := itx*ty, tx*ty
 	i00, i10 := ((y0<<8)+x0)*3, ((y0<<8)+x1)*3
 	i01, i11 := ((y1<<8)+x0)*3, ((y1<<8)+x1)*3
-	r := uint8((int(t.pix[i00])*w00 + int(t.pix[i10])*w10 + int(t.pix[i01])*w01 + int(t.pix[i11])*w11 + 32768) >> 16)
-	g := uint8((int(t.pix[i00+1])*w00 + int(t.pix[i10+1])*w10 + int(t.pix[i01+1])*w01 + int(t.pix[i11+1])*w11 + 32768) >> 16)
-	b := uint8((int(t.pix[i00+2])*w00 + int(t.pix[i10+2])*w10 + int(t.pix[i01+2])*w01 + int(t.pix[i11+2])*w11 + 32768) >> 16)
-	return r, g, b
+	cr := uint8((int(t.pix[i00])*w00 + int(t.pix[i10])*w10 + int(t.pix[i01])*w01 + int(t.pix[i11])*w11 + 32768) >> 16)
+	cg := uint8((int(t.pix[i00+1])*w00 + int(t.pix[i10+1])*w10 + int(t.pix[i01+1])*w01 + int(t.pix[i11+1])*w11 + 32768) >> 16)
+	cb := uint8((int(t.pix[i00+2])*w00 + int(t.pix[i10+2])*w10 + int(t.pix[i01+2])*w01 + int(t.pix[i11+2])*w11 + 32768) >> 16)
+	return cr, cg, cb
 }
 
 func buildPalette(r *rand.Rand) [6][3]uint8 {
 	baseHue := r.Float64() * 360
-	// High-contrast light & dark speckle tones around complementary hues:
-	// crisp for human motion perception, uniform stationary distribution.
 	specs := [6][3]float64{
-		{baseHue, 0.22, 0.92},
-		{baseHue + 35, 0.55, 0.78},
-		{baseHue + 180, 0.48, 0.84},
-		{baseHue + 15, 0.65, 0.34},
-		{baseHue + 195, 0.60, 0.26},
+		{baseHue, 0.22, 0.93},
+		{baseHue + 35, 0.54, 0.80},
+		{baseHue + 180, 0.46, 0.85},
+		{baseHue + 15, 0.64, 0.32},
+		{baseHue + 195, 0.58, 0.24},
 		{baseHue + 95, 0.35, 0.56},
 	}
 	var out [6][3]uint8
@@ -148,171 +213,245 @@ func buildPalette(r *rand.Rand) [6][3]uint8 {
 	return out
 }
 
-func placeMovers(r *rand.Rand) ([]mover, [2]int, bool) {
-	// 6 movers on a jittered 3×2 layout for fast, guaranteed clear spacing.
-	cols, rows := 3, 2
-	cw, ch := float64(Width)/float64(cols), float64(Height)/float64(rows)
-	cells := r.Perm(cols * rows)
-	permClasses := r.Perm(len(classes))
-	t0Class, t1Class := permClasses[0], permClasses[1]
-	otherClasses := permClasses[2:] // 3 remaining classes shared across 4 distractors
+func placeMovers(r *rand.Rand, count int) ([]mover, bool) {
+	shapePerm := r.Perm(len(catalog))
+	phaseBase := r.Float64() * 2 * math.Pi
+	const margin = 26.0
 
-	movers := make([]mover, 6)
-	for i := range 6 {
-		cell := cells[i]
-		col, row := cell%cols, cell/cols
-		cx := cw*(float64(col)+0.5) + (r.Float64()*2-1)*8
-		cy := ch*(float64(row)+0.5) + (r.Float64()*2-1)*7
-		cx = math.Max(29, math.Min(Width-29, cx))
-		cy = math.Max(29, math.Min(Height-29, cy))
-
-		cls := otherClasses[i%len(otherClasses)]
-		if i == 0 {
-			cls = t0Class
-		} else if i == 1 {
-			cls = t1Class
+	movers := make([]mover, 0, count)
+	for i := range count {
+		placed := false
+		for range 120 {
+			cx := margin + r.Float64()*(Width-2*margin)
+			cy := margin + r.Float64()*(Height-2*margin)
+			ok := true
+			for _, prev := range movers {
+				if math.Hypot(cx-prev.x, cy-prev.y) < 46.0 {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+			dir := 1.0
+			if i%2 == 1 {
+				dir = -1.0
+			}
+			if count == 1 && r.IntN(2) == 0 {
+				dir = -1.0
+			}
+			// Well-separated phases & handedness ensure mutually distinct velocity vectors.
+			ph := phaseBase + 2*math.Pi*float64(i)/float64(max(1, count)) + (r.Float64()*2-1)*0.22
+			movers = append(movers, mover{
+				x:        cx,
+				y:        cy,
+				shapeIdx: shapePerm[i],
+				orbR:     4.05 + r.Float64()*1.00, // 2.50..3.12 px/frame
+				phase0:   ph,
+				dir:      dir,
+				tilt:     (r.Float64()*2 - 1) * 0.22,
+				texAng:   0.34 + r.Float64()*0.88,
+				texOffX:  32 + r.Float64()*192,
+				texOffY:  32 + r.Float64()*192,
+			})
+			placed = true
+			break
 		}
-		movers[i] = mover{
-			x:        cx,
-			y:        cy,
-			classIdx: cls,
-			phase0:   r.IntN(Frames),
-			texOffX:  r.Float64() * 256,
-			texOffY:  r.Float64() * 256,
-			shapeAng: r.Float64() * 2 * math.Pi,
+		if !placed {
+			return nil, false
 		}
 	}
-	for i := range movers {
-		for j := i + 1; j < len(movers); j++ {
-			if math.Hypot(movers[i].x-movers[j].x, movers[i].y-movers[j].y) < 2*objRad+14 {
-				return nil, [2]int{}, false
+	return movers, true
+}
+
+func renderPromptIcon(r *rand.Rand, shapeIdx int) (string, error) {
+	img := image.NewRGBA(image.Rect(0, 0, PromptSize, PromptSize))
+	bg := color.RGBA{248, 250, 252, 255}
+	fg := color.RGBA{30, 41, 59, 255}
+	border := color.RGBA{203, 213, 225, 255}
+	for y := range PromptSize {
+		for x := range PromptSize {
+			c := bg
+			if x == 0 || y == 0 || x == PromptSize-1 || y == PromptSize-1 {
+				c = border
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+
+	tilt := (r.Float64()*2 - 1) * 0.14
+	cosT, sinT := math.Cos(tilt), math.Sin(tilt)
+	const half = float64(PromptSize) / 2
+	const rad = 18.5
+	inside := catalog[shapeIdx].inside
+
+	// 2×2 supersampled anti-aliased silhouette.
+	for y := 2; y < PromptSize-2; y++ {
+		for x := 2; x < PromptSize-2; x++ {
+			hits := 0
+			for sy := range 2 {
+				for sx := range 2 {
+					dx := (float64(x) + (float64(sx)+0.5)*0.5 - half) / rad
+					dy := (float64(y) + (float64(sy)+0.5)*0.5 - half) / rad
+					ux := dx*cosT + dy*sinT
+					uy := -dx*sinT + dy*cosT
+					if inside(ux, uy) {
+						hits++
+					}
+				}
+			}
+			if hits > 0 {
+				imagegen.Blend(img, x, y, fg, float64(hits)/4.0)
 			}
 		}
 	}
-	return movers, [2]int{0, 1}, true
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return "", err
+	}
+	return imagegen.DataURL("image/png", buf.Bytes()), nil
 }
 
-func motionPrompt(variant int, c0, c1 motionClass) prompt.Text {
-	n0, n1 := c0.name, c1.name
-	switch variant % 4 {
+func singleModePrompt(variant int) prompt.Text {
+	switch variant % 3 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("观察动态画面，先点击正在【%s】的图形，再点击正在【%s】的图形", n0[prompt.ZhCN], n1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("觀察動態畫面，先點擊正在【%s】的圖形，再點擊正在【%s】的圖形", n0[prompt.ZhTW], n1[prompt.ZhTW]),
-			prompt.En:   fmt.Sprintf("Watch the animation: first click the region %s, then click the region %s", n0[prompt.En], n1[prompt.En]),
+			prompt.ZhCN: "点移动中的图案",
+			prompt.ZhTW: "點移動中的圖案",
+			prompt.En:   "Tap the moving shape",
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请按顺序点选运动目标：1) %s的区域；2) %s的区域", n0[prompt.ZhCN], n1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("請按順序點選運動目標：1) %s的區域；2) %s的區域", n0[prompt.ZhTW], n1[prompt.ZhTW]),
-			prompt.En:   fmt.Sprintf("Select the moving shapes in sequence: (1) %s, (2) %s", n0[prompt.En], n1[prompt.En]),
-		}
-	case 3:
-		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("按先后顺序找出动态图形：%s → %s", n0[prompt.ZhCN], n1[prompt.ZhCN]),
-			prompt.ZhTW: fmt.Sprintf("按先後順序找出動態圖形：%s → %s", n0[prompt.ZhTW], n1[prompt.ZhTW]),
-			prompt.En:   fmt.Sprintf("Find the animated shapes one by one: %s -> %s", n0[prompt.En], n1[prompt.En]),
+			prompt.ZhCN: "点击游动的图标",
+			prompt.ZhTW: "點擊游動的圖標",
+			prompt.En:   "Click the gliding icon",
 		}
 	default:
-		cn := []string{"①" + n0[prompt.ZhCN] + "的图形", "②" + n1[prompt.ZhCN] + "的图形"}
-		tw := []string{"①" + n0[prompt.ZhTW] + "的圖形", "②" + n1[prompt.ZhTW] + "的圖形"}
-		en := []string{"① the shape " + n0[prompt.En], "② the shape " + n1[prompt.En]}
 		return prompt.Text{
-			prompt.ZhCN: "依次点击动态目标：" + strings.Join(cn, "，"),
-			prompt.ZhTW: "依次點擊動態目標：" + strings.Join(tw, "，"),
-			prompt.En:   "Click the moving targets in order: " + strings.Join(en, "; "),
+			prompt.ZhCN: "点击移动的图标",
+			prompt.ZhTW: "點擊移動的圖標",
+			prompt.En:   "Click the moving icon",
 		}
 	}
 }
 
-// Generate creates an 8-frame 240×1200 vertical RDK sprite sheet and returns
-// a click.Puzzle with Frames=8, FPS=15.
+func semanticModePrompt(variant int) prompt.Text {
+	switch variant % 3 {
+	case 1:
+		return prompt.Text{
+			prompt.ZhCN: "点动起来的此图",
+			prompt.ZhTW: "點動起來的此圖",
+			prompt.En:   "Tap this moving shape",
+		}
+	case 2:
+		return prompt.Text{
+			prompt.ZhCN: "找出动态的此图",
+			prompt.ZhTW: "找出動態的此圖",
+			prompt.En:   "Find this animated icon",
+		}
+	default:
+		return prompt.Text{
+			prompt.ZhCN: "点击浮现的此图",
+			prompt.ZhTW: "點擊浮現的此圖",
+			prompt.En:   "Click this emerging icon",
+		}
+	}
+}
+
+// Generate creates a 10-frame 192×1200 vertical RDK sprite sheet @ 18 FPS
+// with 1 target, randomly alternating between Sub-mode A (single mover) and
+// Sub-mode B (3–4 multi-vector movers + PromptImage).
 func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
+	semanticMode := r.IntN(2) == 1
+	moverCount := 1
+	if semanticMode {
+		moverCount = 3 + r.IntN(2) // 3 or 4 distinct moving icons
+	}
+
 	var movers []mover
-	var tIdx [2]int
 	var ok bool
 	for range 40 {
-		movers, tIdx, ok = placeMovers(r)
+		movers, ok = placeMovers(r, moverCount)
 		if ok {
 			break
 		}
 	}
 	if !ok {
-		return click.Puzzle{}, fmt.Errorf("motion: failed to place movers")
+		return click.Puzzle{}, fmt.Errorf("motion: failed to place %d movers", moverCount)
 	}
 
 	pal := buildPalette(r)
 	bgTex := newSpeckleTex(r, 256, 256, pal)
 	objTex := newSpeckleTex(r, 256, 256, pal)
-	// Rotate background at a non-axis-aligned oblique angle and drift it in a
-	// smooth circular orbit across the 8 frames: background and objects pass
-	// through identical bilinear filtering (zero single-frame sharpness/variance
-	// boundary) while naive frame-differencing sees motion across the whole frame.
-	bgAng := 0.36 + r.Float64()*0.84
+
+	// Smoothly spatially-sheared background stream: local spatial frequency stays
+	// within ±9% of 1:1 (preserving identical single-frame speckle statistics),
+	// while drift direction varies continuously across the canvas so no single
+	// global (dx, dy) motion compensation stabilizes the background.
+	bgAng := 0.34 + r.Float64()*0.88
 	cosB, sinB := math.Cos(bgAng), math.Sin(bgAng)
-	bgBaseX, bgBaseY := 64+r.Float64()*128, 64+r.Float64()*128
-	bgPhase := r.Float64() * 2 * math.Pi
-	const bgOrbitRad = 3.4
+	shearAng := r.Float64() * 2 * math.Pi
+	cosS, sinS := math.Cos(shearAng), math.Sin(shearAng)
+	bgBaseX, bgBaseY := 48+r.Float64()*160, 48+r.Float64()*160
+	bgPhase0 := r.Float64() * 2 * math.Pi
+	bgDir := 1.0
+	if movers[0].dir > 0 {
+		bgDir = -1.0 // counter-orbit against target 0 for crisp relative shear
+	}
+	const bgOrbitRad = 4.25 // ~2.63 px/frame background drift
+	const shearFreq = 0.022
 
 	sheet := image.NewRGBA(image.Rect(0, 0, Width, Height*Frames))
+	dPsi := shearFreq * cosS
+	cosDP, sinDP := math.Cos(dPsi), math.Sin(dPsi)
 	for f := range Frames {
 		yBase := f * Height
-		bgPhi := bgPhase + 2*math.Pi*float64(f)/float64(Frames)
-		ox := bgBaseX + bgOrbitRad*math.Cos(bgPhi)
-		oy := bgBaseY + bgOrbitRad*math.Sin(bgPhi)
+		tPhi := bgPhase0 + bgDir*2*math.Pi*float64(f)/float64(Frames)
 		for y := range Height {
 			rowOff := sheet.PixOffset(0, yBase+y)
 			fy := float64(y) + 0.5
-			bx := ox - fy*sinB + 0.5*cosB
-			by := oy + fy*cosB + 0.5*sinB
+			bx0 := bgBaseX - fy*sinB + 0.5*cosB
+			by0 := bgBaseY + fy*cosB + 0.5*sinB
+			psi := tPhi + shearFreq*(0.5*cosS+fy*sinS)
+			sinP, cosP := math.Sincos(psi)
+			dxBg, dyBg := bgOrbitRad*cosP, bgOrbitRad*sinP
 			for x := range Width {
-				cr, cg, cb := bgTex.sample(bx, by)
+				cr, cg, cb := bgTex.sample(bx0+dxBg, by0+dyBg)
 				di := rowOff + x*4
 				sheet.Pix[di] = cr
 				sheet.Pix[di+1] = cg
 				sheet.Pix[di+2] = cb
 				sheet.Pix[di+3] = 255
-				bx += cosB
-				by += sinB
+				bx0 += cosB
+				by0 += sinB
+				dxBg, dyBg = dxBg*cosDP-dyBg*sinDP, dyBg*cosDP+dxBg*sinDP
 			}
 		}
 
-		// Stamp each camouflaged moving object using objTex transformed rigidly with the object.
+		// Stamp rigid non-rotating foreground speckle silhouettes (zero internal shimmer).
 		for _, m := range movers {
-			step := (f + m.phase0) % Frames
-			phi := 2 * math.Pi * float64(step) / float64(Frames)
-			cx, cy := m.x, m.y
-			ang := m.shapeAng
-			scale := 1.0
-			switch m.classIdx {
-			case 0: // clockwise in screen space (+y down)
-				ang += phi
-			case 1: // counter-clockwise
-				ang -= phi
-			case 2: // breathing scale pulse
-				scale = 1.0 + 0.21*math.Sin(phi)
-			case 3: // vertical bounce
-				cy += 7.5 * math.Sin(phi)
-			case 4: // horizontal sway
-				cx += 7.5 * math.Sin(phi)
-			}
+			phi := m.phase0 + m.dir*2*math.Pi*float64(f)/float64(Frames)
+			cx := m.x + m.orbR*math.Cos(phi)
+			cy := m.y + m.orbR*math.Sin(phi)
+			cosT, sinT := math.Cos(m.tilt), math.Sin(m.tilt)
+			cosTA, sinTA := math.Cos(m.texAng), math.Sin(m.texAng)
+			inside := catalog[m.shapeIdx].inside
 
-			rad := objRad * scale
-			cosA, sinA := math.Cos(ang), math.Sin(ang)
-			x0, y0 := max(0, int(cx-rad-2)), max(0, int(cy-rad-2))
-			x1, y1 := min(Width, int(cx+rad+3)), min(Height, int(cy+rad+3))
+			x0, y0 := max(0, int(cx-iconRad-2)), max(0, int(cy-iconRad-2))
+			x1, y1 := min(Width, int(cx+iconRad+3)), min(Height, int(cy+iconRad+3))
 			for py := y0; py < y1; py++ {
+				fy := float64(py) + 0.5 - cy
 				for px := x0; px < x1; px++ {
-					dx, dy := float64(px)+0.5-cx, float64(py)+0.5-cy
-					// Inverse rotate & inverse scale into object-local unit coordinates.
-					lx := (dx*cosA + dy*sinA) / rad
-					ly := (-dx*sinA + dy*cosA) / rad
-					if !insideShape(lx, ly) {
+					fx := float64(px) + 0.5 - cx
+					ux := (fx*cosT + fy*sinT) / iconRad
+					uy := (-fx*sinT + fy*cosT) / iconRad
+					if !inside(ux, uy) {
 						continue
 					}
-					// Sample objTex rigidly attached to object-local coordinates at objRad scale.
-					tx := m.texOffX + lx*objRad
-					ty := m.texOffY + ly*objRad
+					// Rigidly attached oblique texture coordinates match background bilinear spectrum.
+					tx := m.texOffX + fx*cosTA - fy*sinTA
+					ty := m.texOffY + fx*sinTA + fy*cosTA
 					cr, cg, cb := objTex.sample(tx, ty)
 					di := sheet.PixOffset(px, yBase+py)
 					sheet.Pix[di], sheet.Pix[di+1], sheet.Pix[di+2], sheet.Pix[di+3] = cr, cg, cb, 255
@@ -322,23 +461,33 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	}
 
 	var jb bytes.Buffer
-	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 78 + r.IntN(8)}); err != nil {
+	if err := jpeg.Encode(&jb, sheet, &jpeg.Options{Quality: 80 + r.IntN(6)}); err != nil {
 		return click.Puzzle{}, err
 	}
-	m0, m1 := movers[tIdx[0]], movers[tIdx[1]]
-	targets := []click.Target{
-		{X: m0.x, Y: m0.y, R: objRad + 3},
-		{X: m1.x, Y: m1.y, R: objRad + 3},
+
+	var promptImg string
+	var pt prompt.Text
+	if semanticMode {
+		var err error
+		promptImg, err = renderPromptIcon(r, movers[0].shapeIdx)
+		if err != nil {
+			return click.Puzzle{}, err
+		}
+		pt = semanticModePrompt(r.IntN(3))
+	} else {
+		pt = singleModePrompt(r.IntN(3))
 	}
-	t := motionPrompt(r.IntN(4), classes[m0.classIdx], classes[m1.classIdx])
+
+	tg := movers[0]
 	return click.Puzzle{
-		Image:   imagegen.DataURL("image/jpeg", jb.Bytes()),
-		Prompt:  t[prompt.ZhCN],
-		Prompts: t,
-		Width:   Width,
-		Height:  Height,
-		Frames:  Frames,
-		FPS:     FPS,
-		Targets: targets,
+		Image:       imagegen.DataURL("image/jpeg", jb.Bytes()),
+		Prompt:      pt[prompt.ZhCN],
+		Prompts:     pt,
+		PromptImage: promptImg,
+		Width:       Width,
+		Height:      Height,
+		Frames:      Frames,
+		FPS:         FPS,
+		Targets:     []click.Target{{X: tg.x, Y: tg.y, R: hitRad}},
 	}, nil
 }

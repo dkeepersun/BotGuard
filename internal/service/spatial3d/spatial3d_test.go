@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 )
@@ -21,6 +22,9 @@ func TestGenerateSpatial3D(t *testing.T) {
 		}
 		if p.Width != Width || p.Height != Height || len(p.Targets) != 2 {
 			t.Fatalf("unexpected spatial_3d puzzle: %+v", p)
+		}
+		if strings.Contains(p.Prompt, "六棱柱") || utf8.RuneCountInString(p.Prompt) > 12 {
+			t.Fatalf("seed %d prompt too long or contains retired term (%d runes): %q", seed, utf8.RuneCountInString(p.Prompt), p.Prompt)
 		}
 		for i, tg := range p.Targets {
 			if tg.X < 18 || tg.X > Width-18 || tg.Y < 18 || tg.Y > Height-18 || tg.R < 13 {

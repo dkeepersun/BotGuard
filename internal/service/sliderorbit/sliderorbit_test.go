@@ -23,8 +23,11 @@ func TestGenerateOrbit(t *testing.T) {
 		if p.AnswerX() < 50 || p.AnswerX() > Track-15 {
 			t.Fatalf("seed %d: AnswerX out of range: %.1f", seed, p.AnswerX())
 		}
-		if math.Abs(p.Omega) < 120 {
-			t.Fatalf("seed %d: Omega too small: %.1f", seed, p.Omega)
+		if math.Abs(p.Omega) < 65 || math.Abs(p.Omega) > 110 {
+			t.Fatalf("seed %d: Omega out of [65, 110] range: %.1f", seed, p.Omega)
+		}
+		if Tolerance != 7.0 {
+			t.Fatalf("expected Tolerance=7.0, got %.1f", Tolerance)
 		}
 		// Ensure quadratic Bézier is genuinely curved (sagitta >= 25 px) and stays inside canvas.
 		midX, midY := 0.5*(p.P0[0]+p.P2[0]), 0.5*(p.P0[1]+p.P2[1])
@@ -69,7 +72,7 @@ func TestGenerateFast(t *testing.T) {
 	}
 	per := time.Since(start) / n
 	t.Logf("slider_orbit: %v per puzzle", per)
-	if per > 35*time.Millisecond {
+	if per > 35*time.Millisecond && !raceEnabled {
 		t.Fatalf("slider_orbit too slow: %v", per)
 	}
 }

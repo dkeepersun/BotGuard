@@ -83,7 +83,7 @@ import { init } from '@botguard/browser';
 init({ element: '#captcha', endpoint, appKey, action: 'login', onVerify(err, ret) { /* ... */ } });
 ```
 
-**版本与服务端题型**：npm 装的组件不会随 gateway 升级。时钟读数 `clock`、镜像辨别 `mirror`、九宫格计数 `grid_count` 需要组件 0.3.0 及以上；曲线轨道滑块 `slider_orbit`、穿插丝带追踪 `trace_end`、格式塔与拓扑选格 `gestalt`、动态随机点选 `motion`、三维空间推理 `spatial_3d` 以及 L4 `strict` / `fortress` 原地双轮追问（`step_up: true`）需要组件 **0.7.0 及以上**（0.7.0 起同时内置按载荷结构兜底分发、`<canvas>` 15fps 精灵动画播放器、触屏 `dwell_ms` 按压驻留采集以及主线程回退求解 16ms 帧预算分片让出）。组件在每次签发请求里带上自己的版本（`widget` 字段，`import { VERSION } from '@botguard/browser'`）；管理后台在应用的「验证策略」页统计旧版组件的请求，仍有旧组件时给出提醒。新建 action 默认只勾选基础题型，升级组件后再按需勾选。
+**版本与服务端题型**：npm 装的组件不会随 gateway 升级。时钟读数 `clock`、镜像辨别 `mirror`、六宫格计数 `grid_count` 需要组件 0.3.0 及以上；曲线轨道滑块 `slider_orbit`、穿插丝带追踪 `trace_end`、格式塔与拓扑选格 `gestalt`、动态迷彩跃出 `motion`、百叶窗狭缝透视 `slit_scan`、3D 全局假影子 `shadow_anomaly`、高低频背景巨像 `hybrid_pop`、V1 同向波纹圆环 `gabor_pop`、三维空间推理 `spatial_3d` 以及 L4 `strict` / `fortress` 原地双轮追问（`step_up: true`）需要组件 **0.7.0 及以上**（0.7.0 起同时内置 1-Tap 单击直觉题精简头部与参考大图、按载荷结构兜底分发、`<canvas>` 精灵动画播放器、触屏 `dwell_ms` 按压驻留采集以及主线程回退求解 16ms 帧预算分片让出）。组件在每次签发请求里带上自己的版本（`widget` 字段，`import { VERSION } from '@botguard/browser'`）；管理后台在应用的「验证策略」页统计旧版组件的请求，仍有旧组件时给出提醒。新建 action 默认只勾选基础题型，升级组件后再按需勾选。
 
 组件用打包工具能识别的写法 `new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })` 创建 Worker，Vite、webpack 5、Parcel 会自动把 `worker.js` 及其依赖 `solver.js` 打进产物，不需要手工复制。Vite 开发模式下依赖预构建会破坏这种写法，请把本包加入 `optimizeDeps.exclude: ['@botguard/browser']`。万一 Worker 加载失败或 5 秒内没有任何响应，组件会自动改在主线程计算（较慢，但不会卡死）。
 

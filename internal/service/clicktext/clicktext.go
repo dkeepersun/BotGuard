@@ -218,67 +218,70 @@ func textPrompt(variant int, words []string) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: "按顺序点选图中的 " + prompt.Join(prompt.ZhCN, words),
-			prompt.ZhTW: "按順序點選圖中的 " + prompt.Join(prompt.ZhTW, words),
-			prompt.En:   "Select these characters in sequence: " + prompt.Join(prompt.En, words),
+			prompt.ZhCN: "按序点：" + strings.Join(words, "→"),
+			prompt.ZhTW: "按序點：" + strings.Join(words, "→"),
+			prompt.En:   "Tap in order: " + strings.Join(words, " -> "),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: "请按先后顺序点击「" + strings.Join(words, "」「") + "」",
-			prompt.ZhTW: "請按先後順序點擊「" + strings.Join(words, "」「") + "」",
-			prompt.En:   "Tap one by one in this order: " + strings.Join(words, " -> "),
+			prompt.ZhCN: "顺次点：" + prompt.Join(prompt.ZhCN, words),
+			prompt.ZhTW: "順次點：" + prompt.Join(prompt.ZhTW, words),
+			prompt.En:   "Select in sequence: " + prompt.Join(prompt.En, words),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: "依次找出并点击：" + strings.Join(words, " → "),
-			prompt.ZhTW: "依次找出並點擊：" + strings.Join(words, " → "),
-			prompt.En:   "Find and click from first to last: " + prompt.Join(prompt.En, words),
+			prompt.ZhCN: "依次点：" + strings.Join(words, "→"),
+			prompt.ZhTW: "依次點：" + strings.Join(words, "→"),
+			prompt.En:   "Find and click: " + strings.Join(words, " -> "),
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, words),
-			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, words),
+			prompt.ZhCN: "依次点：" + prompt.Join(prompt.ZhCN, words),
+			prompt.ZhTW: "依次點：" + prompt.Join(prompt.ZhTW, words),
 			prompt.En:   "Click in order: " + prompt.Join(prompt.En, words),
 		}
 	}
 }
 
-func orderPrompt(variant int) prompt.Text {
+func orderPrompt(variant int, target string) prompt.Text {
+	rs := []rune(target)
+	var hint string
 	switch variant % 4 {
 	case 1:
+		hint = fmt.Sprintf("_ %c _ %c", rs[1], rs[3])
 		return prompt.Text{
-			prompt.ZhCN: "图中藏有一个四字成语，请按语序依次点出这 4 个字",
-			prompt.ZhTW: "圖中藏有一個四字成語，請按語序依次點出這 4 個字",
-			prompt.En:   "Find the four-character Chinese idiom and tap its 4 characters in sequence",
+			prompt.ZhCN: "点成语：" + hint,
+			prompt.ZhTW: "點成語：" + hint,
+			prompt.En:   "Tap the 4-character Chinese idiom in sequence",
 		}
 	case 2:
+		hint = fmt.Sprintf("%c _ _ %c", rs[0], rs[3])
 		return prompt.Text{
-			prompt.ZhCN: "找出能组成四字熟语或成语的 4 个字，并按顺序点击",
-			prompt.ZhTW: "找出能組成四字熟語或成語的 4 個字，並按順序點擊",
-			prompt.En:   "Identify the 4 characters that make a Chinese idiom and select them in order",
+			prompt.ZhCN: "补成语：" + hint,
+			prompt.ZhTW: "補成語：" + hint,
+			prompt.En:   "Identify and click the 4-character Chinese idiom in order",
 		}
 	case 3:
+		hint = fmt.Sprintf("%c%c__", rs[0], rs[1])
 		return prompt.Text{
-			prompt.ZhCN: "请拼出图中的四字成语，按先后顺序点击对应的字",
-			prompt.ZhTW: "請拼出圖中的四字成語，按先後順序點擊對應的字",
-			prompt.En:   "Spell out the hidden 4-character Chinese idiom by clicking each character in turn",
+			prompt.ZhCN: "按成语点：" + hint,
+			prompt.ZhTW: "按成語點：" + hint,
+			prompt.En:   "Spell out the 4-character Chinese idiom in order",
 		}
 	default:
+		hint = fmt.Sprintf("%c _ %c _", rs[0], rs[2])
 		return prompt.Text{
-			prompt.ZhCN: "请按成语的正确顺序，依次点击图中的 4 个字",
-			prompt.ZhTW: "請按成語的正確順序，依次點擊圖中的 4 個字",
-			prompt.En:   "Click the 4 characters in the order of the Chinese idiom they form",
+			prompt.ZhCN: "点成语：" + hint,
+			prompt.ZhTW: "點成語：" + hint,
+			prompt.En:   "Click the 4 characters of the Chinese idiom in order",
 		}
 	}
 }
 
-// Generate draws 3 targets (4 a quarter of the time) and 1–2 decoys.
+// Generate draws 2–3 targets and 2 decoys.
 func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
-	n := 3
-	if r.IntN(4) == 0 {
-		n = 4
-	}
-	total := n + 1 + r.IntN(2)
+	n := 2 + r.IntN(2)
+	total := n + 2
 	perm := r.Perm(len(runes))[:total]
 	variant := r.IntN(4)
 	return compose(r, src, perm, n, func(words []string) prompt.Text {
@@ -405,7 +408,7 @@ func generateOrder(r *rand.Rand, src imagegen.Source) (click.Puzzle, string, []r
 	}
 	variant := r.IntN(4)
 	p, err := compose(r, src, glyphs, len([]rune(target)), func([]string) prompt.Text {
-		return orderPrompt(variant)
+		return orderPrompt(variant, target)
 	})
 	return p, target, displayed, err
 }
@@ -442,11 +445,10 @@ func compose(r *rand.Rand, src imagegen.Source, perm []int, n int, text func(wor
 	}
 
 	bg, photo := src.Background(r, Width, Height)
-	// Washed lighter so dark glyphs read; a photo less, since every style
-	// carries its own contrast (halo, extrusion or outline).
-	wash := 0.35
+	// Washed lighter so dark glyphs read; photos get ~0.30 wash for effortless readability.
+	wash := 0.36
 	if photo {
-		wash = 0.2
+		wash = 0.30
 	}
 	white := color.RGBA{255, 255, 255, 255}
 	for y := 0; y < Height; y++ {

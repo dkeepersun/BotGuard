@@ -9,14 +9,14 @@ botguard-ctl migrate up
 
 field() { sed -n "s/^$1: //p"; }
 
-# One action per challenge style: login adapts to risk across all 16 kinds;
-# 16 actions each pin one interactive puzzle kind so every kind can be tested
+# One action per challenge style: login adapts to risk across all 20 kinds;
+# 20 actions each pin one interactive puzzle kind so every kind can be tested
 # directly in its own tab; "redeem" turns on bgi1 intent binding + SQL ledger;
-# "transfer" turns on L4 Fortress 2-round heterogeneous step-up + exact IP
-# locking + SQL anti-double-spend ledger.
+# "transfer" turns on L4 Fortress 2-round heterogeneous step-up (~2.4s smooth
+# Moravec 1-Tap + Orbit defense) + exact IP locking + SQL anti-double-spend ledger.
 # Re-applied on every start so an existing demo database picks up changes.
 set_modes() {
-  botguard-ctl action set -app "$1" -action login -mode adaptive -kinds slider,rotate,jigsaw,slider_orbit,click_text,click_order,click_icon,trace_end,mirror,click_shape,clock,grid_count,spatial,gestalt,motion,spatial_3d -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action login -mode adaptive -kinds slider,rotate,jigsaw,slider_orbit,click_text,click_order,click_icon,trace_end,mirror,click_shape,clock,grid_count,spatial,gestalt,shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan,spatial_3d -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action register -mode interactive -kinds slider -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action post -mode interactive -kinds click_text -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action pay -mode interactive -kinds click_shape -puzzles 8 -difficulty 3000 >/dev/null
@@ -31,9 +31,13 @@ set_modes() {
   botguard-ctl action set -app "$1" -action redeem -mode interactive -kinds grid_count -require-intent -durable-consume -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action invite -mode interactive -kinds mirror -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action topology -mode interactive -kinds gestalt -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action shadow -mode interactive -kinds shadow_anomaly -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action hybrid -mode interactive -kinds hybrid_pop -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action gabor -mode interactive -kinds gabor_pop -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action radar -mode interactive -kinds motion -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action slit -mode interactive -kinds slit_scan -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action scene3d -mode interactive -kinds spatial_3d -puzzles 8 -difficulty 3000 >/dev/null
-  botguard-ctl action set -app "$1" -action transfer -mode interactive -security-level fortress -kinds slider_orbit,trace_end,gestalt,motion,spatial_3d -durable-consume -reject-exact-ip -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action transfer -mode interactive -security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan,slider_orbit -durable-consume -reject-exact-ip -puzzles 8 -difficulty 3000 >/dev/null
 }
 
 # The console's first owner. For this local demo its password is a fixed,

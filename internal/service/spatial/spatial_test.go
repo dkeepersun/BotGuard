@@ -63,13 +63,13 @@ func TestGenerate(t *testing.T) {
 			}
 		}
 		switch {
-		case strings.HasPrefix(p.Prompt, "依次点击：") && strings.Contains(p.Prompt, "紧挨着的图形"):
+		case strings.HasPrefix(p.Prompt, "点：") && strings.Contains(p.Prompt, "→"):
 			variants["v0"] = true
-		case strings.HasPrefix(p.Prompt, "先点击") && strings.Contains(p.Prompt, "相邻的那个图形"):
+		case strings.HasPrefix(p.Prompt, "先") && strings.Contains(p.Prompt, "→再"):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "请按顺序点选：1)") && strings.Contains(p.Prompt, "紧靠"):
+		case strings.HasPrefix(p.Prompt, "按序：") && strings.Contains(p.Prompt, "→"):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "按先后顺序找出：") && strings.Contains(p.Prompt, "紧邻处的图形"):
+		case strings.HasPrefix(p.Prompt, "依次：") && strings.Contains(p.Prompt, "→"):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", seed, p.Prompt)

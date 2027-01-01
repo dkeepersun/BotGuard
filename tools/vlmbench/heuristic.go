@@ -408,9 +408,16 @@ func solveJigsawHeuristic(s Sample) ([2]int, error) {
 	return bestPair, nil
 }
 
-// solveClickHeuristic provides a deterministic non-overlapping layout guessing
-// baseline using only public image dimensions and TargetCount.
+// solveClickHeuristic runs classical CV feature probes on the 5 Moravec 1-Tap
+// challenges (Sobel edge energy, local RMS Gabor energy, frame-diff/chroma peak,
+// darkest shadow centroid) and a deterministic non-overlapping layout baseline
+// on multi-target click puzzles, using ONLY public images and metadata.
 func solveClickHeuristic(seed uint64, s Sample) [][2]float64 {
+	if s.Targets == 1 {
+		if pt, ok := solveOneTapCVProbe(s); ok {
+			return [][2]float64{pt}
+		}
+	}
 	rng := rand.New(rand.NewPCG(seed^hashKindSalt(s.ID), uint64(s.Index+1)*0x517cc1b727220a95))
 	n := max(1, s.Targets)
 	marginX := min(24.0, float64(s.Width)*0.15)
@@ -507,4 +514,129 @@ func solveSliderOrbitHeuristic(s Sample) (int, error) {
 		}
 	}
 	return bestX, nil
+}
+
+// solveOneTapCVProbe implements classical CV attacks against the 5 Moravec 1-Tap
+// challenges using only public rendered images (Sobel gradient peak for hybrid_pop,
+// local RMS variance peak for gabor_pop, frame-difference / chroma peak for
+// motion and slit_scan, and darkest shadow-patch probe for shadow_anomaly).
+func solveOneTapCVProbe(s Sample) ([2]float64, bool) {
+	srcURL := s.ImageDataURL
+	if (s.Kind == domain.KindMotion || s.Kind == domain.KindSlitScan) && s.MotionMode == "multi" && s.RawBackgroundDataURL != "" {
+		srcURL = s.RawBackgroundDataURL
+	}
+	rawImg, _, err := decodeDataURLImage(srcURL)
+	if err != nil {
+		return [2]float64{}, false
+	}
+	img := toRGBAImage(rawImg)
+	w, h := s.Width, s.Height
+	if w <= 48 || h <= 48 || img.Rect.Dx() < w || img.Rect.Dy() < h {
+		return [2]float64{}, false
+	}
+
+	switch s.Kind {
+	case domain.KindHybridPop:
+		// 24×24 Sobel/gradient energy peak probe (hijacked by sharp fine-line decoys).
+		best := -1.0
+		var bx, by int
+		for cy := 24; cy <= h-24; cy += 8 {
+			for cx := 24; cx <= w-24; cx += 8 {
+				var sum float64
+				for dy := -12; dy < 12; dy += 2 {
+					for dx := -12; dx < 12; dx += 2 {
+						l0 := pixelLuma(img, cx+dx, cy+dy)
+						lx := pixelLuma(img, cx+dx+1, cy+dy)
+						ly := pixelLuma(img, cx+dx, cy+dy+1)
+						sum += math.Abs(l0-lx) + math.Abs(l0-ly)
+					}
+				}
+				if sum > best {
+					best = sum
+					bx, by = cx, cy
+				}
+			}
+		}
+		return [2]float64{float64(bx), float64(by)}, true
+
+	case domain.KindGaborPop:
+		// 48×48 local RMS contrast/variance peak probe.
+		best := -1.0
+		var bx, by int
+		for cy := 28; cy <= h-28; cy += 8 {
+			for cx := 28; cx <= w-28; cx += 8 {
+				var sum, sq float64
+				n := 0
+				for dy := -20; dy < 20; dy += 2 {
+					for dx := -20; dx < 20; dx += 2 {
+						v := pixelLuma(img, cx+dx, cy+dy)
+						sum += v
+						sq += v * v
+						n++
+					}
+				}
+				mean := sum / float64(n)
+				variance := sq/float64(n) - mean*mean
+				if variance > best {
+					best = variance
+					bx, by = cx, cy
+				}
+			}
+		}
+		return [2]float64{float64(bx), float64(by)}, true
+
+	case domain.KindShadowAnomaly:
+		// Darkest tabletop patch detector (foiled by 5–6 normal cast shadows).
+		best := math.Inf(1)
+		var bx, by int
+		for cy := h / 2; cy <= h-22; cy += 8 {
+			for cx := 28; cx <= w-28; cx += 8 {
+				var sum float64
+				for dy := -10; dy <= 10; dy += 2 {
+					for dx := -10; dx <= 10; dx += 2 {
+						sum += pixelLuma(img, cx+dx, cy+dy)
+					}
+				}
+				if sum < best {
+					best = sum
+					bx, by = cx, cy
+				}
+			}
+		}
+		return [2]float64{float64(bx), float64(by)}, true
+
+	case domain.KindMotion, domain.KindSlitScan:
+		// If multi-frame sprite is visible, probe 24×24 frame-difference energy;
+		// on single-frame screenshot, probe local chroma/saturation peak.
+		hasFrame2 := img.Rect.Dy() >= 2*h
+		best := -1.0
+		var bx, by int
+		for cy := 20; cy <= h-20; cy += 8 {
+			for cx := 20; cx <= w-20; cx += 8 {
+				var sum float64
+				for dy := -10; dy <= 10; dy += 2 {
+					for dx := -10; dx <= 10; dx += 2 {
+						o0 := img.PixOffset(cx+dx, cy+dy)
+						r0, g0, b0 := float64(img.Pix[o0]), float64(img.Pix[o0+1]), float64(img.Pix[o0+2])
+						if hasFrame2 {
+							o1 := img.PixOffset(cx+dx, h+cy+dy)
+							sum += math.Abs(r0-float64(img.Pix[o1])) +
+								math.Abs(g0-float64(img.Pix[o1+1])) +
+								math.Abs(b0-float64(img.Pix[o1+2]))
+						} else {
+							hi := max(r0, max(g0, b0))
+							lo := min(r0, min(g0, b0))
+							sum += hi - lo
+						}
+					}
+				}
+				if sum > best {
+					best = sum
+					bx, by = cx, cy
+				}
+			}
+		}
+		return [2]float64{float64(bx), float64(by)}, true
+	}
+	return [2]float64{}, false
 }

@@ -23,10 +23,10 @@ func TestGenerateGestalt(t *testing.T) {
 		if p.Width != Width || p.Height != Height || p.Rows != Rows || p.Cols != Cols {
 			t.Fatalf("unexpected gestalt dims: %+v", p)
 		}
-		if len(p.Answer) < 2 || len(p.Answer) > 3 || !slices.IsSorted(p.Answer) {
+		if len(p.Answer) != 2 || !slices.IsSorted(p.Answer) {
 			t.Fatalf("unexpected gestalt answer: %v", p.Answer)
 		}
-		if strings.Contains(p.Prompt, "圆环") {
+		if strings.Contains(p.Prompt, "环") {
 			seenRings = true
 		} else {
 			seenKanizsa = true
@@ -56,7 +56,7 @@ func TestGestaltFast(t *testing.T) {
 	}
 	per := time.Since(start) / n
 	t.Logf("gestalt: %v per puzzle", per)
-	if per > 35*time.Millisecond {
+	if per > 35*time.Millisecond && !raceEnabled {
 		t.Fatalf("gestalt too slow: %v", per)
 	}
 }

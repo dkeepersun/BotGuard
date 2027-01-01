@@ -37,9 +37,9 @@
 ```
 
 - `gateway`：公开 `/v1/challenges`、`/v1/solutions`、`/v1/ui` 及托管前端脚本 `/sdk/v1/`；带服务端 HMAC 签名的 `/v1/verify`。公开接口与服务端核验接口分开限流和认证策略；默认所有 action 仅读数据库，只有显式开启持久化防双花账本（`durable_consume`）的 action 才会在 `/v1/verify` 核验通过时向 `botguard_consumed_token` 写入消费记录。
-- `admin-web`：独立端口（默认仅绑定 `127.0.0.1:8091`，建议内网 / SSH 隧道 / VPN 访问）；提供管理员认证（含 TOTP 动态码）、应用与来源管理、验证策略（含 L4 安全等级 `security_level`、强制业务意图绑定、精确出口 IP 锁定与防双花账本开关）与 16 种题型预览、IP/CIDR 黑白名单与风险阈值、策略版本快照与一键回滚、背景图与外观文案、多语言接入代码、运行状况与多渠道告警、异步事件落库与过期数据清理、一键升级与审计日志。
+- `admin-web`：独立端口（默认仅绑定 `127.0.0.1:8091`，建议内网 / SSH 隧道 / VPN 访问）；提供管理员认证（含 TOTP 动态码）、应用与来源管理、验证策略（含 L4 安全等级 `security_level`、强制业务意图绑定、精确出口 IP 锁定与防双花账本开关）与 20 种题型预览、IP/CIDR 黑白名单与风险阈值、策略版本快照与一键回滚、背景图与外观文案、多语言接入代码、运行状况与多渠道告警、异步事件落库与过期数据清理、一键升级与审计日志。
 - `botguard-ctl`：数据库前向迁移（带 checksum 与 MySQL `GET_LOCK` 互斥）、在线数据备份与恢复（`data backup` / `restore`）、应用 / 来源 / action（含 `-security-level`、`-reject-exact-ip`） / IP 名单 / 风险阈值配置、策略快照保存与回滚（`policy save` / `list` / `rollback`）、密钥对（`secret_id` + `secret_key`）生成 / 轮换 / 吊销、管理员账号与密码重置，以及发布包离线 Ed25519 验签（`verify-release`）。命令行变更以 `cli:<系统用户名>` 写入审计。
-- `logic` 负责用例、多背景源 `PuzzlePool` 预生成池、L4 双轮异构追问、状态协调与后台巡检（事件入库、过期清理、健康告警）；`service` 包含风险打分、PoW（SHA-256 与 Argon2id）、16 种交互题型生成与校验、签名与 KEK 加解密、发布包签名校验（`releasesign`）等纯逻辑能力；`repository` 与 `store` 屏蔽 Redis 及 SQLite / MySQL 差异。
+- `logic` 负责用例、多背景源 `PuzzlePool` 预生成池、L4 双轮异构追问、状态协调与后台巡检（事件入库、过期清理、健康告警）；`service` 包含风险打分、PoW（SHA-256 与 Argon2id）、20 种交互题型生成与校验、签名与 KEK 加解密、发布包签名校验（`releasesign`）等纯逻辑能力；`repository` 与 `store` 屏蔽 Redis 及 SQLite / MySQL 差异。
 - Redis 是验证与限流状态的权威源；多副本 `gateway` 不在进程内保存 token 消费状态，Redis 故障默认拒绝放行（fail-closed）。数据库应用配置缓存设固定最大陈旧时间（`AppCache.TTLSeconds`），吊销密钥或封禁网段在缓存 TTL 内生效。
 
 ## 4. 目录结构与当前落地范围
@@ -57,14 +57,14 @@ BotGuard/
 │   ├── adminweb/ webui/            # PearAdmin SSR 后台处理器、模板与内嵌静态资源
 │   ├── sdkassets/                  # 内嵌至 gateway /sdk/v1/ 的浏览器组件资源（与 packages/browser/src 同步）
 │   ├── svc/ logic/                 # 服务装配、challenge/solve/verify、策略快照回滚、后台巡检与告警逻辑
-│   ├── service/                    # risk、pow（sha256 + argon2id + limiter）、intent（bgi1）、16 种题型、alert、sealer、releasesign 等
+│   ├── service/                    # risk、pow（sha256 + argon2id + limiter）、intent（bgi1）、20 种题型、alert、sealer、releasesign 等
 │   ├── repository/ store/          # Redis 状态/滑动窗口限流/统计仓储，SQLite + MySQL 双驱动应用、持久化账本与后台仓储
 │   ├── migration/                  # 嵌入式前向迁移执行器 + sql/{mysql,sqlite}/0001..0014
 │   ├── ctl/                        # botguard-ctl 命令实现（含 policy save/list/rollback）
 │   └── domain/ errx/               # 领域类型与契约错误码
 ├── tools/
 │   ├── releasesign/                # 发布包 Ed25519 密钥生成与离线签名工具
-│   └── vlmbench/                   # 本地 16 种交互题型多模态 VLM / 单帧与多帧经典视觉抗识别评测工具
+│   └── vlmbench/                   # 本地 20 种交互题型多模态 VLM / 单帧与多帧经典视觉抗识别评测工具
 ├── api/
 │   ├── contract-v1.md              # v1 接口与签名协议规范
 │   └── fixtures/                   # 跨语言共享测试向量（HMAC、SHA-256 PoW、Argon2id PoW、bgi1 意图票据、verify 结果分类）
@@ -76,7 +76,7 @@ BotGuard/
 │   ├── go/                         # 独立 Go module 服务端客户端 + net/http Guard，以及 gin/、gozero/ 子模块中间件
 │   ├── php/                        # botguard/php-sdk：仅依赖 ext-curl 的 PHP 核验核心
 │   └── laravel/                    # botguard/laravel：Laravel ServiceProvider / Facade / Validation Rule 适配包
-├── examples/demo/                  # Docker 一键本地演示（16 种题型 + L4 堡垒双轮 + PHP SDK + 攻防与抗 AI 场景）
+├── examples/demo/                  # Docker 一键本地演示（20 种题型 + L4 堡垒 ~2.4 秒双轮 + PHP SDK + 攻防与抗 AI 场景）
 ├── scripts/ deploy/                # 一键安装、运维管理脚本（botguard.sh）、systemd / Docker / nfpm 打包与升级演练测试
 └── docs/                           # 安装、部署、后台、题型目录、发布与架构文档
 ```
@@ -101,7 +101,7 @@ BotGuard/
 |---|---|
 | `botguard_app` | `id`、`app_key` UNIQUE（公开，对应易盾 `captchaId`）、`name`、`status`、`active_policy_version`、`bg_mode`、`ui_config`、`risk_medium` / `risk_high`（`0` 表示继承 `gateway.yaml` 全局 `Risk.MediumThreshold` / `HighThreshold`）、时间戳 |
 | `botguard_app_origin` | `id`、`app_id`、`origin`；`UNIQUE(app_id, origin)`；支持精确 `scheme://host[:port]`、子域名通配 `scheme://*.domain[:port]`、原生应用 `app://<package>` 或全部允许 `*` |
-| `botguard_app_action` | `app_id`、`action`、`enabled`、`challenge_mode`（`invisible` / `interactive` / `adaptive`）、`security_level`（`standard` / `strict` / `fortress`）、`challenge_kinds`（16 种交互题型的逗号列表）、`client_select`、`require_intent`（签发是否强制要求 `bgi1` 业务意图票据）、`reject_exact_ip_change`（核验是否强制锁定精确出口 IP `/32` 或 `/64`）、`durable_consume`（核验是否启用 SQL 持久化防双花账本）、`pow_puzzles`、`pow_difficulty`；`UNIQUE(app_id, action)` |
+| `botguard_app_action` | `app_id`、`action`、`enabled`、`challenge_mode`（`invisible` / `interactive` / `adaptive`）、`security_level`（`standard` / `strict` / `fortress`）、`challenge_kinds`（20 种交互题型的逗号列表）、`client_select`、`require_intent`（签发是否强制要求 `bgi1` 业务意图票据）、`reject_exact_ip_change`（核验是否强制锁定精确出口 IP `/32` 或 `/64`）、`durable_consume`（核验是否启用 SQL 持久化防双花账本）、`pow_puzzles`、`pow_difficulty`；`UNIQUE(app_id, action)` |
 | `botguard_app_secret` | `id`、`app_id`、`secret_id` UNIQUE、`secret_ciphertext`（AES-256-GCM，附加数据为 `secret_id`）、`kek_id`、`status`、`expires_at`、`rotated_from`；`secret_key` 仅创建时展示一次 |
 | `botguard_app_background` | `id`、`app_id`、`content_type`、`width`、`height`、`image_blob`；应用专属题目背景图 |
 | `botguard_list_entry` | `id`、`app_id`、规范化 IPv4/IPv6 `cidr`、`effect`（`block` 封禁直接返回 403 `IP_FORBIDDEN`，或 `allow` 白名单免除交互升级但仍签发无感 PoW 并标记 `IP_ALLOWLISTED`；重叠网段 `block` 始终优先于 `allow`）、`remark`、可选 `expires_at`；`UNIQUE(app_id, cidr)` |
@@ -120,7 +120,7 @@ BotGuard/
 - `bg:pow:used:<challenge_id>`：solve 时 `SET NX EX` 标记单次提交机会（无论答案对错，每道 challenge 只能提交一次）。
 - `bg:{appID}:token:<sha256(token)>`：求解通过后的随机 token 摘要，绑定 `app` / `action` / `origin` / 可选 `intent_hash` / 解题网段（`prefix`：IPv4 `/24`、IPv6 `/48`）与精确出口桶摘要（`bucket`：IPv4 `/32`、IPv6 `/64`）及风险结果。原始 token 不落日志。
 - `bg:{appID}:verify:<requestID>`：核验请求摘要（含 `client_ip` 网段与精确出口桶、`intent_hash`）与幂等消费结果缓存（默认 TTL 10 分钟），仅在服务端签名认证通过后读取。
-- `bg:{appID}:grind:<ipBucket>`：按应用与客户端 IP 桶统计连续签发交互题但未核销作答的弃答计数，超过 `GrindingEscalateThreshold`（默认 3）触发 `CHALLENGE_GRINDING`（+50 分）锁定最高难度题，超过 `GrindingBlockThreshold`（默认 12）直接 `429` 限流并计入被刷指标。
+- `bg:{appID}:grind:<ipBucket>`：按应用与客户端 IP 桶统计连续签发交互题但未核销作答的弃答计数，超过 `GrindingEscalateThreshold`（默认 5）触发 `CHALLENGE_GRINDING`（+50 分）锁定最高难度题，超过 `GrindingBlockThreshold`（默认 12）直接 `429` 限流并计入被刷指标。
 - **持久化防双花核验账本（关闭 Redis 异步主从切换双花窗口）**：Redis Sentinel / Cluster 采用异步主从复制，若主节点在执行完消费 Lua 脚本并向业务后端返回 `PASS` 后、尚未同步到从节点即宕机切换，新提升的主节点上该 token 仍处于未消费状态，存在极短切换窗口内的重放风险。当高价值 action 开启 `durable_consume` 时，`gateway` 在 `/v1/verify` 先后与关系型数据库的 `botguard_consumed_token` 对账并落盘：先按 `(app_id, request_id)` 恢复幂等结果（即使 Redis 全量丢数据仍能按原 `request_id` 幂等返回 `PASS` 并检测 409 摘要冲突），再按 `(app_id, token_hash)` 拦截已被其他 `request_id` 消费的凭证（强制返回 `TOKEN_CONSUMED`），并在 `PASS` 时利用数据库事务/唯一索引裁决跨网关副本并发竞争，由 `admin-web` 每小时巡检与 `botguard-ctl data purge` 清理已过期账本行。
 - **预签发业务意图绑定（`bgi1`）与策略快照一键回滚**：
   - 业务后端可用应用密钥离线签发 `bgi1.<secret_id>.<exp>.<intent_hash>.<mac>`（`intent_hash = hex(sha256(utf8(subject)))`，原始业务标识不出业务服务器）。gateway 在签发 challenge 时校验票据并将 `intent_hash` 封入 `sealedState`，在 solve 时写入 token，在 `/v1/verify` 时与业务后端传入的 `intent_hash` 做双向一致性校验（不匹配返回 `200 INTENT_MISMATCH`），阻止跨账号/跨订单挪用已通过的真人验证 token。
@@ -145,9 +145,13 @@ Lua 脚本统一使用 `EVAL` 而非 `EVALSHA`，避免 Redis 重启后 `NOSCRIP
 - **双算法多子题 PoW**（算法与参数由服务端写入签名 challenge，客户端无法降级）：
   - `sha256-target-v1`：默认算法（k 道独立子题 + 256 位数值阈值 target，Web Worker 并行求解，把单题耗时的长尾 p99 压平），服务端校验近似零成本。
   - `argon2id-target-v1`（`Challenge.Argon2id`）：纯标准库实现的 RFC 9106 内存困难工作量证明。开启后**仅对高风险请求（`high`）与进入被刷模式（`APP_UNDER_ATTACK`）的应用签发**（白名单 IP 保持 `sha256-target-v1`），迫使每个哈希尝试分配并读写指定内存块（如 4 MiB × 2 轮），大幅压缩 GPU / 原生代码的批量算力优势。由于服务端校验同样需要内存和 CPU，solve 严格按“先限流 → 验 challenge 签名与过期 → `SET NX` 消耗单次提交机会 → 非阻塞全局并发与内存准入控制（`pow.VerifierLimiter`：`MaxConcurrent`、`MaxMemoryMB`）→ Argon2id 校验”执行；校验槽位或内存达到上限时立即返回 `503 SERVICE_UNAVAILABLE` 而不排队阻塞，彻底阻断伪造 solve 的放大攻击。
-- **16 种交互题型、多背景源预生成池与 L4 双轮异构追问**：
-  - **题型矩阵**：支持 `slider`（双假缺口羽化滑块）、`rotate`（无接缝三维重力地标旋转转正）、`jigsaw`（6px 物理切缝 + 块级独立曝光推理拼图）、`slider_orbit`（二次贝塞尔曲线轨道 + 等角速度耦合旋转滑块）、`click_text`（汉字点选）、`click_order`（成语语序点选）、`click_icon`（旋转变色图标点选）、`trace_end`（三维上下穿插 + 磨砂遮挡丝带终点追踪）、`mirror`（2×4 镜像辨别）、`click_shape`（骰子点数与多边形边数计数点选）、`clock`（指针时钟读数）、`grid_count`（3×3 九宫格计数）、`spatial`（2D 空间邻接推理）、`gestalt`（Kanizsa 错觉轮廓与三维套连绳圈选格）、`motion`（8 帧相干随机点运动图 RDK 点选）、`spatial_3d`（纯 Go 光线投射三维立体空间语义点选，中风险自动避开、锁定于高风险与堡垒档）。`PuzzlePool` 后台预生成池同时覆盖内置三模式（`mixed` / `photo` / `procedural`）与活跃自定义背景图应用的微型环形池，降低洪峰下的 `CAPACITY_DEGRADED` 降级率。
-  - **L4 安全等级（`security_level`）**：`standard`（默认单轮自适应）、`strict`（第 1 轮命中 GUI Agent 推理停顿 `AGENT_REASONING_PAUSE`、挑题 `CHALLENGE_GRINDING`、轨迹平滑 `TRAJECTORY_SMOOTH`、Fitts 异常 `CLICK_PATH_SUSPICIOUS`、按压异常 `DWELL_SUSPICIOUS`、跨会话拆解 `SESSION_MISMATCH` 或高风险时，在 `/v1/solutions` 返回 `{"step_up": true, "challenge": ...}` 原地无缝追问第 2 轮异构题型）、`fortress`（禁用无感与 `fallback`、收紧触屏容差，并强制执行运动学 + 高认知/动态视觉两轮异构验证）。`risk_level` 保持 `"low" | "medium" | "high"` 三值契约不变，极高危在 `risk_reasons` 中附加 `CRITICAL_RISK`。
+- **20 种交互题型、莫拉维克 1-Tap 直觉题、多背景源预生成池与 L4 双轮异构追问**：
+  - **题型矩阵（20 款，按三大异构感知族组织）**：
+    1. **运动学拖拽族**：`slider`（±6px 容差、双假缺口羽化滑块）、`rotate`（±10° 容差、相机水平居中无接缝三维重力地标旋转转正）、`jigsaw`（6px 物理切缝 + 温和块级曝光推理拼图）、`slider_orbit`（±7px 容差、65°~110° 中低角速度二次贝塞尔曲线轨道 + 严格保留同朝向假缺口防轮廓匹配）；
+    2. **静态直觉与空间认知族**：`shadow_anomaly`（3D 全局假影子一击立辨，`targets=1`）、`hybrid_pop`（高低频解耦背景巨像跃出，`targets=1`）、`gabor_pop`（V1 同向波纹闭合圆环跃出，`targets=1`）、`click_text`（2~3 字点选）、`click_order`（成语半填空锚点语序点选）、`click_icon`（2~3 图标柔和描边点选）、`trace_end`（4 丝带大角度穿插 + 高亮起点双外圈追踪）、`mirror`（日常非对称剪影 ±45° 镜像辨别）、`click_shape`（1~4 点感数区图形点选）、`clock`（全数字/四刻正立表盘读数）、`grid_count`（2×3 六宫格 ≤4 图形计数）、`spatial`（6~7 图形拉大间距空间邻接推理）、`gestalt`（2×3 放大 1.3× 格式塔错觉与三维绳圈拓扑选格）、`spatial_3d`（≤12 字精简题干纯 Go 光线投射三维空间推理，中风险自动避开、锁定于高风险与堡垒档）；
+    3. **动态时空族**：`motion`（192×120×10 帧 @ 18fps 刚性散斑迷彩图标一击跃出，`2.5~3.1px/帧`，单目标纯跃出与多矢量剪切背景双子模式，`targets=1`）、`slit_scan`（256×160×12 帧 @ 20fps 全画布 ±18° 百叶窗狭缝动态透视，75% 遮挡 + 同色系伪装斑点，`targets=1`）。
+    `PuzzlePool` 后台预生成池同时覆盖内置三模式（`mixed` / `photo` / `procedural`）与活跃自定义背景图应用的微型环形池，降低洪峰下的 `CAPACITY_DEGRADED` 降级率。
+  - **L4 安全等级（`security_level`）**：`standard`（默认单轮自适应）、`strict`（第 1 轮命中 GUI Agent 推理停顿 `AGENT_REASONING_PAUSE`、挑题 `CHALLENGE_GRINDING`、轨迹平滑 `TRAJECTORY_SMOOTH`、Fitts 异常 `CLICK_PATH_SUSPICIOUS`、按压异常 `DWELL_SUSPICIOUS`、跨会话拆解 `SESSION_MISMATCH` 或高风险时，在 `/v1/solutions` 返回 `{"step_up": true, "challenge": ...}` 原地无缝追问第 2 轮异构题型）、`fortress`（禁用无感与 `fallback`、收紧触屏容差，第 1 轮从配置的运动学拖拽族 + 静态直觉高防族中随机抽题，第 2 轮强制跨感知族切换至动态时空族 `motion/slit_scan` 或异构高防题，实现真人点两下 `~2.4 秒` 丝滑过关、AI 双轮联合突破率 `< 0.5%`）。`risk_level` 保持 `"low" | "medium" | "high"` 三值契约不变，极高危在 `risk_reasons` 中附加 `CRITICAL_RISK`。
 - **客户端与服务端交叉抗 AI / 反伪装信号**：
   - 浏览器零 PII 环境与运动学探针：除 `WEBDRIVER`、`HEADLESS_UA`、`SOFTWARE_GL`、`CDP`、`NATIVE_TAMPERED` 外，组件在 DedicatedWorker 中交叉比对 `WorkerNavigator` 与主线程环境（命中 `WORKER_MISMATCH`），采集触屏/点击按压驻留时长 `dwell_ms`（识别 `< 6ms` 或机器零方差注入 `DWELL_SUSPICIOUS`）与面板展开至首次移动延迟 `first_move_ms`（识别多模态 Agent 1.8–15s 截图推理死寂期后突发连击 `AGENT_REASONING_PAUSE`），并校验拖动粗糙度（`TRAJECTORY_SMOOTH`）与鼠标/触屏 Fitts 定律路径特征（`CLICK_PATH_SUSPICIOUS`）。
   - 动态信号封装 v2（`Risk.UnsealedSignalsScore`）：从 gateway `/sdk/v1/signals.js` 加载组件时，信号使用按小时 HKDF 派生密钥封装为 `v2` 封套——`/v1/challenges` 携带 60 秒无状态客户端时间戳窗口防抓包重放，`/v1/solutions` 额外将 `challenge_id` 纳入 HMAC AAD 防跨挑战移植，并在 `sealedState` 中校验 `UA / TLS / Client-Hints / 封装连续性`（跨会话拆解打码命中 `SESSION_MISMATCH`，缺失信号强制补计 `NO_SIGNALS`）。

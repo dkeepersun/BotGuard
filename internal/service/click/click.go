@@ -54,6 +54,7 @@ const (
 	minGapMs      = 150.0
 	maxTotalMs    = 60_000.0
 	equalGapMs    = 15.0
+	equalGapTwoMs = 5.5
 	minMovesMouse = 2
 )
 
@@ -129,15 +130,24 @@ func Rhythm(clicks [][3]float64, movesBetween []int, input string) string {
 		for _, g := range gaps {
 			lo, hi = math.Min(lo, g), math.Max(hi, g)
 		}
-		if hi-lo < equalGapMs {
+		thresh := equalGapMs
+		if len(gaps) == 2 {
+			thresh = equalGapTwoMs
+		}
+		if hi-lo < thresh {
 			return ReasonEqualGaps
+		}
+	}
+	if input != "touch" && len(clicks) == 1 {
+		if len(movesBetween) < 1 || movesBetween[0] < minMovesMouse {
+			return ReasonTeleport
 		}
 	}
 	if input == "mouse" || input == "pen" {
 		if len(movesBetween) != len(clicks) {
 			return ReasonTeleport
 		}
-		// The first click may follow a move made before the panel opened.
+		// On multi-click puzzles the first click may follow a move made before the panel opened.
 		for i := 1; i < len(movesBetween); i++ {
 			if movesBetween[i] < minMovesMouse {
 				return ReasonTeleport
@@ -171,7 +181,7 @@ func Overlaps(placed []Target, x, y, r, gap float64) bool {
 //     straight to the click coordinates / exhibits zero late-phase deceleration
 //     (final 25% of approach faster than or un-decelerated relative to middle 50%).
 func FittsSuspicious(clicks [][3]float64, path [][3]float64, input string) bool {
-	if (input != "mouse" && input != "pen") || len(path) < 4 || len(clicks) < 2 {
+	if (input != "mouse" && input != "pen") || len(path) < 4 || len(clicks) == 0 {
 		return false
 	}
 	for _, c := range clicks {
@@ -185,6 +195,9 @@ func FittsSuspicious(clicks [][3]float64, path [][3]float64, input string) bool 
 			math.IsInf(p[0], 0) || math.IsInf(p[1], 0) || math.IsInf(p[2], 0) {
 			return false
 		}
+	}
+	if len(clicks) == 1 {
+		return singleClickPathSuspicious(clicks[0], path)
 	}
 
 	// 1. Superhuman Fitts's Law violation across multiple hops.
@@ -261,6 +274,84 @@ func FittsSuspicious(clicks [][3]float64, path [][3]float64, input string) bool 
 	}
 	if len(clicks) >= 3 && longHops >= 2 && allUndecelerated {
 		return true
+	}
+	return false
+}
+
+// singleClickPathSuspicious checks the approach trajectory leading into a 1-Tap
+// click when enough pre-click samples and a substantial entry span exist.
+// Natural fast human flicks have wrist curvature or speed variation and pass;
+// zero-curvature linear tweens, fake-wiggle teleports, and superhuman leaps flag.
+func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
+	var entry [][3]float64
+	for _, p := range path {
+		if p[0] <= c0[0] {
+			if len(entry) == 0 || p[0] >= entry[len(entry)-1][0] {
+				entry = append(entry, p)
+			}
+		}
+	}
+	if len(entry) < 5 {
+		return false
+	}
+	start := entry[0]
+	dx, dy := c0[1]-start[1], c0[2]-start[2]
+	d := math.Hypot(dx, dy)
+	if d <= 65 {
+		return false
+	}
+	dtTotal := c0[0] - start[0]
+	if d > 110 && dtTotal >= 0 && dtTotal < 35+28*math.Log2(1+d/20) {
+		return true
+	}
+
+	maxPerp := 0.0
+	for _, p := range entry[1:] {
+		if math.Hypot(p[1]-c0[1], p[2]-c0[2]) < 0.5 {
+			continue
+		}
+		perp := math.Abs(dx*(start[2]-p[2])-(start[1]-p[1])*dy) / d
+		maxPerp = math.Max(maxPerp, perp)
+	}
+
+	pts := make([][3]float64, 0, len(entry)+1)
+	pts = append(pts, entry...)
+	if last := pts[len(pts)-1]; last[0] < c0[0] || math.Hypot(last[1]-c0[1], last[2]-c0[2]) > 0.5 {
+		pts = append(pts, c0)
+	}
+	maxStep := 0.0
+	var speeds []float64
+	for k := 1; k < len(pts); k++ {
+		step := math.Hypot(pts[k][1]-pts[k-1][1], pts[k][2]-pts[k-1][2])
+		maxStep = math.Max(maxStep, step)
+		dt := pts[k][0] - pts[k-1][0]
+		if dt > 0 && step > 0 {
+			speeds = append(speeds, step/dt)
+		}
+	}
+	if maxStep > 0.80*d {
+		return true
+	}
+	if maxPerp < 0.22 && len(entry) >= 6 {
+		return true
+	}
+	if maxPerp < 0.32 && len(speeds) >= 4 {
+		mean := 0.0
+		for _, v := range speeds {
+			mean += v
+		}
+		mean /= float64(len(speeds))
+		if mean > 0 {
+			sq := 0.0
+			for _, v := range speeds {
+				diff := v - mean
+				sq += diff * diff
+			}
+			cv := math.Sqrt(sq/float64(len(speeds))) / mean
+			if cv < 0.16 {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -427,8 +518,11 @@ func AgentReasoningPause(clicks [][3]float64, movesBetween []int, path [][3]floa
 	avgDist := totalDist / float64(len(clicks)-1)
 
 	if input == "touch" {
-		return (maxGap-minGap < 30 && maxGap < 480 && avgDist > 55) ||
-			(maxGap < 230 && avgDist > 75)
+		if len(clicks) == 3 {
+			return maxGap-minGap < 10 && maxGap < 260 && avgDist > 75
+		}
+		return (maxGap-minGap < 25 && maxGap < 450 && avgDist > 55) ||
+			(maxGap < 220 && avgDist > 75)
 	}
 
 	// Rapid ballistic burst right after 1.5–15 s silence across non-trivial target spans.

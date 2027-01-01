@@ -66,10 +66,14 @@ func TestL4FiveNewChallengeKindsRealGenerators(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 
-	// Exercise all 5 real pure-Go generators (no mock overrides) through Issue -> Solve -> Verify!
+	// Exercise all 9 real pure-Go L4 generators (no mock overrides) through Issue -> Solve -> Verify!
 	for _, kind := range []string{
 		domain.KindSliderOrbit,
 		domain.KindMotion,
+		domain.KindSlitScan,
+		domain.KindShadowAnomaly,
+		domain.KindHybridPop,
+		domain.KindGaborPop,
 		domain.KindTraceEnd,
 		domain.KindSpatial3D,
 		domain.KindGestalt,
@@ -106,14 +110,37 @@ func TestL4FiveNewChallengeKindsRealGenerators(t *testing.T) {
 			}
 			ans = &SliderAnswer{X: float64(st.X), Trajectory: humanDrag(float64(st.X)), FirstMoveMs: 420}
 		case domain.KindMotion:
-			if ch.Click == nil || ch.Click.Frames != 8 || ch.Click.FPS != 15 || len(st.Targets) != 2 {
+			if ch.Click == nil || ch.Click.Frames != 10 || ch.Click.FPS != 18 || len(st.Targets) != 1 {
 				t.Fatalf("motion missing frames/fps render: %+v", ch.Click)
 			}
 			ans = &SliderAnswer{
-				Clicks:       [][3]float64{{1500, st.Targets[0].X, st.Targets[0].Y}, {2350, st.Targets[1].X, st.Targets[1].Y}},
-				MovesBetween: []int{5, 11},
-				DwellMs:      []float64{74, 88},
-				FirstMoveMs:  380,
+				Clicks:       [][3]float64{{1150, st.Targets[0].X, st.Targets[0].Y}},
+				MovesBetween: []int{7},
+				DwellMs:      []float64{74},
+				FirstMoveMs:  310,
+			}
+		case domain.KindSlitScan:
+			if ch.Click == nil || ch.Click.Frames != 12 || ch.Click.FPS != 20 || len(st.Targets) != 1 || ch.Click.PromptImage == "" {
+				t.Fatalf("slit_scan missing frames/fps/prompt_image render: %+v", ch.Click)
+			}
+			ans = &SliderAnswer{
+				Clicks:       [][3]float64{{1210, st.Targets[0].X, st.Targets[0].Y}},
+				MovesBetween: []int{8},
+				DwellMs:      []float64{79},
+				FirstMoveMs:  340,
+			}
+		case domain.KindShadowAnomaly, domain.KindHybridPop, domain.KindGaborPop:
+			if ch.Click == nil || len(st.Targets) != 1 {
+				t.Fatalf("%s missing 1-Tap click render: %+v", kind, ch.Click)
+			}
+			if (kind == domain.KindHybridPop) != (ch.Click.PromptImage != "") {
+				t.Fatalf("%s unexpected prompt_image=%q", kind, ch.Click.PromptImage)
+			}
+			ans = &SliderAnswer{
+				Clicks:       [][3]float64{{1120, st.Targets[0].X, st.Targets[0].Y}},
+				MovesBetween: []int{6},
+				DwellMs:      []float64{82},
+				FirstMoveMs:  290,
 			}
 		case domain.KindTraceEnd, domain.KindSpatial3D:
 			if ch.Click == nil || len(st.Targets) != 2 {
@@ -753,5 +780,106 @@ func TestSplitSessionStrippedHeadersDowngradeAndWindowsTouchFortress(t *testing.
 	_ = json.Unmarshal(privTries, &stTries)
 	if slices.Contains(stTries.Reasons, risk.ReasonChallengeGrinding) {
 		t.Fatalf("genuinely attempted wrong answers must not be mislabeled CHALLENGE_GRINDING: %v", stTries.Reasons)
+	}
+}
+
+func TestOneTapAntiTeleportAndMoravecFortressTwoRound(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	// 1. 1-Tap mouse teleport (MovesBetween: [0]) is hard-rejected with ANSWER_INVALID.
+	h.apps.apps[appA].Actions["one_tap"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeInteractive,
+		Kinds: []string{domain.KindGaborPop}, Puzzles: 1, Difficulty: 4,
+	}
+	ch, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "one_tap", Origin: originA, ClientIP: h.ip, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv, _ := h.g.Keys.Open(ch.Challenge)
+	var st sealedState
+	_ = json.Unmarshal(priv, &st)
+	if _, err := h.solveWith(ch, &SliderAnswer{
+		Clicks:       [][3]float64{{1200, st.Targets[0].X, st.Targets[0].Y}},
+		MovesBetween: []int{0},
+		DwellMs:      []float64{75},
+	}, clean()); code(err) != "ANSWER_INVALID" {
+		t.Fatalf("1-Tap mouse zero-move teleport must be rejected, got %v", err)
+	}
+
+	// 2. Moravec Fortress (shadow_anomaly, hybrid_pop, gabor_pop, motion, slit_scan, slider_orbit):
+	// Round 1 draws across multiple starters (not deadlocked), and Round 2 switches perceptual family
+	// (e.g. static -> temporal motion/slit_scan for ~2.4s 2-Tap completion).
+	h.apps.apps[appA].Actions["transfer_fortress"] = domain.ActionPolicy{
+		Enabled:       true,
+		Mode:          domain.ModeAdaptive,
+		Kinds:         []string{domain.KindShadowAnomaly, domain.KindHybridPop, domain.KindGaborPop, domain.KindMotion, domain.KindSlitScan, domain.KindSliderOrbit},
+		Puzzles:       1,
+		Difficulty:    4,
+		SecurityLevel: domain.SecurityFortress,
+	}
+	r1Seen := map[string]bool{}
+	r2Seen := map[string]bool{}
+	for i := range 18 {
+		ip := netip.MustParseAddr(fmt.Sprintf("198.51.100.%d", 100+i))
+		r1, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "transfer_fortress", Origin: originA, ClientIP: ip, Signals: clean()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r1Seen[r1.Kind] = true
+		_, priv1, _ := h.g.Keys.Open(r1.Challenge)
+		var st1 sealedState
+		_ = json.Unmarshal(priv1, &st1)
+		ns1, _ := pow.Solve(r1.Algorithm, r1.ChallengeID, r1.Params)
+		h.clock = h.clock.Add(1200 * time.Millisecond)
+		var ans1 *SliderAnswer
+		if domain.DragKind(r1.Kind) {
+			ans1 = &SliderAnswer{X: float64(st1.X), Trajectory: humanDrag(float64(st1.X)), FirstMoveMs: 320}
+		} else {
+			ans1 = &SliderAnswer{
+				Clicks:       [][3]float64{{1150, st1.Targets[0].X, st1.Targets[0].Y}},
+				MovesBetween: []int{7},
+				DwellMs:      []float64{78},
+				FirstMoveMs:  280,
+			}
+		}
+		step, _, err := h.g.Solve(ctx, SolveInput{
+			AppKey: appA, Challenge: r1.Challenge, Nonces: ns1, Origin: originA, ClientIP: ip,
+			Answer: ans1, Signals: clean(), StepUp: true,
+		})
+		if err != nil || !step.StepUp || step.Challenge == nil {
+			t.Fatalf("round 1 solve failed (%s): %+v %v", r1.Kind, step, err)
+		}
+		r2Kind := step.Challenge.Kind
+		r2Seen[r2Kind] = true
+		if kindFamily(r2Kind) == kindFamily(r1.Kind) {
+			t.Fatalf("expected heterogeneous Round 2 perceptual family, got %s (%s) after %s (%s)",
+				r2Kind, kindFamily(r2Kind), r1.Kind, kindFamily(r1.Kind))
+		}
+		if kindFamily(r1.Kind) == "static" && kindFamily(r2Kind) != "temporal" {
+			t.Fatalf("expected static Round 1 (%s) to step up to temporal Round 2, got %s", r1.Kind, r2Kind)
+		}
+
+		_, priv2, _ := h.g.Keys.Open(step.Challenge.Challenge)
+		var st2 sealedState
+		_ = json.Unmarshal(priv2, &st2)
+		ns2, _ := pow.Solve(step.Challenge.Algorithm, step.Challenge.ChallengeID, step.Challenge.Params)
+		h.clock = h.clock.Add(1200 * time.Millisecond)
+		sol2, _, err := h.g.Solve(ctx, SolveInput{
+			AppKey: appA, Challenge: step.Challenge.Challenge, Nonces: ns2, Origin: originA, ClientIP: ip,
+			Answer: &SliderAnswer{
+				Clicks:       [][3]float64{{1180, st2.Targets[0].X, st2.Targets[0].Y}},
+				MovesBetween: []int{8},
+				DwellMs:      []float64{84},
+				FirstMoveMs:  300,
+			},
+			Signals: clean(), StepUp: true,
+		})
+		if err != nil || sol2.Token == "" {
+			t.Fatalf("round 2 solve failed (%s): %+v %v", r2Kind, sol2, err)
+		}
+	}
+	if len(r1Seen) < 3 || len(r2Seen) < 2 {
+		t.Fatalf("expected diverse Round 1 (%v) and Round 2 (%v) draws", r1Seen, r2Seen)
 	}
 }

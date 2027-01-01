@@ -44,36 +44,40 @@ SHA-256 在原生代码/GPU 上比浏览器快 2–3 个数量级，所以难度
 
 ## 验证题型（kind）与安全等级（security_level）
 
-每个 action 配置一种出题模式（`invisible` / `interactive` / `adaptive`）、一个安全等级（`standard` / `strict` / `fortress`，默认 `standard`）和一个交互题型列表（16 种交互题型的任意组合），gateway 结合风险分决定本次出什么题，题型写入签名 challenge 的 `kind` 字段。所有题型都附带 PoW。设计与规则见 `docs/challenge-types.md`、`docs/click-challenges.md`、`docs/challenge-catalog.md`。
+每个 action 配置一种出题模式（`invisible` / `interactive` / `adaptive`）、一个安全等级（`standard` / `strict` / `fortress`，默认 `standard`）和一个交互题型列表（20 种交互题型的任意组合），gateway 结合风险分决定本次出什么题，题型写入签名 challenge 的 `kind` 字段。所有题型都附带 PoW。设计与规则见 `docs/challenge-types.md`、`docs/click-challenges.md`、`docs/challenge-catalog.md`。
 
 | kind | 浏览器要做什么 | 何时出现 |
 |---|---|---|
 | `invisible` | 只在后台算 PoW | invisible 模式；adaptive + standard/strict 模式且风险低 |
-| `slider` | 拖动拼图对准缺口，同时后台算 PoW | 题型列表中含 slider，且被选中 |
-| `rotate` | 拖动滑块将中央无接缝三维重力地标圆盘转正（`docs/rotate-challenge.md`），同时后台算 PoW | 题型列表中含 rotate，且被选中 |
-| `jigsaw` | 推理拼图（6px 物理切缝 + 独立曝光）：把错位的两块图块拖动交换回来，同时后台算 PoW | 题型列表中含 jigsaw，且被选中 |
-| `slider_orbit` | 曲线轨道滑块（组件 0.7.0+）：拖动滑块使拼块沿二次贝塞尔曲线轨迹移动并同步等角速度旋转对准缺口，同时后台算 PoW | 题型列表中含 slider_orbit，且被选中 |
-| `click_text` | 按顺序点击图中的汉字，同时后台算 PoW | 题型列表中含 click_text，且被选中 |
-| `click_order` | 语序点选：按成语的正确顺序点击被打乱的字，同时后台算 PoW | 题型列表中含 click_order，且被选中 |
-| `click_icon` | 图标点选：按提示图标的顺序点击大图中同款图标，同时后台算 PoW | 题型列表中含 click_icon，且被选中 |
-| `trace_end` | 穿插丝带追踪（组件 0.7.0+）：追踪三维上下穿插且经半透明磨砂条遮挡的彩色丝带，按顺序点击对应右侧终点，同时后台算 PoW | 题型列表中含 trace_end，且被选中 |
-| `mirror` | 镜像辨别（组件 0.3.0+）：对照示例，选出所有被翻转过（而不只是转动）的图形后点“确认”，同时后台算 PoW | 题型列表中含 mirror，且被选中 |
-| `click_shape` | 按顺序点击描述的图形（要数点数、边数），同时后台算 PoW | 题型列表中含 click_shape，且被选中 |
-| `clock` | 时钟读数（组件 0.3.0+）：按顺序点击显示指定时间的模拟时钟，同时后台算 PoW | 题型列表中含 clock，且被选中 |
-| `grid_count` | 九宫格计数（组件 0.3.0+）：选出所有恰好有 N 个某种图形的格子后点“确认”，同时后台算 PoW | 题型列表中含 grid_count，且被选中 |
-| `spatial` | 空间推理：点击被描述图形旁边紧挨着的图形，同时后台算 PoW | 题型列表中含 spatial，且被选中 |
-| `gestalt` | 格式塔与拓扑选格（组件 0.7.0+）：在 2×4 网格中选出形成 Kanizsa 错觉轮廓或三维套连绳圈（Hopf 链环）的格子，同时后台算 PoW | 题型列表中含 gestalt，且被选中 |
-| `motion` | 动态随机点选（组件 0.7.0+）：在 8 帧 15fps 随机点运动图（RDK）中按相干运动语义依次点击目标区域，同时后台算 PoW | 题型列表中含 motion，且被选中 |
-| `spatial_3d` | 三维空间推理（组件 0.7.0+）：纯服务端光线投射三维几何场景，按物理支撑、圆锥指向或前后景深依次点击，同时后台算 PoW | 题型列表中含 spatial_3d，且被选中（常规中风险随机抽题自动避开，仅在高风险、堡垒模式或未配其他题型时签发） |
+| `slider` | 拖动拼图对准缺口（容差 ±6px），同时后台算 PoW | 题型列表中含 slider，且被选中 |
+| `rotate` | 拖动滑块将中央无接缝三维重力地标圆盘转正（容差 ±10°，`docs/rotate-challenge.md`），同时后台算 PoW | 题型列表中含 rotate，且被选中 |
+| `jigsaw` | 推理拼图（6px 物理切缝 + 温和块级曝光）：把错位的两块图块拖动交换回来，同时后台算 PoW | 题型列表中含 jigsaw，且被选中 |
+| `slider_orbit` | 曲线轨道滑块（组件 0.7.0+，容差 ±7px）：拖动滑块使拼块沿二次贝塞尔曲线轨迹移动并同步等角速度（65°~110°）旋转对准缺口，同时后台算 PoW | 题型列表中含 slider_orbit，且被选中 |
+| `click_text` | 按顺序点击图中的 2~3 个汉字，同时后台算 PoW | 题型列表中含 click_text，且被选中 |
+| `click_order` | 语序点选：按半填空锚点提示的成语顺序点击汉字，同时后台算 PoW | 题型列表中含 click_order，且被选中 |
+| `click_icon` | 图标点选：按提示图标的顺序点击大图中 2~3 个同款图标，同时后台算 PoW | 题型列表中含 click_icon，且被选中 |
+| `trace_end` | 穿插丝带追踪（组件 0.7.0+）：从左侧高亮双外圈圆章出发，追踪 4 条大角度穿插丝带并按顺序点击 2 个右侧终点，同时后台算 PoW | 题型列表中含 trace_end，且被选中 |
+| `mirror` | 镜像辨别（组件 0.3.0+）：对照示例，选出所有水平翻转（而非单纯旋转）的日常剪影后点“确认”，同时后台算 PoW | 题型列表中含 mirror，且被选中 |
+| `click_shape` | 按顺序点击 2~3 个描述的图形（1~4 点感数区），同时后台算 PoW | 题型列表中含 click_shape，且被选中 |
+| `clock` | 时钟读数（组件 0.3.0+）：按顺序点击显示指定时间的正立数字表盘，同时后台算 PoW | 题型列表中含 clock，且被选中 |
+| `grid_count` | 六宫格计数（组件 0.3.0+）：在 2×3 网格中选出恰好有 2 或 3 个目标图形的格子后点“确认”，同时后台算 PoW | 题型列表中含 grid_count，且被选中 |
+| `spatial` | 空间推理：点击指定图形上/下/左/右紧邻的图形，同时后台算 PoW | 题型列表中含 spatial，且被选中 |
+| `gestalt` | 格式塔与拓扑选格（组件 0.7.0+）：在 2×3 大格中选出 2 个形成 Kanizsa 错觉轮廓或双环相扣（Hopf 链环）的格子，同时后台算 PoW | 题型列表中含 gestalt，且被选中 |
+| `shadow_anomaly` | 3D 假影子立辨（组件 0.7.0+，1-Tap）：单击桌面上唯一投射阴影偏转 135°~180° 逆向太阳的立体物，同时后台算 PoW | 题型列表中含 shadow_anomaly，且被选中 |
+| `hybrid_pop` | 背景巨像跃出（组件 0.7.0+，1-Tap）：忽略表层高频细线诱饵小图标，单击背景中 ~60px 蓝黄低频巨型剪影，同时后台算 PoW | 题型列表中含 hybrid_pop，且被选中 |
+| `gabor_pop` | 波纹圆环跃出（组件 0.7.0+，1-Tap）：在零均值随机相位 Gabor 波片场中单击切向共圆波片围成的闭合圆心，同时后台算 PoW | 题型列表中含 gabor_pop，且被选中 |
+| `motion` | 动态迷彩跃出（组件 0.7.0+，1-Tap）：在 192×120×10 帧 @ 18fps 随机散斑运动图中单击刚性滑行跃出的粗轮廓图标，同时后台算 PoW | 题型列表中含 motion，且被选中 |
+| `slit_scan` | 百叶窗狭缝透视（组件 0.7.0+，1-Tap）：在 256×160×12 帧 @ 20fps 统一 ±18° 百叶窗狭缝栅格中单击后方摆动的目标大图标，同时后台算 PoW | 题型列表中含 slit_scan，且被选中 |
+| `spatial_3d` | 三维空间推理（组件 0.7.0+）：纯服务端光线投射三维几何场景，按圆锥所指、底座/上方叠放或最前物体依次点击，同时后台算 PoW | 题型列表中含 spatial_3d，且被选中（常规中风险随机抽题自动避开，仅在高风险、堡垒模式或未配其他题型时签发） |
 | `fallback` | 只算 PoW，难度 × 8，独立限流 | 用户选择“无法完成验证？”，且风险不为高、安全等级不为 `fortress`（invisible 模式下无此路径） |
 
-interactive 模式每次从列表随机选题；adaptive 模式中风险随机选（自动避开高认知 `spatial_3d`，除非列表中只有它）、高风险选列表中最难的（`spatial_3d > motion > gestalt > spatial > grid_count > clock > click_shape > mirror > trace_end > click_icon > click_order > click_text > slider_orbit > jigsaw > rotate > slider`）。
+interactive 模式每次从列表随机选题；adaptive 模式中风险随机选（自动避开高认知 `spatial_3d`，除非列表中只有它）、高风险选列表中最难的（`spatial_3d > slit_scan > motion > gabor_pop > hybrid_pop > shadow_anomaly > gestalt > spatial > grid_count > clock > click_shape > mirror > trace_end > click_icon > click_order > click_text > slider_orbit > jigsaw > rotate > slider`）。
 
 ### L4 安全等级（`security_level`）与原地双轮异构追问（`step_up: true`）
 
 - **`standard`（默认，L3）**：单轮验证，按风险分自适应决定无感、随机交互题或最高难度题 + 4× PoW / Argon2id。
 - **`strict`（严格，异常动态追问）**：平时保持单轮体验；当第 1 轮作答命中 `AGENT_REASONING_PAUSE`（面板展开后 1.8–15 秒零移动死寂后突发机械执行）、`CHALLENGE_GRINDING`（反复放弃重抽挑题）、`TRAJECTORY_SMOOTH`、`CLICK_PATH_SUSPICIOUS`、`DWELL_SUSPICIOUS`、`SESSION_MISMATCH` 或风险已达高风险时，若客户端组件版本 `>= 0.7.0`，`POST /v1/solutions` 不立即签发 token，而是返回 HTTP 200 `{"step_up": true, ...newChallenge}` 原地无缝追问**第 2 轮异构题型**（例如第 1 轮为运动学拖动题，则第 2 轮强制切换为点选/选格/动态认知题，反之亦然，且第 2 轮使用轻量 `puzzles=2` PoW 避免二次算力卡顿）。
-- **`fortress`（堡垒，L4 强制双轮异构）**：面向大额转账、提现、改密等极高敏操作。禁用无感放行与 `fallback` 旁路，收紧触屏点选容差（`+5px` 替代常规 `+9px`），并对 `>= 0.7.0` 组件强制执行**两轮异构验证**（第 1 轮优先考核人类精细运动学轨迹如 `slider_orbit` / `slider` / `rotate` / `jigsaw`，第 2 轮考核高认知视觉或相干运动如 `motion` / `spatial_3d` / `gestalt` / `trace_end`）。两轮的风险原因与最高风险分通过加密 `sealed` 链式合并，全部通过后才签发一次性 token。风险为高时，任何题型的 PoW 难度 × 4（若开启 `Challenge.Argon2id.Enabled` 则改为签发 `argon2id-target-v1`）；高风险请求即使带 `fallback: true` 也照样出列表中最难的题型，因为 fallback 只有 PoW，机器人用原生代码几毫秒就能算完。每个应用可单独配置自定义风险阈值（`risk_medium`、`risk_high`，满足 `1 ≤ risk_medium < risk_high ≤ 101`；均为 `0` 时使用网关全局 `Risk.MediumThreshold` / `Risk.HighThreshold`）。实际难度不超过 `Challenge.MaxDifficulty`。应用超过图片题配额（`RateLimit.InteractivePerAppPerMinute`），或图片生成满载且预生成题库为空时，本该出的图片题降级为 `invisible`，PoW 难度再 × `Risk.DegradedDifficultyFactor`（默认 8），且每道子题不低于 `Risk.DegradedMinDifficulty`（默认 60000，8 道子题在浏览器里约 2 秒），verify 的 `risk_reasons` 带 `CAPACITY_DEGRADED`；不返回 503。签发不需要任何工作量，为了不让少数网络替所有人用光应用配额，同一应用下同一网络（IPv4 /24、IPv6 /48）每分钟的图片题另有上限（`RateLimit.InteractivePerPrefixPerMinute`，默认 300），超出返回 429 `RATE_LIMITED`，不走降级。同一网络跨应用每分钟的签发也有上限（`RateLimit.ChallengePerPrefixPerMinute`，默认 1200），同一 IP 在失败窗口内失败达到 `Risk.FailureBlockThreshold`（默认 20）次后签发也返回 429，直到失败过期。风险分和原因码只通过 verify 返回给业务服务器，不返回给浏览器。
+- **`fortress`（堡垒，L4 强制双轮异构）**：面向大额转账、提现、改密等极高敏操作。禁用无感放行与 `fallback` 旁路，收紧触屏点选容差（`+5px` 替代常规 `+9px`），并对 `>= 0.7.0` 组件强制执行**两轮异构验证**（第 1 轮从配置的运动学拖拽族如 `slider_orbit/slider/rotate/jigsaw` 与静态直觉高防族如 `shadow_anomaly/hybrid_pop/gabor_pop` 中随机抽题，第 2 轮强制切换到不同感知族的高防题，优先动态时空族 `motion/slit_scan` 或异构高防题，真人点两下约 `2.4 秒` 丝滑过关）。两轮的风险原因与最高风险分通过加密 `sealed` 链式合并，全部通过后才签发一次性 token。风险为高时，任何题型的 PoW 难度 × 4（若开启 `Challenge.Argon2id.Enabled` 则改为签发 `argon2id-target-v1`）；高风险请求即使带 `fallback: true` 也照样出列表中最难的题型，因为 fallback 只有 PoW，机器人用原生代码几毫秒就能算完。每个应用可单独配置自定义风险阈值（`risk_medium`、`risk_high`，满足 `1 ≤ risk_medium < risk_high ≤ 101`；均为 `0` 时使用网关全局 `Risk.MediumThreshold` / `Risk.HighThreshold`）。实际难度不超过 `Challenge.MaxDifficulty`。应用超过图片题配额（`RateLimit.InteractivePerAppPerMinute`），或图片生成满载且预生成题库为空时，本该出的图片题降级为 `invisible`，PoW 难度再 × `Risk.DegradedDifficultyFactor`（默认 8），且每道子题不低于 `Risk.DegradedMinDifficulty`（默认 60000，8 道子题在浏览器里约 2 秒），verify 的 `risk_reasons` 带 `CAPACITY_DEGRADED`；不返回 503。签发不需要任何工作量，为了不让少数网络替所有人用光应用配额，同一应用下同一网络（IPv4 /24、IPv6 /48）每分钟的图片题另有上限（`RateLimit.InteractivePerPrefixPerMinute`，默认 300），超出返回 429 `RATE_LIMITED`，不走降级。同一网络跨应用每分钟的签发也有上限（`RateLimit.ChallengePerPrefixPerMinute`，默认 1200），同一 IP 在失败窗口内失败达到 `Risk.FailureBlockThreshold`（默认 20）次后签发也返回 429，直到失败过期。风险分和原因码只通过 verify 返回给业务服务器，不返回给浏览器。
 
 ### 应用级 IP / 网段黑白名单
 
@@ -99,7 +103,7 @@ interactive 模式每次从列表随机选题；adaptive 模式中风险随机�
 - 只认 action 题型列表中启用的题型，其余（含未知名称）忽略；过滤后为空时按 action 策略出题。`invisible` 只在 adaptive 模式、风险为低时有效，所以前端不能把 interactive 模式降为无感。invisible 模式的 action 忽略前端指定，始终无感。
 - 风险为高时仍出 action 列表中最难的题型，不受前端指定影响；fallback、PoW 难度倍数和容量降级规则不变。指定了 `kinds` 时风险为低也出交互题（invisible 除外）。
 - 阶梯：gateway 按应用 + IP 段记录用户所在档位（从 0 开始）。用 `levels` 签发的 challenge 在 solve 时，PoW 或答案错误升一档，连续通过 `Risk.LadderDowngradePasses`（默认 3）次降一档；档位在最后一次 solve 后 `Risk.LadderWindowSeconds`（默认 1800）秒过期。风险为中时至少从第 2 档开始，风险为高时同上一条。某档过滤后为空时用更难的一档（已在最高档则用更易的一档）。档位最多 8 档。
-- `kinds` 最多 16 项；`levels` 最多 8 档、每档最多 16 项；超出或两者同时出现返回 400 `INVALID_REQUEST`。
+- `kinds` 最多 24 项；`levels` 最多 8 档、每档最多 24 项；超出或两者同时出现返回 400 `INVALID_REQUEST`。
 
 ## GET /sdk/v1/{file}（浏览器组件脚本）
 
@@ -159,7 +163,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 }
 ```
 
-`kind` 为点选类（`click_text` / `click_order` / `click_icon` / `trace_end` / `click_shape` / `clock` / `spatial` / `motion` / `spatial_3d`）时响应带 `click` 对象：`width`、`height`、`image`（JPEG data URL；`motion` 为 `width × (height * frames)` 纵向精灵帧图并额外携带 `"frames": 8, "fps": 15`）、`prompt`（纯文本提示）、`targets`（需点击的个数），`click_icon` 另有 `prompt_image`。
+`kind` 为点选类（`click_text` / `click_order` / `click_icon` / `trace_end` / `click_shape` / `clock` / `spatial` / `shadow_anomaly` / `hybrid_pop` / `gabor_pop` / `motion` / `slit_scan` / `spatial_3d`）时响应带 `click` 对象：`width`、`height`、`image`（JPEG data URL；`motion` 为 `192 × (120 * 10)` 纵向精灵帧图并携带 `"frames": 10, "fps": 18`，`slit_scan` 为 `256 × (160 * 12)` 纵向精灵帧图并携带 `"frames": 12, "fps": 20`）、`prompt`（纯文本提示）、`targets`（需点击的个数，1-Tap 直觉题为 `1`），`click_icon`、`slit_scan`、`hybrid_pop` 及 `motion` 多矢量语义子模式另有 `prompt_image`。
 
 `kind` 为 `slider` 时响应带 `slider` 对象：`width`、`height`（原图尺寸 320×160）、`background`（JPEG data URL）、`piece`（PNG data URL）、`piece_y`、`piece_size`。`kind` 为 `slider_orbit` 时响应带 `orbit` 对象：`width`、`height`（320×160）、`background`、`piece`、`piece_size`、`p0`、`p1`、`p2`（二次贝塞尔曲线控制点 `[x, y]`）、`theta0`（初始旋转角）、`omega`（全程角速度）与 `track`（滑轨总行程 264）。正确答案不在响应里。
 
@@ -182,7 +186,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 {"x": 172.4, "trajectory": [[0, 0, 0], [16.7, 3.2, 0.5], [33.4, 9.8, 1.1]]}
 ```
 
-`x` 是拼块左边缘在原图坐标中的位置；`trajectory` 每项为 `[自按下起的毫秒数, x, y]`，最多 400 个点。位置容差 ±4 像素（`Slider.Tolerance`）；轨迹规则（时长、点数、瞬移、等间隔、匀速、纯直线、终点不一致）见 `docs/challenge-types.md` §6.3。位置错和轨迹不像人都返回同一个 422 `ANSWER_INVALID`，具体原因只记服务端日志。点选类（`click_text`、`click_order`、`click_icon`、`click_shape`、`clock`、`spatial`）共用点选的 `answer` 格式；`click_icon` 的签发响应在 `click.prompt_image` 中给出提示图标条。推理拼图（`jigsaw`）的签发响应带 `jigsaw`（`image`、`rows`、`cols`），`answer` 为 `{"swap": [被拖动的块, 放下的块], "trajectory": [[ms, x, y], ...]}`，块按行从 0 编号，轨迹为图片坐标，校验交换的两块、轨迹起止块，以及与滑块相同的轨迹规则。旋转题（`rotate`）的 `answer` 与滑块格式相同：`x` 是拖动距离（0 到签发响应中的 `rotate.track`），换算为旋转角 `x / track × 360°`，容差 ±7°（`Rotate.ToleranceDegrees`），轨迹规则与滑块一致。点选题的 `answer` 为 `{"clicks": [[ms, x, y], ...], "moves_between": [n, ...], "path": [[ms, x, y], ...]}`：`clicks` 按点击顺序、坐标为原图坐标、时间自面板显示起；`moves_between[i]` 为第 i 次点击前的指针移动次数；`path`（可选，组件 0.6.0 起上报）为答题面板开启期间按 ≥16 ms 降采样记录的可信指针轨迹（原图坐标 `[ms, x, y]`，组件上限 120 个点，服务端对超过 200 个点的 `answer.path` 返回 400 `INVALID_REQUEST`）。校验数量、位置（目标半径 + 4 像素，触摸输入 + 9 像素）、顺序、读题时间、点击间隔和鼠标移动，规则见 `docs/click-challenges.md` §5。对鼠标和触控笔输入，服务端还会对 `clicks` 与 `answer.path` 进行 Fitts 定律及多段轨迹共线性/末段减速分析：跨目标超人类瞬移、全段笔直共线或接近点击点无减速特征时计入风险原因 `CLICK_PATH_SUSPICIOUS`（权重 25，并统计 `solve_reason:CLICK_PATH_SUSPICIOUS`；旧组件未传 `path` 或触摸输入不触发）。`pointer_type` 只认 `mouse`、`touch`、`pen`、`keyboard`，其他值（含大小写不同）一律按 `mouse` 处理，即最严格的规则。用键盘完成的滑块走宽松规则，并在 verify 中带上 `KEYBOARD_INPUT` 原因码；点选题不能用键盘完成，声称 `keyboard` 时按鼠标规则校验。选格题（`grid_count`、`mirror`）的签发响应带 `grid`（`image`、`prompt`、`rows`、`cols`，`mirror` 另有示例图 `prompt_image`），格子把图片均分为 `rows × cols`，按行从 0 编号。`answer` 与点选格式相同（含可选 `path` 及 `CLICK_PATH_SUSPICIOUS` 分析）：`clicks` 是每一次点格子（选中或取消）的 `[ms, x, y]`，最多 24 次，`moves_between` 同点选；服务端按点击重放得出最后选中的格子，必须与答案完全一致，并沿用点选的读题时间、点击间隔和鼠标移动规则。触摸输入免去鼠标专用的检查（纯直线拖动、点击间无移动），verify 中带 `TOUCH_INPUT`（权重 0，仅供业务方参考）。PoW 或滑块失败都会计入该 IP 及其网段的失败次数（10 分钟窗口），提高其后续风险分。签发时 gateway 把激活组件的指针类型、客户端网段和签发时间封进 challenge：解题声称 `touch` / `pen` 而激活时不是，按鼠标规则校验并带 `POINTER_MISMATCH`；解题换了网段带 `IP_CHANGED`；图片题 800 ms 内提交带 `SOLVE_TOO_FAST`。这些只加风险分，不拒绝。
+`x` 是拼块左边缘在原图坐标中的位置；`trajectory` 每项为 `[自按下起的毫秒数, x, y]`，最多 400 个点。位置容差 ±6 像素（`Slider.Tolerance`，`slider_orbit` 为 ±7 像素）；轨迹规则（时长、点数、瞬移、等间隔、匀速、纯直线、终点不一致）见 `docs/challenge-types.md` §6.3。位置错和轨迹不像人都返回同一个 422 `ANSWER_INVALID`，具体原因只记服务端日志。点选类（含 5 款 `targets = 1` 的 1-Tap 莫拉维克直觉题）共用点选的 `answer` 格式；`click_icon`、`slit_scan`、`hybrid_pop` 及 `motion` 语义子模式的签发响应在 `click.prompt_image` 中给出参考图标。推理拼图（`jigsaw`）的签发响应带 `jigsaw`（`image`、`rows`、`cols`），`answer` 为 `{"swap": [被拖动的块, 放下的块], "trajectory": [[ms, x, y], ...]}`，块按行从 0 编号，轨迹为图片坐标，校验交换的两块、轨迹起止块，以及与滑块相同的轨迹规则。旋转题（`rotate`）的 `answer` 与滑块格式相同：`x` 是拖动距离（0 到签发响应中的 `rotate.track`），换算为旋转角 `x / track × 360°`，容差 ±10°（`Rotate.ToleranceDegrees`），轨迹规则与滑块一致。点选题的 `answer` 为 `{"clicks": [[ms, x, y], ...], "moves_between": [n, ...], "path": [[ms, x, y], ...]}`：`clicks` 按点击顺序、坐标为原图坐标、时间自面板显示起；`moves_between[i]` 为第 i 次点击前的指针移动次数；`path`（可选，组件 0.6.0 起上报）为答题面板开启期间按 ≥16 ms 降采样记录的可信指针轨迹（原图坐标 `[ms, x, y]`，组件上限 120 个点，服务端对超过 200 个点的 `answer.path` 返回 400 `INVALID_REQUEST`）。校验数量、位置（目标半径 + 4 像素，触摸输入 + 9 像素）、顺序、读题时间、点击间隔和鼠标移动，规则见 `docs/click-challenges.md` §5。对鼠标和触控笔输入，服务端还会对 `clicks` 与 `answer.path` 进行 Fitts 定律及多段轨迹共线性/末段减速分析：跨目标超人类瞬移、全段笔直共线或接近点击点无减速特征时计入风险原因 `CLICK_PATH_SUSPICIOUS`（权重 25，并统计 `solve_reason:CLICK_PATH_SUSPICIOUS`；旧组件未传 `path` 或触摸输入不触发）。`pointer_type` 只认 `mouse`、`touch`、`pen`、`keyboard`，其他值（含大小写不同）一律按 `mouse` 处理，即最严格的规则。用键盘完成的滑块走宽松规则，并在 verify 中带上 `KEYBOARD_INPUT` 原因码；点选题不能用键盘完成，声称 `keyboard` 时按鼠标规则校验。选格题（`grid_count`、`mirror`）的签发响应带 `grid`（`image`、`prompt`、`rows`、`cols`，`mirror` 另有示例图 `prompt_image`），格子把图片均分为 `rows × cols`，按行从 0 编号。`answer` 与点选格式相同（含可选 `path` 及 `CLICK_PATH_SUSPICIOUS` 分析）：`clicks` 是每一次点格子（选中或取消）的 `[ms, x, y]`，最多 24 次，`moves_between` 同点选；服务端按点击重放得出最后选中的格子，必须与答案完全一致，并沿用点选的读题时间、点击间隔和鼠标移动规则。触摸输入免去鼠标专用的检查（纯直线拖动、点击间无移动），verify 中带 `TOUCH_INPUT`（权重 0，仅供业务方参考）。PoW 或滑块失败都会计入该 IP 及其网段的失败次数（10 分钟窗口），提高其后续风险分。签发时 gateway 把激活组件的指针类型、客户端网段和签发时间封进 challenge：解题声称 `touch` / `pen` 而激活时不是，按鼠标规则校验并带 `POINTER_MISMATCH`；解题换了网段带 `IP_CHANGED`；图片题 800 ms 内提交带 `SOLVE_TOO_FAST`。这些只加风险分，不拒绝。
 
 服务端按从廉价到昂贵的顺序校验，任一步失败即返回：
 

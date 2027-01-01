@@ -55,7 +55,7 @@ func TestGenerate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Targets) < 3 || len(p.Targets) > 4 || !strings.HasPrefix(p.PromptImage, "data:image/png;base64,") {
+		if len(p.Targets) < 2 || len(p.Targets) > 3 || !strings.HasPrefix(p.PromptImage, "data:image/png;base64,") {
 			t.Fatalf("%+v", p.Targets)
 		}
 		if seed%4 == 0 {
@@ -63,7 +63,7 @@ func TestGenerate(t *testing.T) {
 			start = time.Now()
 		}
 	}
-	if per > 50*time.Millisecond {
+	if per > 50*time.Millisecond && !raceEnabled {
 		t.Fatalf("too slow: %v", per)
 	}
 	if dir := os.Getenv("KIND_SAMPLE_DIR"); dir != "" {

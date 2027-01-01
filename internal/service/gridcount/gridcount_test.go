@@ -54,13 +54,13 @@ func TestGenerate(t *testing.T) {
 			}
 		}
 		switch {
-		case strings.HasPrefix(p.Prompt, "请选出所有恰好有 "):
+		case strings.HasPrefix(p.Prompt, "选含"):
 			variants["v0"] = true
-		case strings.HasPrefix(p.Prompt, "找出刚好含 "):
+		case strings.HasPrefix(p.Prompt, "点有"):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "把正好有 "):
+		case strings.HasPrefix(p.Prompt, "选正好"):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "请勾选图中"):
+		case strings.HasPrefix(p.Prompt, "找出"):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
@@ -78,9 +78,15 @@ func TestGenerate(t *testing.T) {
 		if _, err := fmtSscan(p.Prompt, &n); err != nil {
 			t.Fatalf("seed %d: prompt %q: %v", i, p.Prompt, err)
 		}
+		if n != 2 && n != 3 {
+			t.Fatalf("seed %d: target count %d outside {2, 3}", i, n)
+		}
 		// The answer is exactly the cells holding n of the target shape.
 		var want []int
 		for c, items := range cells {
+			if len(items) > maxItems {
+				t.Fatalf("seed %d: cell %d holds %d items > %d", i, c, len(items), maxItems)
+			}
 			got := 0
 			for _, it := range items {
 				if it.shape == target {

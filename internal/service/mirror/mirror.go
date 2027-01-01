@@ -35,10 +35,9 @@ const (
 	Cols   = 4
 	// PromptSize is the reference picture's side in pixels.
 	PromptSize = 56
-	// maxTurn bounds every copy's rotation either way: mental rotation
-	// slows down with the angle, and past about a right angle people start
-	// to make mistakes too.
-	maxTurn = 75.0
+	// maxTurn bounds every copy's rotation either way (±45° keeps everyday
+	// silhouettes effortless to compare at a glance).
+	maxTurn = 45.0
 )
 
 type square [2]int
@@ -223,11 +222,6 @@ func normalizeFigure(name string, raw pred) figure {
 var catalog = buildCatalog()
 
 func buildCatalog() []figure {
-	polyNames := []string{"poly-L5", "poly-Y5", "poly-L6", "poly-P6", "poly-F8", "poly-J8", "poly-step8", "poly-arm8"}
-	out := make([]figure, 0, 20)
-	for i, b := range bases {
-		out = append(out, normalizeFigure(polyNames[i], polyPred(b)))
-	}
 	vectors := []struct {
 		name string
 		raw  pred
@@ -325,27 +319,52 @@ func buildCatalog() []figure {
 				disc(0.22, -0.10, 0.53),
 			),
 		)},
+		// Side-profile dining chair facing right.
+		{"chair", union(
+			box(-0.56, -0.88, -0.36, 0.88),
+			box(-0.56, 0.04, 0.52, 0.24),
+			box(0.32, 0.18, 0.52, 0.88),
+		)},
+		// Asymmetric single-mast sailboat sailing right.
+		{"sailboat", union(
+			poly([2]float64{-0.76, 0.48}, [2]float64{0.78, 0.48}, [2]float64{0.52, 0.84}, [2]float64{-0.60, 0.84}),
+			box(-0.36, -0.88, -0.22, 0.52),
+			poly([2]float64{-0.18, -0.84}, [2]float64{0.76, 0.36}, [2]float64{-0.18, 0.36}),
+		)},
+		// Kick scooter facing right with front steering column and wheels.
+		{"scooter", union(
+			box(-0.70, 0.42, 0.56, 0.60),
+			disc(-0.58, 0.68, 0.22),
+			disc(0.54, 0.68, 0.22),
+			capsule(0.46, 0.48, 0.28, -0.78, 0.09),
+			capsule(0.02, -0.78, 0.34, -0.78, 0.10),
+		)},
+		// Side-profile duck facing right with upturned tail and beak.
+		{"duck", union(
+			tiltedEllipse(-0.16, 0.36, 0.54, 0.35, -8),
+			poly([2]float64{-0.66, 0.26}, [2]float64{-0.88, -0.22}, [2]float64{-0.34, 0.12}),
+			capsule(0.08, 0.12, 0.24, -0.26, 0.20),
+			disc(0.26, -0.36, 0.29),
+			poly([2]float64{0.48, -0.46}, [2]float64{0.90, -0.32}, [2]float64{0.48, -0.20}),
+		)},
 	}
+	out := make([]figure, 0, len(vectors))
 	for _, v := range vectors {
 		out = append(out, normalizeFigure(v.name, v.raw))
 	}
 	return out
 }
 
-// randomFigure picks a catalog figure with a random base quarter-turn and
-// handedness so the reference itself varies in orientation and chirality.
+// randomFigure picks an everyday chiral silhouette upright, randomly left- or
+// right-facing so the reference handedness cannot be memorized.
 func randomFigure(r *rand.Rand) figure {
 	base := catalog[r.IntN(len(catalog))]
-	quarters := r.IntN(4)
 	flipBase := r.IntN(2) == 0
 	return figure{
 		name: base.name,
 		in: func(u, v float64) bool {
 			if flipBase {
 				u = -u
-			}
-			for range quarters {
-				u, v = v, -u
 			}
 			return base.in(u, v)
 		},
@@ -414,27 +433,27 @@ func mirrorPrompt(variant int) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: "找出图中所有被左右翻转过的示例图形（仅旋转未翻转的请勿勾选）",
-			prompt.ZhTW: "找出圖中所有被左右翻轉過的示例圖形（僅旋轉未翻轉的請勿勾選）",
-			prompt.En:   "Find all cells showing a flipped reflection of the reference shape (ignore copies that are merely rotated)",
+			prompt.ZhCN: "选出镜像翻转的图",
+			prompt.ZhTW: "選出鏡像翻轉的圖",
+			prompt.En:   "Select mirrored shapes",
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: "把与上方示例呈镜像翻转的方格全部选出来，单纯旋转的不选",
-			prompt.ZhTW: "把與上方示例呈鏡像翻轉的方格全部選出來，單純旋轉的不選",
-			prompt.En:   "Pick all tiles where the example figure has been mirrored rather than just rotated",
+			prompt.ZhCN: "选出左右翻转的图",
+			prompt.ZhTW: "選出左右翻轉的圖",
+			prompt.En:   "Pick horizontally flipped shapes",
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: "请勾选所有经过镜像翻转的图形；只做过旋转变换的格子不要选",
-			prompt.ZhTW: "請勾選所有經過鏡像翻轉的圖形；只做過旋轉變換的格子不要選",
-			prompt.En:   "Mark every mirrored (reflected) copy of the sample shape, leaving purely rotated copies unselected",
+			prompt.ZhCN: "选与示例镜像的图",
+			prompt.ZhTW: "選與示例鏡像的圖",
+			prompt.En:   "Mark reflected copies",
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "请选出所有与示例互为镜像（翻转过）的图形，只是转动过的不要选",
-			prompt.ZhTW: "請選出所有與示例互為鏡像（翻轉過）的圖形，只是轉動過的不要選",
-			prompt.En:   "Select every shape that is a mirror image (flipped) of the example; skip the ones that are only turned",
+			prompt.ZhCN: "选出水平翻转的图",
+			prompt.ZhTW: "選出水平翻轉的圖",
+			prompt.En:   "Select horizontally flipped shapes",
 		}
 	}
 }

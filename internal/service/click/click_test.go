@@ -228,3 +228,94 @@ func TestStrictTouchAndKinematics(t *testing.T) {
 		t.Error("3-tap uniform cadence touch agent not flagged AgentReasoningPause")
 	}
 }
+
+func TestThreeClickFalsePositiveReliefAndOneTapClosure(t *testing.T) {
+	// 1. Natural 3-click human cadence whose two inter-click gaps happen to be
+	// 10 ms apart (e.g. 520 ms and 530 ms) must NOT be rejected as EQUAL_GAPS,
+	// while 4+ clicks with < 15 ms spread and 3-click < 4 ms machine sleep still reject.
+	natural3 := [][3]float64{{1500, 50, 60}, {2020, 200, 40}, {2550, 120, 150}}
+	if got := Check(targets, natural3, []int{3, 9, 8}, "mouse"); got != "" {
+		t.Fatalf("natural 3-click human with 10ms gap spread rejected: %q", got)
+	}
+	machine3 := [][3]float64{{1500, 50, 60}, {2100, 200, 40}, {2702, 120, 150}}
+	if got := Check(targets, machine3, []int{3, 9, 8}, "mouse"); got != ReasonEqualGaps {
+		t.Fatalf("machine 3-click with 2ms gap spread should reject EQUAL_GAPS, got %q", got)
+	}
+	fourTargets := append(append([]Target{}, targets...), Target{X: 255, Y: 155, R: 18})
+	machine4 := [][3]float64{{1500, 50, 60}, {2020, 200, 40}, {2530, 120, 150}, {3048, 255, 155}}
+	if got := Check(fourTargets, machine4, []int{2, 8, 7, 9}, "mouse"); got != ReasonEqualGaps {
+		t.Fatalf("4-click with 12ms gap spread should reject EQUAL_GAPS, got %q", got)
+	}
+
+	// 2. Mobile touch user reading prompt for 2.8s then tapping 3 grid cells at
+	// natural human speed (gaps 310 ms and 332 ms) must NOT false-trigger AgentReasoningPause.
+	mobileThreeCell := [][3]float64{{2800, 52, 48}, {3110, 162, 52}, {3442, 268, 148}}
+	if AgentReasoningPause(mobileThreeCell, nil, nil, 2800, "touch") {
+		t.Error("natural mobile 3-tap grid selection after reading prompt false-flagged AgentReasoningPause")
+	}
+	mobileFastNatural := [][3]float64{{2500, 52, 48}, {2715, 162, 52}, {2960, 268, 148}}
+	if AgentReasoningPause(mobileFastNatural, nil, nil, 2500, "touch") {
+		t.Error("mobile 3-tap with 30ms gap variation false-flagged AgentReasoningPause")
+	}
+
+	// 3. 1-Tap (targets == 1) anti-teleport & entry path security closure.
+	oneTarget := []Target{{X: 160, Y: 105, R: 18}}
+	oneClick := [][3]float64{{1150, 162, 103}}
+	if got := Check(oneTarget, oneClick, []int{0}, "mouse"); got != ReasonTeleport {
+		t.Fatalf("1-tap mouse with [0] moves must reject TELEPORT, got %q", got)
+	}
+	if got := Check(oneTarget, oneClick, []int{1}, "pen"); got != ReasonTeleport {
+		t.Fatalf("1-tap pen with [1] move must reject TELEPORT, got %q", got)
+	}
+	if got := Check(oneTarget, oneClick, []int{0}, "touch"); got != "" {
+		t.Fatalf("1-tap touch with [0] hover moves must pass, got %q", got)
+	}
+	if got := Check(oneTarget, oneClick, []int{6}, "mouse"); got != "" {
+		t.Fatalf("1-tap mouse with 6 pre-click moves must pass, got %q", got)
+	}
+
+	// Natural fast human wrist flick across 145 px into 1-tap target: passes FittsSuspicious.
+	var humanFlick [][3]float64
+	for i := 0; i < 7; i++ {
+		tau := float64(i) / 7.0
+		u := 1 - math.Pow(1-tau, 2.1)
+		humanFlick = append(humanFlick, [3]float64{
+			880 + tau*230,
+			math.Round((25+137*u)*10) / 10,
+			math.Round((30+73*u+math.Sin(u*math.Pi)*4.2)*10) / 10,
+		})
+	}
+	if FittsSuspicious(oneClick, humanFlick, "mouse") {
+		t.Error("natural fast curved human flick into 1-tap target flagged FittsSuspicious")
+	}
+
+	// Zero-curvature constant-speed linear script tween into 1-tap target: flagged!
+	var linearTween [][3]float64
+	for i := 0; i < 7; i++ {
+		u := float64(i) / 7.0
+		linearTween = append(linearTween, [3]float64{
+			870 + u*240,
+			math.Round((20+142*u)*10) / 10,
+			math.Round((25+78*u)*10) / 10,
+		})
+	}
+	if !FittsSuspicious(oneClick, linearTween, "mouse") {
+		t.Error("zero-curvature linear tween into 1-tap target not flagged FittsSuspicious")
+	}
+
+	// Fake corner micro-wiggle + instant teleport jump to 1-tap target: flagged!
+	wiggleTeleport := [][3]float64{
+		{820, 12, 14}, {845, 13, 14.5}, {870, 13.5, 15}, {895, 14, 15.2}, {920, 14.4, 15.5},
+	}
+	if !FittsSuspicious(oneClick, wiggleTeleport, "mouse") {
+		t.Error("corner micro-wiggle + teleport jump to 1-tap target not flagged FittsSuspicious")
+	}
+
+	// Single-element dwell_ms validation works on 1-tap.
+	if !DwellSuspicious([]float64{2.5}) {
+		t.Error("1-tap sub-6ms synthetic dwell not flagged DwellSuspicious")
+	}
+	if DwellSuspicious([]float64{76.0}) {
+		t.Error("1-tap normal 76ms human press dwell flagged DwellSuspicious")
+	}
+}

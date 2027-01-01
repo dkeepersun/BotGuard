@@ -16,7 +16,7 @@ session_start();
 $cfg = demo_config();
 $scenario = (string) ($_POST['scenario'] ?? '');
 $widgetToken = (string) ($_POST['token'] ?? '');
-$validActions = ['login', 'register', 'post', 'pay', 'comment', 'share', 'orbit', 'checkin', 'coupon', 'ribbon', 'vote', 'booking', 'redeem', 'invite', 'topology', 'radar', 'scene3d', 'transfer'];
+$validActions = ['login', 'register', 'post', 'pay', 'comment', 'share', 'orbit', 'checkin', 'coupon', 'ribbon', 'vote', 'booking', 'redeem', 'invite', 'topology', 'shadow', 'hybrid', 'gabor', 'radar', 'slit', 'scene3d', 'transfer'];
 $widgetAction = in_array($_POST['action'] ?? '', $validActions, true) ? (string) $_POST['action'] : 'login';
 $rec = new RecordingTransport();
 $app1 = fn() => client_for($cfg['BG_SECRET_ID'], $cfg['BG_SECRET_KEY'], $rec, $cfg['BG_APP_KEY']);
@@ -27,8 +27,10 @@ $kinds = [
     'invisible' => '无感', 'slider' => '滑块', 'rotate' => '旋转对齐', 'jigsaw' => '推理拼图',
     'slider_orbit' => '曲线轨道滑块', 'click_order' => '语序点选', 'click_icon' => '图标点选',
     'trace_end' => '穿插丝带追踪', 'spatial' => '空间推理', 'click_text' => '文字点选',
-    'click_shape' => '图形点选', 'clock' => '时钟读数', 'grid_count' => '九宫格计数',
-    'mirror' => '镜像辨别', 'gestalt' => '格式塔与拓扑', 'motion' => '动态随机点选',
+    'click_shape' => '图形点选', 'clock' => '时钟读数', 'grid_count' => '六宫格计数',
+    'mirror' => '镜像辨别', 'gestalt' => '格式塔与拓扑',
+    'shadow_anomaly' => '3D假影子立辨', 'hybrid_pop' => '背景巨像跃出', 'gabor_pop' => '波纹圆环跃出',
+    'motion' => '动态迷彩跃出', 'slit_scan' => '百叶窗狭缝透视',
     'spatial_3d' => '三维空间推理', 'fallback' => '备用',
 ];
 
@@ -387,7 +389,7 @@ switch ($scenario) {
         $clean = ['user_agent' => $ua, 'ms_to_click' => 2500, 'pointer_moves_before_click' => 36, 'pointer_type' => 'mouse'];
         $app2Key = $cfg['BG_APP2_KEY'];
         $drawn = [];
-        for ($i = 0; $i < 3; $i++) {
+        for ($i = 0; $i < 5; $i++) {
             [$st, $abandoned] = $rec->browserCall($base, $origin, ['app_key' => $app2Key, 'action' => 'orbit', 'signals' => $clean], ['User-Agent' => $ua]);
             if ($st !== 200) {
                 json_out(['scenario' => $scenario, 'error' => "签发失败 HTTP $st（连续弃答已达 12 次封禁上限或触发限流，稍后再试）", 'calls' => $rec->calls]);
@@ -395,27 +397,27 @@ switch ($scenario) {
             $k = (string) ($abandoned['data']['kind'] ?? '-');
             $drawn[] = $kinds[$k] ?? $k;
         }
-        [$st4, $after] = $rec->browserCall($base, $origin, ['app_key' => $app2Key, 'action' => 'login', 'signals' => $clean], ['User-Agent' => $ua]);
-        if ($st4 === 429) {
+        [$st6, $after] = $rec->browserCall($base, $origin, ['app_key' => $app2Key, 'action' => 'login', 'signals' => $clean], ['User-Agent' => $ua]);
+        if ($st6 === 429) {
             $r = [
                 'title' => 'L4 刷题挑软柿子（连续弃答不提交 → CHALLENGE_GRINDING 熔断）',
                 'expect' => '连续弃答 ≥ 12 次直接 429 RATE_LIMITED 并计入被刷指标',
-                'explain' => '脚本反复请求题目却不提交答案以逃避错题统计。gateway 按应用 + IP 桶维护未核销交互题计数，连续弃答 ≥ 3 次命中 CHALLENGE_GRINDING（+50 分）锁死最难题型，累计达 12 次直接返回 HTTP 429 限流。',
+                'explain' => '脚本反复请求题目却不提交答案以逃避错题统计。gateway 按应用 + IP 桶维护未核销交互题计数，连续弃答 ≥ 5 次命中 CHALLENGE_GRINDING（+50 分）锁死最难题型，累计达 12 次直接返回 HTTP 429 限流。',
                 'outcome' => ['category' => 'Rejected', 'label' => '已触发挑题限流（HTTP 429）', 'reason' => 'RATE_LIMITED'],
             ];
             break;
         }
-        if ($st4 !== 200) {
-            json_out(['scenario' => $scenario, 'error' => "第 4 次签发失败 HTTP $st4", 'calls' => $rec->calls]);
+        if ($st6 !== 200) {
+            json_out(['scenario' => $scenario, 'error' => "第 6 次签发失败 HTTP $st6", 'calls' => $rec->calls]);
         }
         $afterKind = (string) ($after['data']['kind'] ?? '-');
         $afterName = $kinds[$afterKind] ?? $afterKind;
         $r = [
-            'title' => 'L4 刷题挑软柿子（连续 3 次弃答不提交 → CHALLENGE_GRINDING）',
+            'title' => 'L4 刷题挑软柿子（连续 5 次弃答不提交 → CHALLENGE_GRINDING）',
             'expect' => '0 错题记录仍被识破：正常浏览器信号在 adaptive 登录下被直接锁死三维空间推理 + 高难度 PoW',
-            'explain' => '传统脚本或多模态 VLM Agent 常遇到低置信度难题就直接丢弃不提交（0 失败记录），反复重抽直到抽中简单题。gateway 按应用 + IP 维护连续未核销交互题计数：前 3 次弃答（' . implode(' → ', $drawn) . '）后，第 4 次即使携带满分正常浏览器信号请求 adaptive 登录，也立即命中 CHALLENGE_GRINDING（+50 分，强制高风险），直接锁死最高难度题「' . $afterName . '」并升级 PoW（连续弃答达 12 次将直接 429 封禁）。本演示在「演示论坛」应用上执行，不影响左侧「演示商城」表单。',
+            'explain' => '传统脚本或多模态 VLM Agent 常遇到低置信度难题就直接丢弃不提交（0 失败记录），反复重抽直到抽中简单题。gateway 按应用 + IP 维护连续未核销交互题计数：前 5 次弃答（' . implode(' → ', $drawn) . '）后，第 6 次即使携带满分正常浏览器信号请求 adaptive 登录，也立即命中 CHALLENGE_GRINDING（+50 分，强制高风险），直接锁死最高难度题「' . $afterName . '」并升级 PoW（连续弃答达 12 次将直接 429 封禁）。本演示在「演示论坛」应用上执行，不影响左侧「演示商城」表单。',
             'outcome' => ['category' => 'Rejected', 'label' => '已锁死最高难度题（CHALLENGE_GRINDING）',
-                'reason' => "连续弃答 3 题后出题：{$afterName}、{$describePow($after)}"],
+                'reason' => "连续弃答 5 题后出题：{$afterName}、{$describePow($after)}"],
         ];
         break;
 

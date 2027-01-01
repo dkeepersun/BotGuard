@@ -206,10 +206,11 @@ func generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, []face, error) {
 		for i := range faces {
 			f := &faces[i]
 			f.t = times[i]
-			f.style = r.IntN(styles)
-			if f.style != styleArabic || r.IntN(2) == 0 {
-				f.rot = (r.Float64()*2 - 1) * 12
-			}
+			// Only styleArabic (all 12 numerals) and styleQuarters (12/3/6/9)
+			// with upright orientation (rot = 0) so humans read hands without
+			// mental rotation or tick counting.
+			f.style = r.IntN(2)
+			f.rot = 0
 			f.fill = imagegen.HSV(r.Float64()*360, 0.05+r.Float64()*0.18, 0.93+r.Float64()*0.07)
 			f.rim = imagegen.HSV(r.Float64()*360, 0.3+r.Float64()*0.5, 0.25+r.Float64()*0.4)
 			f.hand = imagegen.HSV(r.Float64()*360, 0.2+r.Float64()*0.6, 0.08+r.Float64()*0.22)
@@ -249,30 +250,27 @@ func clockPrompt(variant int, t0, t1 string) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("先点指向 %s 的表盘，再点指向 %s 的表盘", t0, t1),
-			prompt.ZhTW: fmt.Sprintf("先點指向 %s 的錶盤，再點指向 %s 的錶盤", t0, t1),
-			prompt.En:   fmt.Sprintf("First tap the dial reading %s, then tap the dial reading %s", t0, t1),
+			prompt.ZhCN: fmt.Sprintf("按序点 %s → %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("按序點 %s → %s", t0, t1),
+			prompt.En:   fmt.Sprintf("Tap in order: %s -> %s", t0, t1),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("按先后顺序找出时间为 %s 和 %s 的两个钟表并点击", t0, t1),
-			prompt.ZhTW: fmt.Sprintf("按先後順序找出時間為 %s 和 %s 的兩個鐘錶並點擊", t0, t1),
-			prompt.En:   fmt.Sprintf("Find and select the clocks for %s and then %s in sequence", t0, t1),
+			prompt.ZhCN: fmt.Sprintf("先点 %s 再点 %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("先點 %s 再點 %s", t0, t1),
+			prompt.En:   fmt.Sprintf("First %s, then %s", t0, t1),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请按顺序点选钟面：① %s → ② %s", t0, t1),
-			prompt.ZhTW: fmt.Sprintf("請按順序點選鐘面：① %s → ② %s", t0, t1),
-			prompt.En:   fmt.Sprintf("Tap the clock faces one by one: (1) %s -> (2) %s", t0, t1),
+			prompt.ZhCN: fmt.Sprintf("点钟面：%s → %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("點鐘面：%s → %s", t0, t1),
+			prompt.En:   fmt.Sprintf("Select clocks: %s -> %s", t0, t1),
 		}
 	default:
-		cn := []string{"显示 " + t0 + " 的时钟", "显示 " + t1 + " 的时钟"}
-		tw := []string{"顯示 " + t0 + " 的時鐘", "顯示 " + t1 + " 的時鐘"}
-		en := []string{"the clock showing " + t0, "the clock showing " + t1}
 		return prompt.Text{
-			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, cn),
-			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, tw),
-			prompt.En:   "Click in order: " + prompt.Join(prompt.En, en),
+			prompt.ZhCN: fmt.Sprintf("依次点 %s → %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("依次點 %s → %s", t0, t1),
+			prompt.En:   fmt.Sprintf("Click %s -> %s", t0, t1),
 		}
 	}
 }

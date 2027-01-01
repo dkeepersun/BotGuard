@@ -47,7 +47,7 @@ func TestTraceEndFast(t *testing.T) {
 	}
 	per := time.Since(start) / n
 	t.Logf("trace_end: %v per puzzle", per)
-	if per > 35*time.Millisecond {
+	if per > 35*time.Millisecond && !raceEnabled {
 		t.Fatalf("trace_end too slow: %v", per)
 	}
 }

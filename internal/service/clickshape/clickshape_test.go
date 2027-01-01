@@ -40,7 +40,7 @@ func TestGenerate(t *testing.T) {
 		if strings.Contains(p.Prompt, " → ") {
 			sepCount = strings.Count(p.Prompt, " → ")
 		}
-		if n < 3 || n > 4 || sepCount != n-1 {
+		if n < 2 || n > 3 || sepCount != n-1 {
 			t.Fatalf("seed %d: %d targets, prompt %q", i, n, p.Prompt)
 		}
 		for _, lang := range prompt.Langs {
@@ -54,13 +54,13 @@ func TestGenerate(t *testing.T) {
 			}
 		}
 		switch {
-		case strings.HasPrefix(p.Prompt, "请依次点击："):
+		case strings.HasPrefix(p.Prompt, "依次点："):
 			variants["v0"] = true
-		case strings.HasPrefix(p.Prompt, "按顺序依次点选："):
+		case strings.HasPrefix(p.Prompt, "按序点："):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "请按下列先后顺序点击图形："):
+		case strings.HasPrefix(p.Prompt, "请点击："):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "依次找出图中的 "):
+		case strings.HasPrefix(p.Prompt, "点选："):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
@@ -114,9 +114,26 @@ func TestDescriptionsAreUnique(t *testing.T) {
 }
 
 func TestNearMissDecoys(t *testing.T) {
-	objs := plan(seeded(3))
-	if objs[0].kind != dice || objs[1].kind != dice || objs[1].dots != objs[0].dots+1 {
-		t.Fatalf("dice pair: %+v %+v", objs[0], objs[1])
+	for i := uint64(0); i < 200; i++ {
+		objs := plan(seeded(i))
+		if objs[0].kind != dice || objs[1].kind != dice || objs[1].dots != objs[0].dots+1 {
+			t.Fatalf("seed %d dice pair: %+v %+v", i, objs[0], objs[1])
+		}
+		hasPent, hasHex := false, false
+		for _, o := range objs {
+			if o.kind == dice && (o.dots < 1 || o.dots > 4) {
+				t.Fatalf("seed %d dice dots %d outside subitizing 1..4", i, o.dots)
+			}
+			if o.kind == pentagon {
+				hasPent = true
+			}
+			if o.kind == hexagon {
+				hasHex = true
+			}
+		}
+		if hasPent && hasHex {
+			t.Fatalf("seed %d placed pentagon and hexagon together", i)
+		}
 	}
 }
 

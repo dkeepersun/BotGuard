@@ -1,6 +1,6 @@
 # BotGuard 本地演示
 
-一条命令在本机拉起完整环境：MySQL、Redis、gateway、管理后台、PHP 演示站。在浏览器里能直接体验全部 **16 种交互验证题型**、**L4 堡垒双轮异构追问（`step_up: true`）** 与无感自适应验证，查看 PHP SDK 怎么离线预签发 `bgi1` 业务意图票据、签名并附带访客 `client_ip` 与业务 `intent` 调用 `/v1/verify`（含 SQL 防双花持久化账本与精确出口 IP 锁定），以及逐个触发跨账号意图篡改、高风险 Argon2id 内存困难 PoW、Worker 伪装检测、异地打码换网段核验、Client Hints 请求头矛盾等攻防场景。
+一条命令在本机拉起完整环境：MySQL、Redis、gateway、管理后台、PHP 演示站。在浏览器里能直接体验全部 **20 种交互验证题型**（含 5 款莫拉维克 System-1 一击直觉题）、**L4 堡垒 ~2.4 秒双轮异构追问（`step_up: true`）** 与无感自适应验证，查看 PHP SDK 怎么离线预签发 `bgi1` 业务意图票据、签名并附带访客 `client_ip` 与业务 `intent` 调用 `/v1/verify`（含 SQL 防双花持久化账本与精确出口 IP 锁定），以及逐个触发跨账号意图篡改、高风险 Argon2id 内存困难 PoW、Worker 伪装检测、异地打码换网段核验、Client Hints 请求头矛盾等攻防场景。
 
 ## 启动
 
@@ -29,10 +29,10 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 
 1. 执行数据库迁移；
 2. 创建两个应用「演示商城」和「演示论坛」，用来演示多应用隔离；
-3. 每个应用允许来源 `http://localhost:8080` 和 `http://127.0.0.1:8080`，配置 **18 个 action**（常规 SHA-256 PoW 均为 8 道子题、每题约 3000 次哈希）：
-   - `login` 为 `adaptive`（开启全部 **16 种交互题型**）；
-   - `register`、`comment`、`share`、`orbit`、`post`、`checkin`、`coupon`、`ribbon`、`invite`、`pay`、`booking`、`redeem`、`vote`、`topology`、`radar`、`scene3d` 为 `interactive`，分别固定出滑块、旋转对齐（无接缝三维重力地标）、推理拼图（物理切缝+独立曝光）、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、九宫格计数、空间推理、格式塔与拓扑选格、动态随机点选、三维空间推理；
-   - `transfer` 开启了 **L4 堡垒模式**（`-security-level fortress -durable-consume -reject-exact-ip`）：第 1 轮先出运动学拖动题（如曲线轨道滑块），通过后服务端返回 `step_up: true` 原地无缝追问第 2 轮异构高认知视觉/动态题；
+3. 每个应用允许来源 `http://localhost:8080` 和 `http://127.0.0.1:8080`，配置 **22 个 action**（常规 SHA-256 PoW 均为 8 道子题、每题约 3000 次哈希）：
+   - `login` 为 `adaptive`（开启全部 **20 种交互题型**）；
+   - `register`、`comment`、`share`、`orbit`、`post`、`checkin`、`coupon`、`ribbon`、`invite`、`pay`、`booking`、`redeem`、`vote`、`topology`、`shadow`、`hybrid`、`gabor`、`radar`、`slit`、`scene3d` 为 `interactive`，分别固定出滑块、旋转对齐、推理拼图、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、六宫格计数、空间推理、格式塔与拓扑选格、3D 假影子立辨、背景巨像跃出、波纹圆环跃出、动态迷彩跃出、百叶窗狭缝透视、三维空间推理；
+   - `transfer` 开启了 **L4 堡垒模式**（`-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan,slider_orbit -durable-consume -reject-exact-ip`）：第 1 轮随机抽取静态直觉一击题或曲线轨道题，通过后服务端返回 `step_up: true` 原地无缝跨感知族切换至第 2 轮动态时空一击题（`motion` / `slit_scan`），真人点两下约 2.4 秒丝滑过关；
    - 其中高价值操作 `redeem`（兑换）额外开启了 `-require-intent -durable-consume`：前端必须携带服务端离线预签发的 `bgi1` 业务意图票据才能请求 `/v1/challenges`（缺失返回 `403 INTENT_REQUIRED`），且核验通过的 token 除写入 Redis 外还会同步落库到 MySQL `botguard_consumed_token` 防双花持久化账本，即使 Redis 主从切换或故障丢失数据也能阻止双花并保持同 `request_id` 幂等重放；
    - `gateway.yaml` 同时开启了演示参数的高风险内存困难工作量证明 `Challenge.Argon2id`（`1024 KiB × 2 轮`、4 道子题、难度 4，并发上限 4、内存上限 64 MB），进入高风险档时约 50–100 ms 即可在浏览器或服务端看到 `argon2id-target-v1` 的签发与校验；
    - 已有演示数据在每次启动时也会同步这些 action 配置（配置没变时不会产生新的策略版本和审计记录）；
@@ -41,7 +41,7 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 
 ## 页面上能看到什么
 
-**① 模拟业务操作（全部 16 种交互题型 + L4 堡垒双轮异构）**：18 个标签页，登录按风险自适应，16 个各固定一种交互题型，外加 1 个 L4 堡垒双轮异构转账标签页。
+**① 模拟业务操作（全部 20 种交互题型 + L4 堡垒 ~2.4 秒双轮异构）**：22 个标签页，登录按风险自适应，20 个各固定一种交互题型，外加 1 个 L4 堡垒双轮异构转账标签页。
 
 - **登录（adaptive）**：正常浏览器通常无感通过；风险中等时从题池随机抽题（`spatial_3d` 仅保留给高风险或堡垒档），风险高时出最难的三维空间推理并切换为 `argon2id-target-v1` 内存困难 PoW。
 - **注册（滑块 `slider`）**：拖动滑块对准缺口；也可以用 Tab 把焦点移到滑块，用方向键移动、回车确认。

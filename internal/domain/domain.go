@@ -38,24 +38,28 @@ const (
 	// interactive with only the slider (migration 0004 converts stored rows).
 	ModeSlider = "slider"
 
-	KindInvisible   = "invisible"
-	KindSlider      = "slider"
-	KindRotate      = "rotate"
-	KindJigsaw      = "jigsaw"
-	KindSliderOrbit = "slider_orbit"
-	KindClickText   = "click_text"
-	KindClickOrder  = "click_order"
-	KindClickIcon   = "click_icon"
-	KindTraceEnd    = "trace_end"
-	KindClickShape  = "click_shape"
-	KindClock       = "clock"
-	KindGridCount   = "grid_count"
-	KindMirror      = "mirror"
-	KindSpatial     = "spatial"
-	KindGestalt     = "gestalt"
-	KindMotion      = "motion"
-	KindSpatial3D   = "spatial_3d"
-	KindFallback    = "fallback"
+	KindInvisible     = "invisible"
+	KindSlider        = "slider"
+	KindRotate        = "rotate"
+	KindJigsaw        = "jigsaw"
+	KindSliderOrbit   = "slider_orbit"
+	KindClickText     = "click_text"
+	KindClickOrder    = "click_order"
+	KindClickIcon     = "click_icon"
+	KindTraceEnd      = "trace_end"
+	KindClickShape    = "click_shape"
+	KindClock         = "clock"
+	KindGridCount     = "grid_count"
+	KindMirror        = "mirror"
+	KindSpatial       = "spatial"
+	KindGestalt       = "gestalt"
+	KindShadowAnomaly = "shadow_anomaly"
+	KindHybridPop     = "hybrid_pop"
+	KindGaborPop      = "gabor_pop"
+	KindMotion        = "motion"
+	KindSlitScan      = "slit_scan"
+	KindSpatial3D     = "spatial_3d"
+	KindFallback      = "fallback"
 
 	SecurityStandard = "standard"
 	SecurityStrict   = "strict"
@@ -75,30 +79,49 @@ func NormalizeSecurityLevel(s string) string {
 	return SecurityStandard
 }
 
-// InteractiveKinds lists the kinds an action may offer, easiest first: the
-// order is the hardness ranking adaptive mode uses at high risk.
+// AllKinds lists every challenge kind (invisible, 20 interactive kinds, and fallback).
+var AllKinds = []string{
+	KindInvisible,
+	KindSlider, KindRotate, KindJigsaw, KindSliderOrbit,
+	KindClickText, KindClickOrder, KindClickIcon, KindTraceEnd,
+	KindMirror, KindClickShape, KindClock, KindGridCount,
+	KindSpatial, KindGestalt,
+	KindShadowAnomaly, KindHybridPop, KindGaborPop,
+	KindMotion, KindSlitScan, KindSpatial3D,
+	KindFallback,
+}
+
+// InteractiveKinds lists the 20 interactive kinds an action may offer, easiest
+// first: the order is the hardness ranking adaptive mode uses at high risk.
 var InteractiveKinds = []string{
 	KindSlider, KindRotate, KindJigsaw, KindSliderOrbit,
 	KindClickText, KindClickOrder, KindClickIcon, KindTraceEnd,
 	KindMirror, KindClickShape, KindClock, KindGridCount,
-	KindSpatial, KindGestalt, KindMotion, KindSpatial3D,
+	KindSpatial, KindGestalt,
+	KindShadowAnomaly, KindHybridPop, KindGaborPop,
+	KindMotion, KindSlitScan, KindSpatial3D,
 }
 
 // WidgetKinds are the kinds added after browser widget 0.2.x (0.3.0 added
 // mirror, clock, grid_count; 0.7.0 added slider_orbit, trace_end, gestalt,
-// motion, spatial_3d). Older widgets (an npm install that was never upgraded)
-// cannot show them and fail the challenge. The gateway cannot tell an old
-// widget from a script that leaves its version out, so it never lowers the
-// kinds on that basis; new actions start without these kinds instead, and the
-// console warns when old widgets are still calling an app.
+// shadow_anomaly, hybrid_pop, gabor_pop, motion, slit_scan, spatial_3d). Older
+// widgets (an npm install that was never upgraded) cannot show them and fail
+// the challenge. The gateway cannot tell an old widget from a script that
+// leaves its version out, so it never lowers the kinds on that basis; new
+// actions start without these kinds instead, and the console warns when old
+// widgets are still calling an app.
 var WidgetKinds = []string{
 	KindMirror, KindClock, KindGridCount,
-	KindSliderOrbit, KindTraceEnd, KindGestalt, KindMotion, KindSpatial3D,
+	KindSliderOrbit, KindTraceEnd, KindGestalt,
+	KindShadowAnomaly, KindHybridPop, KindGaborPop,
+	KindMotion, KindSlitScan, KindSpatial3D,
 }
 
 // L4WidgetKinds are the kinds introduced in browser widget 0.7.0.
 var L4WidgetKinds = []string{
-	KindSliderOrbit, KindTraceEnd, KindGestalt, KindMotion, KindSpatial3D,
+	KindSliderOrbit, KindTraceEnd, KindGestalt,
+	KindShadowAnomaly, KindHybridPop, KindGaborPop,
+	KindMotion, KindSlitScan, KindSpatial3D,
 }
 
 // MinWidget is the widget version baseline tracked by widget:current;
@@ -126,10 +149,11 @@ var DefaultKinds = slices.DeleteFunc(slices.Clone(InteractiveKinds), NeedsNewWid
 // trajectory); the jigsaw drag is two-dimensional and checked on its own.
 func DragKind(k string) bool { return k == KindSlider || k == KindRotate || k == KindSliderOrbit }
 
-// ClickKind kinds are answered with ordered clicks.
+// ClickKind kinds are answered with ordered clicks (including 1-Tap challenges).
 func ClickKind(k string) bool {
 	return k == KindClickText || k == KindClickOrder || k == KindClickIcon || k == KindClickShape ||
-		k == KindClock || k == KindSpatial || k == KindTraceEnd || k == KindSpatial3D || k == KindMotion
+		k == KindClock || k == KindSpatial || k == KindTraceEnd || k == KindSpatial3D ||
+		k == KindMotion || k == KindSlitScan || k == KindShadowAnomaly || k == KindHybridPop || k == KindGaborPop
 }
 
 // GridKind kinds are answered by selecting cells of a grid.

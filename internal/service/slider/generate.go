@@ -385,6 +385,29 @@ func sampleSlots(r *rand.Rand) (int, []int) {
 	}
 }
 
+// macroSlotScore measures macro background structure (horizon/object edge
+// gradient across the slot) while preferring decoy positions with comparable
+// ambient brightness so 4 px local rim-luma probes cannot rank the 3 slots,
+// whereas humans see unmistakable macro scene continuity 12–50 px outside.
+func macroSlotScore(img *image.RGBA, x, y int, taken []int) float64 {
+	quadMean := func(x0, y0, x1, y1 int) float64 {
+		return imagegen.MeanLuma(img, image.Rect(x0, y0, x1, y1))
+	}
+	qL := quadMean(x-22, y+4, x-9, y+PieceSize-4)
+	qR := quadMean(x+PieceSize+9, y+4, x+PieceSize+22, y+PieceSize-4)
+	qT := quadMean(x+4, y-16, x+PieceSize-4, y-8)
+	qB := quadMean(x+4, y+PieceSize+8, x+PieceSize-4, y+PieceSize+16)
+	grad := math.Abs(qL-qR) + 0.8*math.Abs(qT-qB)
+
+	trueMean := 0.5 * (qL + qR)
+	lumaGap := 0.0
+	for _, dx := range taken[1:] {
+		dm := 0.5 * (quadMean(dx-18, y+4, dx-9, y+PieceSize-4) + quadMean(dx+PieceSize+9, y+4, dx+PieceSize+18, y+PieceSize-4))
+		lumaGap += math.Abs(trueMean - dm)
+	}
+	return grad - 0.35*lumaGap
+}
+
 // Generate builds a puzzle from r. Production callers seed r from crypto/rand;
 // tests use a fixed seed for reproducible images.
 func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
@@ -393,6 +416,15 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 
 	x, taken := sampleSlots(r)
 	y := 4 + r.IntN(Height-PieceSize-8)
+	bestScore := macroSlotScore(bg, x, y, taken)
+	for range 4 {
+		cx, ctaken := sampleSlots(r)
+		cy := 4 + r.IntN(Height-PieceSize-8)
+		if sc := macroSlotScore(bg, cx, cy, ctaken); sc > bestScore {
+			bestScore = sc
+			x, taken, y = cx, ctaken, cy
+		}
+	}
 
 	orig := image.NewRGBA(bg.Rect)
 	copy(orig.Pix, bg.Pix)
@@ -403,7 +435,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 	// surroundings onto each decoy's outer rim (tapering smoothly to 0 past
 	// 7 px) so local rim-continuity checks cannot separate them while macro
 	// scene structure 15–60 px away remains intact.
-	haloPeak := 0.30 + r.Float64()*0.06
+	haloPeak := 0.44 + r.Float64()*0.06
 	for _, dx := range taken[1:] {
 		for py := -haloWidth; py < PieceSize+haloWidth; py++ {
 			for px := -haloWidth; px < PieceSize+haloWidth; px++ {
