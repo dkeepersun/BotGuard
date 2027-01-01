@@ -84,7 +84,7 @@ func evalRibbon(y0, yMid, y1, xMid, x float64) float64 {
 
 func buildBraid(r *rand.Rand) (braid, bool) {
 	span := int(xEnd - xStart)
-	for range 250 {
+	for range 450 {
 		xMid := 148 + (r.Float64()*2-1)*16
 		midPerm := r.Perm(numRibbons)
 		endPerm := r.Perm(numRibbons)
@@ -199,12 +199,13 @@ func buildBraid(r *rand.Rand) (braid, bool) {
 			continue
 		}
 
-		// Find an unobstructed column for the 12 px Gestalt frosted occlusion bar.
+		// Find an unobstructed column for the 12 px Gestalt frosted occlusion bar
+		// (>= 24 px clear of every ribbon crossing).
 		var barCandidates []int
-		for bx := 88; bx <= 232; bx += 3 {
+		for bx := 84; bx <= 236; bx += 2 {
 			clear := true
 			for _, cr := range crosses {
-				if math.Abs(cr.x-float64(bx)) < 16 {
+				if math.Abs(cr.x-float64(bx)) < 24 {
 					clear = false
 					break
 				}
@@ -486,18 +487,15 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 		bg.Pix[i+2] = uint8((int(bg.Pix[i+2])*113 + 250*143) >> 8)
 	}
 
-	// Assign distinct starting hues and continuous hue shifts along x.
+	// Assign 90°-spaced starting hues and same-direction +(60°..82°) hue drift
+	// so any two ribbons maintain >= 68° hue separation at every crossing point.
 	baseHue := r.Float64() * 360
 	var startHues, hueShifts [numRibbons]float64
 	var startCols [numRibbons]color.RGBA
 	permH := r.Perm(numRibbons)
 	for i := range numRibbons {
-		startHues[i] = math.Mod(baseHue+float64(permH[i])*90+r.Float64()*14, 360)
-		shift := 62 + r.Float64()*46
-		if r.IntN(2) == 0 {
-			shift = -shift
-		}
-		hueShifts[i] = shift
+		startHues[i] = math.Mod(baseHue+float64(permH[i])*90, 360)
+		hueShifts[i] = 60.0 + r.Float64()*22.0
 		startCols[i] = imagegen.HSV(startHues[i], 0.78, 0.86)
 	}
 

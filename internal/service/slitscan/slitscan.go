@@ -37,8 +37,8 @@ const (
 	FPS        = 20
 	PromptSize = 52
 	slitPeriod = 9.2
-	iconRad    = 21.5 // ~43 px diameter, spans > 4 slits simultaneously
-	hitRad     = 24.5 // covers ±(13..15) px harmonic=1 glide envelope around visual center
+	iconRad    = 20.5 // ~41 px diameter, spans > 4 slits simultaneously
+	hitRad     = 27.5 // covers ±(10.5..12.0) px harmonic=1 glide envelope around visual center
 )
 
 type iconShape struct {
@@ -145,6 +145,50 @@ var catalog = []iconShape{
 	},
 }
 
+func init() {
+	const gridN = 240
+	const span = 3.0
+	for i := range catalog {
+		raw := catalog[i].inside
+		var sx, sy float64
+		var cnt int
+		for gy := range gridN {
+			y := -1.5 + (float64(gy)+0.5)*(span/gridN)
+			for gx := range gridN {
+				x := -1.5 + (float64(gx)+0.5)*(span/gridN)
+				if raw(x, y) {
+					sx += x
+					sy += y
+					cnt++
+				}
+			}
+		}
+		if cnt == 0 {
+			continue
+		}
+		cx, cy := sx/float64(cnt), sy/float64(cnt)
+		maxR := 0.0
+		for gy := range gridN {
+			y := -1.5 + (float64(gy)+0.5)*(span/gridN)
+			for gx := range gridN {
+				x := -1.5 + (float64(gx)+0.5)*(span/gridN)
+				if raw(x, y) {
+					if d := math.Hypot(x-cx, y-cy); d > maxR {
+						maxR = d
+					}
+				}
+			}
+		}
+		scale := maxR / 0.93
+		if scale <= 0 {
+			scale = 1.0
+		}
+		catalog[i].inside = func(ux, uy float64) bool {
+			return raw(cx+ux*scale, cy+uy*scale)
+		}
+	}
+}
+
 const maskDim = 50 // covers [-25, +25] around icon center
 
 type backIcon struct {
@@ -214,7 +258,7 @@ func buildBackIcons(r *rand.Rand, count int, slitAngle float64) ([]backIcon, [][
 				shapeIdx: shapePerm[i],
 				ycbcr:    yc,
 				rimYCbCr: [3]uint8{rimY, rimCb, rimCr},
-				amp:      13.0 + r.Float64()*2.0,
+				amp:      10.5 + r.Float64()*1.5,
 				oscCos:   math.Cos(oscAng),
 				oscSin:   math.Sin(oscAng),
 				phase:    basePhase + float64(i)*(2*math.Pi/float64(count)) + (r.Float64()*2-1)*0.24,

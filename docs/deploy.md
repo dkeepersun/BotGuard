@@ -259,8 +259,8 @@ v0.10.0（L4 / Fortress 多轮异构防御、20 种交互题型含 5 款莫拉�
    - `botguard_app_action` 新增安全等级列 `security_level`（默认 `'standard'`，可选 `'strict'` / `'fortress'`）与精确出口 IP 锁定列 `reject_exact_ip_change`（默认 `0`）。SQLite 部署在启动时自动备份并迁移；MySQL 部署由 `sudo botguard upgrade`（或 `update`）自动先执行 `migrate up` 再重启服务。
    - 策略版本快照（`policy save|list|rollback`）同步涵盖每个 action 的 `security_level` 与 `reject_exact_ip_change`（回滚旧快照时自动按默认值 `'standard'` / `false` 兼容恢复）。
 2. **既有题型无损减负重构 + 九款 L4 高防高效题型（含 5 款莫拉维克 1-Tap 直觉题，共 20 种）**：
-   - **零前端改动即刻生效**：`slider`（±6px 容差）、`rotate`（±10° 容差、无外圈接缝三维重力地平线转正）、`jigsaw`（6px 物理网格切缝 + 温和块级曝光）与全部传统点选/选格题全面瘦身减负；所有存量 `0.1.0`–`0.6.0` 前端组件无需升级即可直接受益。
-   - **九款 L4 新题型（需浏览器组件 `0.7.0+`）**：新增曲线轨道滑块 `slider_orbit`（±7px 容差、65°~110° 中低角速度 + 同朝向假缺口）、穿插磨砂丝带追踪 `trace_end`（4 丝带 + 高亮起点双外圈）、格式塔错觉与三维绳圈拓扑选格 `gestalt`（2×3 放大）、5 款莫拉维克 System-1 一击直觉题（`shadow_anomaly` 3D 假影子立辨、`hybrid_pop` 高低频背景巨像跃出、`gabor_pop` V1 同向波纹圆环跃出、`motion` 10 帧 @ 18fps 动态迷彩图标跃出、`slit_scan` 12 帧 @ 20fps 全画布百叶窗狭缝透视）以及三维空间推理 `spatial_3d`（中风险随机抽题自动避开 `spatial_3d`）。引用 gateway 托管 `/sdk/v1/` 脚本的页面随服务端自动升级至 `0.7.0`；使用 npm 静态打包的站点请先升级 `@botguard/browser` 至 `0.7.0` 再为线上 action 勾选这 9 款 L4 题型（管理后台会按 `widget` 版本提示仍在使用 `< 0.7.0` 组件的流量占比）。
+   - **零前端改动即刻生效**：`slider`（±7px 容差）、`rotate`（±10° 容差、无外圈接缝三维重力地平线转正）、`jigsaw`（6px 物理网格切缝 + 温和块级曝光）与全部传统点选/选格题全面瘦身减负；所有存量 `0.1.0`–`0.6.0` 前端组件无需升级即可直接受益。
+   - **九款 L4 新题型（需浏览器组件 `0.7.0+`）**：新增曲线轨道滑块 `slider_orbit`（±9.5px 容差、65°~110° 中低角速度 + 同朝向假缺口）、穿插磨砂丝带追踪 `trace_end`（4 丝带 + 高亮起点双外圈）、格式塔错觉与三维绳圈拓扑选格 `gestalt`（2×3 放大）、5 款莫拉维克 System-1 一击直觉题（`shadow_anomaly` 3D 假影子立辨、`hybrid_pop` 高低频背景巨像跃出、`gabor_pop` V1 同向波纹圆环跃出、`motion` 10 帧 @ 18fps 动态迷彩图标跃出、`slit_scan` 12 帧 @ 20fps 全画布百叶窗狭缝透视）以及三维空间推理 `spatial_3d`（中风险随机抽题自动避开 `spatial_3d`）。引用 gateway 托管 `/sdk/v1/` 脚本的页面随服务端自动升级至 `0.7.0`；使用 npm 静态打包的站点请先升级 `@botguard/browser` 至 `0.7.0` 再为线上 action 勾选这 9 款 L4 题型（管理后台会按 `widget` 版本提示仍在使用 `< 0.7.0` 组件的流量占比）。
    - **多背景源预生成题库（`PuzzlePool`）**：后台预生成池扩展为同时覆盖内置三种背景模式（`mixed` / `photo` / `procedural`）与活跃自定义背景图应用的环形缓冲池，大幅降低高防应用在突发流量下的 `CAPACITY_DEGRADED` 降级。
 3. **L4 安全等级（`-security-level`）与精确出口 IP 锁定（`-reject-exact-ip`）**：
    - 可在管理后台应用「验证策略」或命令行按 action 配置：

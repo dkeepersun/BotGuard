@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dkeepersun/BotGuard/internal/domain"
+	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/pow"
@@ -960,4 +961,88 @@ func TestSliderOrbitFloatAnswerXToleranceAndLegacyFallback(t *testing.T) {
 		return
 	}
 	t.Fatal("did not encounter fractional AnswerX with |XF - X| >= 0.25 in 40 draws")
+}
+
+func TestL4Round2OneTapFastSolve2In1AndFortressFallbackQuota(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+
+	h.apps.apps[appA].Actions["fort_onetap"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeInteractive,
+		Kinds: []string{domain.KindShadowAnomaly, domain.KindMotion}, Puzzles: 2, Difficulty: 16,
+		SecurityLevel: domain.SecurityFortress,
+	}
+	h.g.Clicks = func(kind string) (click.Puzzle, error) {
+		return click.Puzzle{
+			Width: 320, Height: 200, Image: "data:image/jpeg;base64,AA==",
+			Prompt: "点异常", Targets: []click.Target{{X: 160, Y: 100, R: 22}},
+		}, nil
+	}
+
+	// 1. Fortress Issue sets fallback_available=false and NEVER burns dimFallback (5/min) even if Fallback=true is sent 10 times!
+	for i := range 10 {
+		ch, _, err := h.g.Issue(ctx, IssueInput{
+			AppKey: appA, Action: "fort_onetap", Origin: originA, ClientIP: h.ip,
+			Signals: clean(), Fallback: true,
+		})
+		if err != nil {
+			t.Fatalf("fortress issue #%d with Fallback=true unexpectedly rate-limited: %v", i, err)
+		}
+		if ch.FallbackAvailable == nil || *ch.FallbackAvailable {
+			t.Fatalf("expected FallbackAvailable=false on fortress challenge, got %v", ch.FallbackAvailable)
+		}
+	}
+	// Standard action fallback quota is still completely unspent!
+	fbCh := h.issueFor(t, "slide", clean(), true)
+	if fbCh.Kind != domain.KindFallback || fbCh.FallbackAvailable != nil {
+		t.Fatalf("expected unspent fallback quota on standard action, got %+v", fbCh)
+	}
+
+	// 2. 2-in-1 laptop: activated with mouse, Round 1 solved by touch (no hover moves),
+	// Round 2 1-Tap solved in 540 ms (< 800 ms!) by mouse resting directly on target (movesBetween=[0])
+	// AND expired v2 seal falling back to plaintext signals -> passes both rounds cleanly!
+	issueSeal := sealSignalsV2ForTest(t, h.g, *clean(), appA, "fort_onetap", "", h.clock.Unix())
+	ch1, _, err := h.g.Issue(ctx, IssueInput{
+		AppKey: appA, Action: "fort_onetap", Origin: originA, ClientIP: h.ip,
+		Signals: clean(), SignalsSealed: issueSeal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns1, _ := pow.Solve(ch1.Algorithm, ch1.ChallengeID, ch1.Params)
+	h.clock = h.clock.Add(550 * time.Millisecond) // 550ms >= 500ms 1-Tap minOneTapHumanSolve!
+	staleV2 := sealSignalsV2ForTest(t, h.g, *touch(), appA, "fort_onetap", ch1.ChallengeID, h.clock.Unix()-180)
+	r1Out, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: ch1.Challenge, Nonces: ns1, Origin: originA, ClientIP: h.ip,
+		Answer: &SliderAnswer{
+			Clicks:       [][3]float64{{310, 160, 100}},
+			MovesBetween: []int{0},
+			DwellMs:      []float64{32},
+		},
+		Signals: touch(), SignalsSealed: staleV2, StepUp: true,
+	})
+	if err != nil || !r1Out.StepUp || r1Out.Challenge == nil {
+		t.Fatalf("expected 2-in-1 touch Round 1 with stale v2 seal + plaintext fallback to step up, got %+v %v", r1Out, err)
+	}
+	if r1Out.Challenge.FallbackAvailable == nil || *r1Out.Challenge.FallbackAvailable {
+		t.Fatalf("expected Round-2 fortress challenge FallbackAvailable=false, got %v", r1Out.Challenge.FallbackAvailable)
+	}
+
+	// Round 2: 520 ms elapsed (< 800 ms, >= 500 ms), resting mouse cursor directly on target (MovesBetween=[0]) + 1.8 ms Tap-to-Click!
+	ns2, _ := pow.Solve(r1Out.Challenge.Algorithm, r1Out.Challenge.ChallengeID, r1Out.Challenge.Params)
+	h.clock = h.clock.Add(520 * time.Millisecond)
+	solve2Seal := sealSignalsV2ForTest(t, h.g, *clean(), appA, "fort_onetap", r1Out.Challenge.ChallengeID, h.clock.Unix())
+	r2Out, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: r1Out.Challenge.Challenge, Nonces: ns2, Origin: originA, ClientIP: h.ip,
+		Answer: &SliderAnswer{
+			Clicks:       [][3]float64{{280, 161, 99}},
+			MovesBetween: []int{0},
+			DwellMs:      []float64{1.8},
+		},
+		Signals: clean(), SignalsSealed: solve2Seal, StepUp: true,
+	})
+	if err != nil || r2Out.Token == "" {
+		t.Fatalf("expected Round-2 520ms 1-Tap resting-cursor Tap-to-Click to pass, got %+v %v", r2Out, err)
+	}
 }

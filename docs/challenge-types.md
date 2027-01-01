@@ -263,7 +263,7 @@ ALTER TABLE botguard_app_action
 - 列默认值为 `invisible`，因此**已有 action 的行为不变**。
 - **新建 action 默认 `adaptive`**（已确认）：`botguard-ctl action set` 新建 action 时，不带 `-mode` 即为 `adaptive`；修改已有 action 时，不带 `-mode` 则保持原值。
 - 命令行：`botguard-ctl action set -app app_xxx -action login -mode adaptive`；`app show` 显示每个 action 的模式。
-- 网关配置新增 `Risk.MediumThreshold`（默认 30）、`Risk.HighThreshold`（默认 70）、`Risk.HighDifficultyFactor`（默认 4）、`Risk.FallbackDifficultyFactor`（默认 8）、`Risk.GrindingEscalateThreshold`（默认 5）、`RateLimit.FallbackPerIPPerMinute`（默认 5）、`Slider.Tolerance`（默认 6）、`Rotate.ToleranceDegrees`（默认 10）。
+- 网关配置新增 `Risk.MediumThreshold`（默认 30）、`Risk.HighThreshold`（默认 70）、`Risk.HighDifficultyFactor`（默认 4）、`Risk.FallbackDifficultyFactor`（默认 8）、`Risk.GrindingEscalateThreshold`（默认 8）、`RateLimit.FallbackPerIPPerMinute`（默认 5）、`Slider.Tolerance`（默认 7）、`Rotate.ToleranceDegrees`（默认 10）。
 - Redis 新增：`bg:ipfail:<ip桶>`（10 分钟窗口的失败计数）；token 记录新增 `kind`、`risk`、`reasons` 三个字段。
 
 ## 8. 前端组件

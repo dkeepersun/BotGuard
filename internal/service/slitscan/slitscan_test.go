@@ -59,8 +59,8 @@ func TestGenerateSlitScan(t *testing.T) {
 			if ic.harmonic != 1 {
 				t.Fatalf("seed %d: expected harmonic=1 for smooth gliding, got %d", seed, ic.harmonic)
 			}
-			if ic.amp < 13.0 || ic.amp > 15.0 {
-				t.Fatalf("seed %d: amp %.2f outside [13, 15]", seed, ic.amp)
+			if ic.amp < 10.5 || ic.amp > 12.0 {
+				t.Fatalf("seed %d: amp %.2f outside [10.5, 12.0]", seed, ic.amp)
 			}
 		}
 
@@ -164,6 +164,73 @@ func TestSlatAccentHuesIndependentOfTarget(t *testing.T) {
 	for i, n := range ruledOut {
 		if n < trials/5 || n > trials/2 {
 			t.Fatalf("palette[%d] ruled out %d/%d times, want about %d: slat accents leak the target hue", i, n, trials, trials/3)
+		}
+	}
+}
+
+func TestSlitScanCentroidNormalizationAndTurnaroundCoverage(t *testing.T) {
+	// 1. Verify every catalog shape has area centroid at ~(0,0) and circumradius <= 0.95.
+	const gridN = 200
+	for _, sh := range catalog {
+		var sx, sy, maxR float64
+		var cnt int
+		for gy := range gridN {
+			y := -1.2 + (float64(gy)+0.5)*(2.4/gridN)
+			for gx := range gridN {
+				x := -1.2 + (float64(gx)+0.5)*(2.4/gridN)
+				if sh.inside(x, y) {
+					sx += x
+					sy += y
+					cnt++
+					maxR = max(maxR, math.Hypot(x, y))
+				}
+			}
+		}
+		cx, cy := sx/float64(cnt), sy/float64(cnt)
+		if math.Hypot(cx, cy) > 0.025 || maxR > 0.95 {
+			t.Fatalf("shape %s centroid=(%.3f, %.3f) maxR=%.3f", sh.name, cx, cy, maxR)
+		}
+	}
+
+	// 2. At maximum swing turnaround (+/- amp up to 12.0 px), >= 97% of target icon
+	// pixels must lie inside the mouse hit circle (hitRad + 4.0 = 31.5 px).
+	hitLim := hitRad + 4.0
+	for seed := uint64(1); seed <= 120; seed++ {
+		r := rand.New(rand.NewPCG(seed, 505))
+		var icons []backIcon
+		var ok bool
+		for range 30 {
+			icons, _, ok = buildBackIcons(r, 3, 0.30)
+			if ok {
+				break
+			}
+		}
+		if !ok {
+			t.Fatalf("seed %d: buildBackIcons failed after retries", seed)
+		}
+		ic := icons[0]
+		for _, sign := range [2]float64{-1, 1} {
+			dxDisp := sign * ic.amp * ic.oscCos
+			dyDisp := sign * ic.amp * ic.oscSin
+			totalPx, coveredPx := 0, 0
+			half := float64(maskDim) / 2.0
+			for my := range maskDim {
+				fy := float64(my) + 0.5 - half
+				for mx := range maskDim {
+					if ic.mask[my*maskDim+mx] == 0 {
+						continue
+					}
+					fx := float64(mx) + 0.5 - half
+					totalPx++
+					if math.Hypot(dxDisp+fx, dyDisp+fy) <= hitLim {
+						coveredPx++
+					}
+				}
+			}
+			cov := float64(coveredPx) / float64(max(1, totalPx))
+			if cov < 0.97 {
+				t.Fatalf("seed %d (%s): turnaround coverage %.3f < 0.97", seed, catalog[ic.shapeIdx].name, cov)
+			}
 		}
 	}
 }

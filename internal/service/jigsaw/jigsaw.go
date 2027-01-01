@@ -97,11 +97,11 @@ func hardenTiles(r *rand.Rand, img *image.RGBA) {
 		for tx := range Cols {
 			ox, oy := tx*TileW, ty*TileH
 			var gain, offset, chroma [3]float64
-			baseGain := 0.88 + r.Float64()*0.24
-			baseOff := r.Float64()*28 - 14
+			baseGain := 0.93 + r.Float64()*0.14
+			baseOff := r.Float64()*16 - 8
 			for c := range gain {
-				gain[c] = baseGain * (0.95 + r.Float64()*0.10)
-				offset[c] = baseOff + (r.Float64()*14 - 7)
+				gain[c] = math.Max(0.93, math.Min(1.07, baseGain+(r.Float64()*2-1)*0.02))
+				offset[c] = math.Max(-8.0, math.Min(8.0, baseOff+(r.Float64()*2-1)*1.5))
 			}
 			// Mild warm/cool opposite-sign chroma slope across the tile.
 			tilt := (r.Float64()*2 - 1) * 12.0
@@ -141,7 +141,11 @@ func hardenTiles(r *rand.Rand, img *image.RGBA) {
 		for tx := range Cols {
 			ox, oy := tx*TileW, ty*TileH
 			mean := imagegen.MeanLuma(img, image.Rect(ox+FrameWidth, oy+FrameWidth, ox+TileW-FrameWidth, oy+TileH-FrameWidth))
+			bevelPhi := r.Float64() * 2 * math.Pi
+			cosB, sinB := math.Cos(bevelPhi), math.Sin(bevelPhi)
+			bevelAmp := 34.0 + r.Float64()*16.0
 			for y := range TileH {
+				fy := float64(y) + 0.5 - float64(TileH)*0.5
 				for x := range TileW {
 					d := min(min(x, TileW-1-x), min(y, TileH-1-y))
 					i := img.PixOffset(ox+x, oy+y)
@@ -162,10 +166,11 @@ func hardenTiles(r *rand.Rand, img *image.RGBA) {
 						img.Pix[i+3] = 255
 						continue
 					}
-					if d >= FrameWidth+2 {
+					if d >= FrameWidth+3 {
 						continue
 					}
-					// Soften 2 px inner margin adjacent to the physical frame.
+					// Soften 3 px inner bevel cushion adjacent to the physical frame
+					// while keeping the central 68×88 tile interior crisp and natural.
 					var sum [3]int
 					n := 0
 					for ky := max(FrameWidth, y-3); ky <= min(TileH-FrameWidth-1, y+3); ky++ {
@@ -180,14 +185,17 @@ func hardenTiles(r *rand.Rand, img *image.RGBA) {
 					if n == 0 {
 						continue
 					}
-					mix, sheen, jit := 0.65, 0.10, 5
-					if d == FrameWidth+1 {
-						mix, sheen, jit = 0.35, 0.05, 3
-					}
+					fx := float64(x) + 0.5 - float64(TileW)*0.5
+					dir := (fx*cosB + fy*sinB) / math.Max(1.0, math.Hypot(fx, fy))
+					t := float64(FrameWidth+3-d) / 3.0 // 1.0, 0.67, 0.33
+					mix := 0.75 * t
+					sheen := 0.30 * t
+					shade := bevelAmp * t * dir
+					jit := 2 + int(4*t)
 					for c := range 3 {
 						avg := float64(sum[c]) / float64(n)
 						val := float64(snap[i+c])*(1-mix) + avg*mix
-						val = val*(1-sheen) + mean*sheen + float64(r.IntN(2*jit+1)-jit)
+						val = val*(1-sheen) + mean*sheen + shade + float64(r.IntN(2*jit+1)-jit)
 						img.Pix[i+c] = clamp(val)
 					}
 				}
@@ -198,12 +206,14 @@ func hardenTiles(r *rand.Rand, img *image.RGBA) {
 
 // Generate builds a puzzle from r. Production callers seed r from crypto/rand.
 func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
-	img, photo := picture(r, src)
-	a, b := pair(r)
-	// Two tiles of the same sky or lawn look alike swapped. On a photo, look
-	// for a pair that differs; the bands make every pair differ otherwise.
-	for try := 0; photo && try < 20 && tileDiff(img, a, b) < minTileDiff; try++ {
-		a, b = pair(r)
+	img, _ := picture(r, src)
+	a, b, ok := pickDistinctTilePair(r, img)
+	if !ok {
+		drawCrossImageRibbon(r, img)
+		a, b, ok = pickDistinctTilePair(r, img)
+		if !ok {
+			a, b = pair(r)
+		}
 	}
 	swapTiles(img, a, b)
 	hardenTiles(r, img)
@@ -245,7 +255,7 @@ func Check(a, b int, swap []int, path [][3]float64, input string) string {
 		return ReasonPoints
 	}
 	first, last := path[0], path[len(path)-1]
-	if d := last[0] - first[0]; d < 250 || d > 30_000 {
+	if d := last[0] - first[0]; d < 160 || d > 30_000 {
 		return ReasonDuration
 	}
 	from, to := TileAt(first[1], first[2]), TileAt(last[1], last[2])
@@ -260,10 +270,11 @@ func Check(a, b int, swap []int, path [][3]float64, input string) string {
 		}
 		total += math.Hypot(path[i][1]-path[i-1][1], path[i][2]-path[i-1][2])
 	}
+	maxStep := max(total*0.5, 45.0)
 	for i := 1; i < len(path); i++ {
 		step := math.Hypot(path[i][1]-path[i-1][1], path[i][2]-path[i-1][2])
 		dt := path[i][0] - path[i-1][0]
-		if total > 30 && step > total*0.5 {
+		if total > 30 && step > maxStep {
 			return ReasonTeleport
 		}
 		dts = append(dts, dt)
@@ -345,23 +356,99 @@ func pair(r *rand.Rand) (a, b int) {
 	return a, b
 }
 
-// minTileDiff is the mean per-channel difference two swapped photo tiles
-// need, so the swap is visible.
-const minTileDiff = 18
+// minMacroTileDiff is the minimum 4×4 macro-downsampled mean RGB difference
+// between the two swapped tiles so flat sky/water tiles are never swapped.
+const minMacroTileDiff = 28.0
 
-// tileDiff is the mean absolute per-channel difference between tiles a and b.
-func tileDiff(img *image.RGBA, a, b int) float64 {
+func macroTileDiff4x4(img *image.RGBA, a, b int) float64 {
 	ax, ay := (a%Cols)*TileW, (a/Cols)*TileH
 	bx, by := (b%Cols)*TileW, (b/Cols)*TileH
-	sum := 0
-	for y := 0; y < TileH; y++ {
-		for x := 0; x < TileW; x++ {
-			i, j := img.PixOffset(ax+x, ay+y), img.PixOffset(bx+x, by+y)
-			for k := 0; k < 3; k++ {
-				d := int(img.Pix[i+k]) - int(img.Pix[j+k])
-				sum += max(d, -d)
+	const grid = 4
+	cw, ch := TileW/grid, TileH/grid
+	var totalDiff float64
+	for gy := range grid {
+		for gx := range grid {
+			var sumA, sumB [3]float64
+			for y := range ch {
+				for x := range cw {
+					ia := img.PixOffset(ax+gx*cw+x, ay+gy*ch+y)
+					ib := img.PixOffset(bx+gx*cw+x, by+gy*ch+y)
+					for c := range 3 {
+						sumA[c] += float64(img.Pix[ia+c])
+						sumB[c] += float64(img.Pix[ib+c])
+					}
+				}
+			}
+			inv := 1.0 / float64(cw*ch)
+			for c := range 3 {
+				totalDiff += math.Abs(sumA[c]*inv - sumB[c]*inv)
 			}
 		}
 	}
-	return float64(sum) / float64(TileW*TileH*3)
+	return totalDiff / float64(grid*grid)
+}
+
+func pickDistinctTilePair(r *rand.Rand, img *image.RGBA) (int, int, bool) {
+	var pairs [][2]int
+	for i := range Rows * Cols {
+		for j := i + 1; j < Rows*Cols; j++ {
+			pairs = append(pairs, [2]int{i, j})
+		}
+	}
+	r.Shuffle(len(pairs), func(i, j int) { pairs[i], pairs[j] = pairs[j], pairs[i] })
+	bestA, bestB := pairs[0][0], pairs[0][1]
+	bestDiff := -1.0
+	for _, pr := range pairs {
+		d := macroTileDiff4x4(img, pr[0], pr[1])
+		if d >= minMacroTileDiff {
+			return pr[0], pr[1], true
+		}
+		if d > bestDiff {
+			bestDiff = d
+			bestA, bestB = pr[0], pr[1]
+		}
+	}
+	return bestA, bestB, false
+}
+
+// drawCrossImageRibbon overlays a soft, unmistakable cross-canvas two-tone
+// geometric ribbon across flat custom/photo backgrounds before cutting tiles,
+// guaranteeing crisp macro alignment cues when no natural pair meets >= 28 diff.
+func drawCrossImageRibbon(r *rand.Rand, img *image.RGBA) {
+	palettes := [3][2][3]float64{
+		{{226, 68, 74}, {244, 194, 68}},
+		{{42, 118, 226}, {92, 224, 196}},
+		{{142, 64, 212}, {234, 212, 72}},
+	}
+	pal := palettes[r.IntN(len(palettes))]
+	c1, c2 := pal[0], pal[1]
+	ang := (22 + r.Float64()*14) * math.Pi / 180
+	if r.IntN(2) == 0 {
+		ang = -ang
+	}
+	nx, ny := -math.Sin(ang), math.Cos(ang)
+	cx := float64(Width)*0.5 + (r.Float64()*2-1)*18
+	cy := float64(Height)*0.5 + (r.Float64()*2-1)*14
+	const hw = 24.0
+	for y := range Height {
+		fy := float64(y) + 0.5 - cy
+		for x := range Width {
+			fx := float64(x) + 0.5 - cx
+			across := fx*nx + fy*ny
+			dist := math.Abs(across) - hw
+			if dist > 1.5 {
+				continue
+			}
+			cov := math.Max(0, math.Min(1, 0.5-dist))
+			split := math.Max(0, math.Min(1, 0.5+across/1.4))
+			seam := math.Max(0, 1-math.Abs(across)/1.0)
+			alpha := 0.84 * cov
+			off := img.PixOffset(x, y)
+			for c := range 3 {
+				col := math.Min(255, (1-split)*c1[c]+split*c2[c]+22*seam)
+				v := (1-alpha)*float64(img.Pix[off+c]) + alpha*col
+				img.Pix[off+c] = uint8(math.Max(0, math.Min(255, math.Round(v))))
+			}
+		}
+	}
 }

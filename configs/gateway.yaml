@@ -144,8 +144,8 @@ Risk:
   # Consecutive uncompleted interactive challenges from one IP: >= Escalate
   # adds CHALLENGE_GRINDING (+50) and locks the hardest kind; >= Block answers
   # 429 and feeds the under-attack detector. 0 disables.
-  GrindingEscalateThreshold: 5
-  GrindingBlockThreshold: 12
+  GrindingEscalateThreshold: 8
+  GrindingBlockThreshold: 20
   # Kind ladder a page may ask for (levels in /v1/challenges): a failed solve
   # moves the client one tier up, this many passes in a row one tier down;
   # the tier is forgotten this many seconds after the client's last solve.
@@ -206,7 +206,7 @@ PuzzlePool:
   Workers: 0
 
 Slider:
-  Tolerance: 6
+  Tolerance: 7
 
 # Rotate puzzles: allowed angle error (docs/rotate-challenge.md).
 Rotate:

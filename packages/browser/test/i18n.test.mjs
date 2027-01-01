@@ -51,6 +51,18 @@ test('known error codes are translated, unknown ones keep the server message', a
   await assert.rejects(el.verify(), { code: 'RATE_LIMITED', message: MESSAGES.en.RATE_LIMITED });
   assert.equal(state(el), 'error');
   assert.match($(el, '.box .title').textContent, /^Too many requests/);
+
+  for (const [code, enMsg, twMsg] of [
+    ['IP_FORBIDDEN', MESSAGES.en.IP_FORBIDDEN, MESSAGES['zh-TW'].IP_FORBIDDEN],
+    ['INVALID_REQUEST', MESSAGES.en.INVALID_REQUEST, MESSAGES['zh-TW'].INVALID_REQUEST],
+  ]) {
+    gateway.challenge = () => ({ error: code, status: code === 'IP_FORBIDDEN' ? 403 : 400, message: '简体中文服务端错误' });
+    const enW = widget({ lang: 'en' });
+    await assert.rejects(enW.verify(), { code, message: enMsg });
+    const twW = widget({ lang: 'zh-TW' });
+    await assert.rejects(twW.verify(), { code, message: twMsg });
+  }
+
   gateway.challenge = () => ({ error: 'SOMETHING_NEW', status: 400, message: '新的错误' });
   const other = widget({ lang: 'en' });
   await assert.rejects(other.verify(), { code: 'SOMETHING_NEW', message: '新的错误' });

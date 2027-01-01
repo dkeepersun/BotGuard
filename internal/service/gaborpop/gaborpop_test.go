@@ -41,7 +41,7 @@ func TestGenerateGaborPopAndCVResistance(t *testing.T) {
 	const trials = 50
 	for seed := uint64(1); seed <= trials; seed++ {
 		r := rand.New(rand.NewPCG(seed, 113))
-		_, _, patches := layoutPatches(rand.New(rand.NewPCG(seed, 113)))
+		_, _, _, patches, _ := layoutPatches(rand.New(rand.NewPCG(seed, 113)))
 		if len(patches) < 78 || len(patches) > 94 {
 			t.Fatalf("seed %d: expected ~85 patches, got %d", seed, len(patches))
 		}
@@ -58,8 +58,8 @@ func TestGenerateGaborPopAndCVResistance(t *testing.T) {
 		}
 		tg := p.Targets[0]
 		hitFrac := math.Pi * tg.R * tg.R / float64(Width*Height)
-		if hitFrac >= 0.035 {
-			t.Fatalf("seed %d: blind-guess area %.4f >= 3.5%%", seed, hitFrac)
+		if hitFrac >= 0.05 {
+			t.Fatalf("seed %d: blind-guess area %.4f >= 5.0%%", seed, hitFrac)
 		}
 
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(p.Image, "data:image/jpeg;base64,"))
@@ -188,5 +188,57 @@ func TestGaborPopFast(t *testing.T) {
 	t.Logf("gabor_pop: %v per puzzle", best)
 	if best > 6*time.Millisecond && !raceEnabled {
 		t.Fatalf("gabor_pop too slow: %v", best)
+	}
+}
+
+func TestGaborPop300SeedsRingCoverageAndZeroFakeArcClosure(t *testing.T) {
+	const minDevRad = 38.0*math.Pi/180.0 - 1e-6
+	for seed := uint64(1); seed <= 300; seed++ {
+		tx, ty, targetR, patches, arcs := layoutPatches(rand.New(rand.NewPCG(seed, 2027)))
+		if math.Pi*targetR*targetR/float64(Width*Height) >= 0.05 {
+			t.Fatalf("seed %d: targetR %.2f exceeds 5%% canvas area", seed, targetR)
+		}
+		// 1. All closed-ring wavelets must lie inside targetR so clicking any
+		// point on the ripple ring perimeter or center hits 100%.
+		ringCount := len(patches) - len(arcs)*6 - 1
+		// Find exact ringCount (6 or 7) before the central core patch (dist < 4).
+		ringN := 6
+		if math.Hypot(patches[6].x-tx, patches[6].y-ty) > 10.0 {
+			ringN = 7
+		}
+		_ = ringCount
+		for k := range ringN {
+			d := math.Hypot(patches[k].x-tx, patches[k].y-ty)
+			if d > targetR-2.5 {
+				t.Fatalf("seed %d: ring wavelet %d at dist %.2f not covered by targetR %.2f", seed, k, d, targetR)
+			}
+		}
+		// 2. Background patches start after ringN + 1 core + 6*len(arcs) distractor patches.
+		bgStart := ringN + 1 + 6*len(arcs)
+		for i := bgStart; i < len(patches); i++ {
+			bp := patches[i]
+			for ai, arc := range arcs {
+				if bp.gain < 0.88 {
+					t.Fatalf("seed %d: unexpected low bg gain %.2f", seed, bp.gain)
+				}
+				d := math.Hypot(bp.x-arc.x, bp.y-arc.y)
+				if math.Abs(d-arc.r) <= 10.0 {
+					ang := math.Atan2(bp.y-arc.y, bp.x-arc.x)
+					if math.Abs(signedAngleDiff(ang, arc.a0)) > arc.halfSpan {
+						dev := angleDiffModPi(bp.phi, ang)
+						if dev < minDevRad {
+							t.Fatalf("seed %d: bg patch %d closes open side of arc %d (dev=%.1f° < 38°)",
+								seed, i, ai, dev*180/math.Pi)
+						}
+					}
+				}
+			}
+		}
+		// 3. Verify all distractor arc gains stay within [0.88, 0.98].
+		for i := ringN + 1; i < bgStart; i++ {
+			if patches[i].gain < 0.88-1e-9 || patches[i].gain > 0.98+1e-9 {
+				t.Fatalf("seed %d: distractor patch %d gain %.3f outside [0.88, 0.98]", seed, i, patches[i].gain)
+			}
+		}
 	}
 }

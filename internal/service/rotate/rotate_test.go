@@ -81,8 +81,8 @@ func TestTurningByTheAnswerRestoresThePicture(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.Angle < 30 || p.Angle > 330 {
-			t.Fatalf("angle %f", p.Angle)
+		if p.Angle < 55 || p.Angle > 305 || p.AnswerX() < 42.7 {
+			t.Fatalf("angle %f answerX %f", p.Angle, p.AnswerX())
 		}
 		disc := decodePNG(t, p.Disc)
 		rawRight, right := mismatch(disc, full, p, p.Angle)

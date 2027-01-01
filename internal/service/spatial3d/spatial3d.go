@@ -13,6 +13,7 @@ import (
 	"image"
 	"math"
 	"math/rand/v2"
+	"unicode/utf8"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -339,21 +340,21 @@ func clausePhrase(c clause, solids []solid, lang string) string {
 		a := solids[c.anchor].label(lang)
 		switch lang {
 		case prompt.ZhTW:
-			return a + "上方"
+			return a + "頂上的物體"
 		case prompt.En:
 			return "object on top of " + a
 		default:
-			return a + "上方"
+			return a + "顶上的物体"
 		}
 	case qStackBase:
 		a := solids[c.anchor].label(lang)
 		switch lang {
 		case prompt.ZhTW:
-			return a + "底座"
+			return a + "下的底座"
 		case prompt.En:
 			return "base under " + a
 		default:
-			return a + "底座"
+			return a + "下的底座"
 		}
 	case qPointedByCone:
 		switch lang {
@@ -389,20 +390,24 @@ func buildPrompt(variant int, solids []solid, c0, c1 clause) prompt.Text {
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("点选%s→%s", p0CN, p1CN),
-			prompt.ZhTW: fmt.Sprintf("點選%s→%s", p0TW, p1TW),
+			prompt.ZhCN: fmt.Sprintf("选%s→%s", p0CN, p1CN),
+			prompt.ZhTW: fmt.Sprintf("選%s→%s", p0TW, p1TW),
 			prompt.En:   fmt.Sprintf("Select: %s -> %s", p0EN, p1EN),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("依次%s→%s", p0CN, p1CN),
-			prompt.ZhTW: fmt.Sprintf("依次%s→%s", p0TW, p1TW),
+			prompt.ZhCN: fmt.Sprintf("找%s→%s", p0CN, p1CN),
+			prompt.ZhTW: fmt.Sprintf("找%s→%s", p0TW, p1TW),
 			prompt.En:   fmt.Sprintf("Tap in order: %s -> %s", p0EN, p1EN),
 		}
 	default:
+		leadCN, leadTW := "点：", "點："
+		if utf8.RuneCountInString(p0CN)+utf8.RuneCountInString(p1CN) > 11 {
+			leadCN, leadTW = "点", "點"
+		}
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("点：%s→%s", p0CN, p1CN),
-			prompt.ZhTW: fmt.Sprintf("點：%s→%s", p0TW, p1TW),
+			prompt.ZhCN: fmt.Sprintf("%s%s→%s", leadCN, p0CN, p1CN),
+			prompt.ZhTW: fmt.Sprintf("%s%s→%s", leadTW, p0TW, p1TW),
 			prompt.En:   fmt.Sprintf("Click: %s -> %s", p0EN, p1EN),
 		}
 	}
@@ -707,8 +712,8 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		if math.Hypot(x0-x1, y0-y1) < 34 {
 			continue
 		}
-		r0 := math.Max(14, math.Min(22, math.Sqrt(float64(count[t0])/math.Pi)*1.15))
-		r1 := math.Max(14, math.Min(22, math.Sqrt(float64(count[t1])/math.Pi)*1.15))
+		r0 := math.Max(14, math.Min(24, math.Sqrt(float64(count[t0])/math.Pi)*1.15))
+		r1 := math.Max(14, math.Min(24, math.Sqrt(float64(count[t1])/math.Pi)*1.15))
 
 		imagegen.Finish(r, img)
 		url, err := imagegen.JPEG(r, img)

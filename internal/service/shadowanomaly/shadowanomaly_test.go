@@ -103,3 +103,29 @@ func TestShadowAnomalyFast(t *testing.T) {
 		t.Fatalf("shadow_anomaly too slow: %v", per)
 	}
 }
+
+func TestShadowAnomaly300SeedsVisibilityAndSidewaysProjection(t *testing.T) {
+	for seed := uint64(1); seed <= 300; seed++ {
+		p, uniqueFakePx, err := generateWithStats(rand.New(rand.NewPCG(seed, 2027)), imagegen.Source{})
+		if err != nil {
+			t.Fatalf("seed %d: Generate failed: %v", seed, err)
+		}
+		if uniqueFakePx < 115 {
+			t.Fatalf("seed %d: uniqueFakePx=%d < 115 (fake shadow occluded or hidden)", seed, uniqueFakePx)
+		}
+		if p.Targets[0].R < 16 || p.Targets[0].R > 25 {
+			t.Fatalf("seed %d: unexpected target radius %.2f", seed, p.Targets[0].R)
+		}
+
+		sunPos := vec3{2.1, 2.1, 1.4}
+		if solids, ok := buildScene(rand.New(rand.NewPCG(seed, 4099)), sunPos); ok {
+			castX, castZ := -solids[0].shadDir.x, -solids[0].shadDir.z
+			vx, vz := solids[0].center.x-cameraEye.x, solids[0].center.z-cameraEye.z
+			cosView := (castX*vx + castZ*vz) / (math.Hypot(castX, castZ) * math.Hypot(vx, vz))
+			angDeg := math.Acos(math.Max(-1, math.Min(1, cosView))) * 180 / math.Pi
+			if angDeg < 33.9 {
+				t.Fatalf("seed %d: fake shadow horizontal angle from camera sightline %.2f° < 34°", seed, angDeg)
+			}
+		}
+	}
+}

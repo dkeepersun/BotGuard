@@ -417,7 +417,7 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 	if sdkW.Code != 200 || sdkW.Header().Get("Cache-Control") != "public, max-age=300" {
 		t.Fatalf("signals.js: %d %v", sdkW.Code, sdkW.Header())
 	}
-	re := regexp.MustCompile(`const SEAL_CONFIG = \{"bucket":"(\d+)","key":"([0-9a-f]{64})"\};`)
+	re := regexp.MustCompile(`const SEAL_CONFIG = \{"bucket":"(\d+)","key":"([0-9a-f]{64})","ts":(\d+)\};`)
 	m := re.FindStringSubmatch(sdkW.Body.String())
 	if m == nil {
 		t.Fatalf("SEAL_CONFIG not injected in /sdk/v1/signals.js")

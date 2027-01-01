@@ -63,9 +63,11 @@ const (
 	// apps: many addresses from one network cost like one.
 	dimChallengePrefix = "challengeprefix"
 
-	// minHumanSolve is the least time between issuing an image challenge and
-	// its answer that a person needs to see the picture and act on it.
-	minHumanSolve = 800 * time.Millisecond
+	// minHumanSolve is the least time between issuing a multi-step image challenge
+	// and its answer that a person needs to see the picture and act on it.
+	// 1-Tap intuition challenges (targets == 1) use a faster 500 ms floor.
+	minHumanSolve       = 800 * time.Millisecond
+	minOneTapHumanSolve = 500 * time.Millisecond
 	// maxClickPathPoints bounds downsampled pointer path samples on click/grid answers.
 	maxClickPathPoints = 200
 )
@@ -238,18 +240,19 @@ type ClickRender struct {
 }
 
 type IssueOutput struct {
-	Kind        string        `json:"kind"`
-	Challenge   string        `json:"challenge"`
-	ChallengeID string        `json:"challenge_id"`
-	Algorithm   string        `json:"algorithm"`
-	Params      pow.Params    `json:"params"`
-	ExpiresAt   int64         `json:"expires_at"`
-	Slider      *SliderRender `json:"slider,omitempty"`
-	Orbit       *OrbitRender  `json:"orbit,omitempty"`
-	Click       *ClickRender  `json:"click,omitempty"`
-	Rotate      *RotateRender `json:"rotate,omitempty"`
-	Jigsaw      *JigsawRender `json:"jigsaw,omitempty"`
-	Grid        *GridRender   `json:"grid,omitempty"`
+	Kind              string        `json:"kind"`
+	Challenge         string        `json:"challenge"`
+	ChallengeID       string        `json:"challenge_id"`
+	Algorithm         string        `json:"algorithm"`
+	Params            pow.Params    `json:"params"`
+	ExpiresAt         int64         `json:"expires_at"`
+	FallbackAvailable *bool         `json:"fallback_available,omitempty"`
+	Slider            *SliderRender `json:"slider,omitempty"`
+	Orbit             *OrbitRender  `json:"orbit,omitempty"`
+	Click             *ClickRender  `json:"click,omitempty"`
+	Rotate            *RotateRender `json:"rotate,omitempty"`
+	Jigsaw            *JigsawRender `json:"jigsaw,omitempty"`
+	Grid              *GridRender   `json:"grid,omitempty"`
 }
 
 // GridRender is a select-the-cells picture: the cells split the image
@@ -591,11 +594,6 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		}
 		near = near || n*5 >= int64(quota)*4
 	}
-	if in.Fallback {
-		if err := g.limit(ctx, dimFallback, ipBucket, g.Settings.FallbackPerIPPerMinute); err != nil {
-			return nil, g.cachedOrigin(in.AppKey, origin), err
-		}
-	}
 	if !domain.ValidAppKey(in.AppKey) || !domain.ValidAction(in.Action) {
 		return nil, "", errx.InvalidRequest("app_key 或 action 格式错误")
 	}
@@ -798,6 +796,11 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 			factor = max(factor, g.Settings.HighDifficultyFactor)
 		}
 	}
+	if kind == domain.KindFallback {
+		if err := g.limit(ctx, dimFallback, ipBucket, g.Settings.FallbackPerIPPerMinute); err != nil {
+			return nil, origin, err
+		}
+	}
 	var puzzle any
 	degraded := false
 	if domain.ValidInteractiveKind(kind) {
@@ -894,6 +897,10 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		Algorithm:   alg,
 		Params:      params,
 		ExpiresAt:   now.Add(g.Settings.ChallengeTTL).Unix(),
+	}
+	if domain.ValidInteractiveKind(kind) && (secLevel == domain.SecurityFortress || level == risk.LevelHigh) {
+		noFallback := false
+		out.FallbackAvailable = &noFallback
 	}
 	populateRender(out, &state, puzzle, lang)
 	private, err := json.Marshal(state)
@@ -1275,13 +1282,19 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		input = risk.NormalizePointer(in.Signals.PointerType)
 	}
 	secLevel := domain.NormalizeSecurityLevel(policy.SecurityLevel)
-	// Touch and pen relax the mouse-only checks, so the claim counts only when
-	// the widget was activated with touch or pen as well.
+	// Touch and pen relax the mouse-only checks; when the widget was activated
+	// with mouse on a 2-in-1 laptop, record POINTER_MISMATCH (+15) and require
+	// mouse wobble on drags while still allowing touch tap answers (without
+	// hover moves_between) under strictTouch on click/grid challenges.
+	pointerMismatch := false
 	var observed []string
 	if (input == risk.PointerTouch || input == risk.PointerPen) && state.Pointer != "" &&
 		state.Pointer != risk.PointerTouch && state.Pointer != risk.PointerPen {
-		input = risk.PointerMouse
+		pointerMismatch = true
 		observed = append(observed, risk.ReasonPointerMismatch)
+		if !(isClick || isGrid) {
+			input = risk.PointerMouse
+		}
 	}
 	// An automatic start did not say how the person would answer, so the
 	// check the risk rules make at issue is made up for here.
@@ -1320,14 +1333,14 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		}
 	}
 
-	strictTouch := state.Score >= riskMed || secLevel != domain.SecurityStandard
+	strictTouch := pointerMismatch || state.Score >= riskMed || secLevel != domain.SecurityStandard
 	if isClick {
 		// Click kinds cannot be answered from the keyboard; hold such a
 		// claim to the mouse rules.
 		if input == risk.PointerKeyboard {
 			input = risk.PointerMouse
 		}
-		if reason := click.CheckWithSlack(state.Targets, in.Answer.Clicks, in.Answer.MovesBetween, input, strictTouch); reason != "" {
+		if reason := click.CheckRound(state.Targets, in.Answer.Clicks, in.Answer.MovesBetween, input, strictTouch, state.Round); reason != "" {
 			logx.WithContext(ctx).Infof("%s rejected: %s (app %d, %s)", p.Kind, reason, app.ID, input)
 			return nil, origin, fail(errx.ErrAnswerInvalid)
 		}
@@ -1364,7 +1377,8 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	uaChanged := state.UAHash != "" && shortEnvDigest("ua", risk.CleanUA(in.HeaderUA)) != state.UAHash
 	tlsChanged := state.TLSHash != "" && shortEnvDigest("tls", strings.TrimSpace(in.TLSFingerprint)) != state.TLSHash
 	chChanged := state.CHHash != "" && shortEnvDigest("ch", cleanClientHints(in.SecCHUA, in.SecCHUAPlatform, in.SecCHUAMobile)) != state.CHHash
-	sealStripped := state.Sealed && !sealedOK
+	sealDowngraded := state.SealVer >= 2 && strings.HasPrefix(in.SignalsSealed, "v1.")
+	sealStripped := state.Sealed && (in.SignalsSealed == "" || sealDowngraded)
 	if uaChanged || tlsChanged || chChanged || sealStripped {
 		markAnomaly(risk.ReasonSessionMismatch)
 	}
@@ -1391,14 +1405,11 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		final = final.Add(risk.Assessment{Score: risk.Weights[risk.ReasonUntrustedEvent], Reasons: []string{risk.ReasonUntrustedEvent}})
 		solveAnomalies = append(solveAnomalies, risk.ReasonUntrustedEvent)
 	}
-	if slices.Contains(observed, risk.ReasonPointerMismatch) {
-		solveAnomalies = append(solveAnomalies, risk.ReasonPointerMismatch)
-	}
 	interactive := domain.DragKind(p.Kind) || isClick || isJigsaw || isGrid
 	if domain.DragKind(p.Kind) && input == risk.PointerKeyboard {
 		final = final.Add(risk.Assessment{Score: risk.Weights[risk.ReasonKeyboardInput], Reasons: []string{risk.ReasonKeyboardInput}})
 	}
-	if interactive && input == risk.PointerTouch {
+	if interactive && input == risk.PointerTouch && !pointerMismatch {
 		observed = append(observed, risk.ReasonTouchInput)
 	}
 	// Keyboard drags move in fixed steps; only pointer paths are judged.
@@ -1442,7 +1453,11 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		}
 	}
 	// A negative gap is clock skew between replicas, not a fast answer.
-	if elapsed := now.UnixMilli() - state.IssuedMs; interactive && state.IssuedMs > 0 && elapsed >= 0 && elapsed < minHumanSolve.Milliseconds() {
+	minSolveMs := minHumanSolve.Milliseconds()
+	if isClick && len(state.Targets) == 1 {
+		minSolveMs = minOneTapHumanSolve.Milliseconds()
+	}
+	if elapsed := now.UnixMilli() - state.IssuedMs; interactive && state.IssuedMs > 0 && elapsed >= 0 && elapsed < minSolveMs {
 		markAnomaly(risk.ReasonSolveTooFast)
 	}
 	for _, r := range observed {
@@ -1652,6 +1667,11 @@ func (g *Gateway) issueStepUpRound2(ctx context.Context, app *domain.App, action
 		Algorithm:   pow.AlgSHA256Target,
 		Params:      params,
 		ExpiresAt:   now.Add(g.Settings.ChallengeTTL).Unix(),
+	}
+	_, riskHigh := g.riskThresholds(app)
+	if domain.NormalizeSecurityLevel(policy.SecurityLevel) == domain.SecurityFortress || final.Score >= riskHigh {
+		noFallback := false
+		out.FallbackAvailable = &noFallback
 	}
 	populateRender(out, &nextState, puzzle, lang)
 	private, err := json.Marshal(nextState)

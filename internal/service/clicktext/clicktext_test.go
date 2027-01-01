@@ -203,7 +203,7 @@ func TestGenerateOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
-		if len(p.Targets) != 4 || strings.Contains(p.Prompt, target) || !strings.Contains(p.Prompt, "_") || utf8.RuneCountInString(p.Prompt) > 11 {
+		if len(p.Targets) != 4 || strings.Contains(p.Prompt, target) || strings.Count(p.Prompt, "_") != 1 || utf8.RuneCountInString(p.Prompt) > 11 {
 			t.Fatalf("seed %d: targets=%d prompt=%q target=%q", seed, len(p.Targets), p.Prompt, target)
 		}
 		for _, lang := range prompt.Langs {
@@ -234,9 +234,17 @@ func TestGenerateOrder(t *testing.T) {
 		}
 
 		// Unambiguity guarantee: no other idiom in Idioms can be completely
-		// formed from the displayed 5-6 characters.
+		// formed from the displayed 5-6 characters, and no decoy fills any blank
+		// of target to form another idiom.
 		if completesOtherIdiom(target, displayed) {
 			t.Fatalf("seed %d: displayed runes %q for target %q complete a second idiom", seed, string(displayed), target)
+		}
+		for _, decoy := range displayed[4:] {
+			for bIdx := range 4 {
+				if fillsBlankInOtherIdiom(target, bIdx, decoy) {
+					t.Fatalf("seed %d: decoy %q fills blank %d of %q to form another idiom", seed, decoy, bIdx, target)
+				}
+			}
 		}
 
 		// Check whether at least one decoy comes from an overlapping idiom.

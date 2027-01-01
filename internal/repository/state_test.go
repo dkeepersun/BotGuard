@@ -155,6 +155,27 @@ func TestFailureCounter(t *testing.T) {
 	}
 }
 
+func TestGrindingCounterFixedWindow(t *testing.T) {
+	mr := miniredis.RunT(t)
+	s := NewState(redis.New(mr.Addr(), redis.WithIdentity()))
+	ctx := context.Background()
+	if n, err := s.IncrGrinding(ctx, 7, "b1", 10*time.Minute); err != nil || n != 1 {
+		t.Fatalf("first incr: %d %v", n, err)
+	}
+	mr.FastForward(4 * time.Minute)
+	if n, err := s.IncrGrinding(ctx, 7, "b1", 10*time.Minute); err != nil || n != 2 {
+		t.Fatalf("second incr: %d %v", n, err)
+	}
+	// Fixed window: second increment after 4m must leave 6m remaining, never reset to 10m.
+	if ttl := mr.TTL("bg:{7}:grind:b1"); ttl != 6*time.Minute {
+		t.Fatalf("expected fixed-window TTL 6m, got %s", ttl)
+	}
+	mr.FastForward(6*time.Minute + time.Second)
+	if n, err := s.GrindingCount(ctx, 7, "b1"); err != nil || n != 0 {
+		t.Fatalf("expected expired fixed window count 0, got %d %v", n, err)
+	}
+}
+
 // The verify script must match origin patterns exactly as domain.OriginMatches
 // does, which the gateway uses on issue and solve.
 func TestConsumeMatchesOriginPatternsLikeDomain(t *testing.T) {

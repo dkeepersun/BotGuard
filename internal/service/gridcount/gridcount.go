@@ -66,11 +66,11 @@ var shapes = []struct {
 	{"三角", func(x, y float64) bool {
 		return imagegen.InPolygon(x, y, triPts)
 	}, math.Pi},
-	{"方块", func(x, y float64) bool { return math.Abs(x) <= 0.8 && math.Abs(y) <= 0.8 }, 0.25},
+	{"方块", func(x, y float64) bool { return math.Abs(x) <= 0.8 && math.Abs(y) <= 0.8 }, 0.18},
 	{"星", star, math.Pi},
 	{"十字", func(x, y float64) bool {
 		return math.Abs(x) <= 0.32 && math.Abs(y) <= 1 || math.Abs(y) <= 0.32 && math.Abs(x) <= 1
-	}, math.Pi / 4},
+	}, 0.18},
 }
 
 func star(x, y float64) bool {
@@ -197,7 +197,7 @@ func generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, [][]item, error) 
 		white := color.RGBA{255, 255, 255, 255}
 		for y := 0; y < Height; y++ {
 			for x := 0; x < Width; x++ {
-				imagegen.Blend(bg, x, y, white, 0.42)
+				imagegen.Blend(bg, x, y, white, 0.55)
 			}
 		}
 		imagegen.Clutter(r, bg, false)

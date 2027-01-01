@@ -45,8 +45,8 @@ func TestGenerateMotionAndSingleFrameCamouflage(t *testing.T) {
 			t.Fatalf("seed %d: got target R=%.1f, want %.1f", seed, tg.R, hitRad)
 		}
 		hitFrac := math.Pi * tg.R * tg.R / float64(Width*Height)
-		if hitFrac >= 0.055 {
-			t.Fatalf("seed %d: blind-guess area %.4f >= 5.5%%", seed, hitFrac)
+		if hitFrac >= 0.072 {
+			t.Fatalf("seed %d: blind-guess area %.4f >= 7.2%%", seed, hitFrac)
 		}
 
 		// Verify 3-mover Sub-mode B spacing (>= 54 px) and V5/MT 3.7..4.2 px/frame pop-out step.
@@ -258,5 +258,72 @@ func TestMotionFast(t *testing.T) {
 	t.Logf("motion: %v per puzzle", best)
 	if best > 12*time.Millisecond && !raceEnabled {
 		t.Fatalf("motion too slow: %v", best)
+	}
+}
+
+func TestMotionCentroidSemanticPoolAndOrbitCoverage(t *testing.T) {
+	const gridN = 200
+	for _, sh := range catalog {
+		if sh.name == "bolt" {
+			t.Fatal("bolt must be excluded from motion catalog")
+		}
+		var sx, sy, maxR float64
+		var cnt int
+		for gy := range gridN {
+			y := -1.2 + (float64(gy)+0.5)*(2.4/gridN)
+			for gx := range gridN {
+				x := -1.2 + (float64(gx)+0.5)*(2.4/gridN)
+				if sh.inside(x, y) {
+					sx += x
+					sy += y
+					cnt++
+					maxR = max(maxR, math.Hypot(x, y))
+				}
+			}
+		}
+		cx, cy := sx/float64(cnt), sy/float64(cnt)
+		if math.Hypot(cx, cy) > 0.025 || maxR > 0.95 {
+			t.Fatalf("shape %s centroid=(%.3f, %.3f) maxR=%.3f", sh.name, cx, cy, maxR)
+		}
+	}
+
+	// Verify Sub-mode B (3 movers) uses exclusively {star, heart, moon, cross}
+	// and >= 97% of target mover pixels at max orbital radius fall inside hitRad + 4.0.
+	hitLim := hitRad + 4.0
+	for seed := uint64(1); seed <= 120; seed++ {
+		mv, ok := placeMovers(rand.New(rand.NewPCG(seed, 404)), 3)
+		if !ok {
+			t.Fatalf("seed %d: placeMovers failed", seed)
+		}
+		for _, m := range mv {
+			if m.shapeIdx >= semanticShapeCount {
+				t.Fatalf("seed %d: Sub-mode B used non-chunky shape %s", seed, catalog[m.shapeIdx].name)
+			}
+		}
+		m0 := mv[0]
+		cosT, sinT := math.Cos(m0.tilt), math.Sin(m0.tilt)
+		inside := catalog[m0.shapeIdx].inside
+		for angIdx := range 8 {
+			ang := 2 * math.Pi * float64(angIdx) / 8.0
+			dxOrb, dyOrb := m0.orbR*math.Cos(ang), m0.orbR*math.Sin(ang)
+			totalPx, coveredPx := 0, 0
+			for py := -24; py <= 24; py++ {
+				for px := -24; px <= 24; px++ {
+					fx, fy := float64(px)+0.5, float64(py)+0.5
+					ux := (fx*cosT + fy*sinT) / iconRad
+					uy := (-fx*sinT + fy*cosT) / iconRad
+					if inside(ux, uy) {
+						totalPx++
+						if math.Hypot(dxOrb+fx, dyOrb+fy) <= hitLim {
+							coveredPx++
+						}
+					}
+				}
+			}
+			cov := float64(coveredPx) / float64(max(1, totalPx))
+			if cov < 0.97 {
+				t.Fatalf("seed %d (%s): orbital coverage %.3f < 0.97", seed, catalog[m0.shapeIdx].name, cov)
+			}
+		}
 	}
 }

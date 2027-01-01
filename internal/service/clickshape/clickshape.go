@@ -128,7 +128,11 @@ func plan(r *rand.Rand) []object {
 	}
 	objs := make([]object, len(kinds))
 	for i, k := range kinds {
-		objs[i] = object{kind: k, color: pick(r, palette), big: r.IntN(2) == 0, rot: r.Float64() * 2 * math.Pi}
+		rot := r.Float64() * 2 * math.Pi
+		if k == dice {
+			rot = (r.Float64()*2 - 1) * (15.0 * math.Pi / 180.0)
+		}
+		objs[i] = object{kind: k, color: pick(r, palette), big: r.IntN(2) == 0, rot: rot}
 		if k == dice {
 			objs[i].dots = 1 + r.IntN(4)
 		}
@@ -141,14 +145,14 @@ func plan(r *rand.Rand) []object {
 func place(r *rand.Rand, objs []object) bool {
 	var placed []click.Target
 	for i := range objs {
-		radius := 13 + r.Float64()*3
+		radius := 11.8 + r.Float64()*1.5
 		if objs[i].big {
-			radius = 21 + r.Float64()*4
+			radius = 22.2 + r.Float64()*2.6
 		}
 		if objs[i].kind == dice {
 			// Dice carry no size description, and their pips must stay
 			// countable on a phone: always draw them large.
-			radius = 20 + r.Float64()*4
+			radius = 20.5 + r.Float64()*3.5
 		}
 		ok := false
 		for try := 0; try < 200; try++ {
@@ -233,7 +237,9 @@ func draw(img *image.RGBA, o object) {
 			return dx*dx+dy*dy <= ir2
 		})
 	case dice:
-		// A square inscribed in the bounding circle, with white pips.
+		// A square inscribed in the bounding circle, with high-contrast pips:
+		// bright dice faces (e.g. yellow) use deep charcoal pips (WCAG > 10:1),
+		// while darker faces use crisp white pips ringed by a 1.2 px charcoal rim.
 		sq := o
 		sq.rot = o.rot + math.Pi/4
 		poly(func(s float64) [][2]float64 { return regular(sq, 4, s) })
@@ -241,14 +247,30 @@ func draw(img *image.RGBA, o object) {
 		sin, cos := math.Sincos(o.rot)
 		pipR := math.Max(3, half*0.22)
 		pipR2 := pipR * pipR
+		ringR2 := (pipR + 1.2) * (pipR + 1.2)
+		charcoal := color.RGBA{18, 20, 26, 255}
+		brightFace := imagegen.Luma(o.color.c) >= 145
 		for _, p := range pips[o.dots] {
 			px, py := p[0]*half, p[1]*half
 			cx, cy := o.x+px*cos-py*sin, o.y+px*sin+py*cos
-			imagegen.FillShape(img, int(cx-pipR-1), int(cy-pipR-1), int(cx+pipR)+2, int(cy+pipR)+2, color.RGBA{255, 255, 255, 255}, 1,
-				func(x, y float64) bool {
-					dx, dy := x-cx, y-cy
-					return dx*dx+dy*dy <= pipR2
-				})
+			if brightFace {
+				imagegen.FillShape(img, int(cx-pipR-2), int(cy-pipR-2), int(cx+pipR)+3, int(cy+pipR)+3, charcoal, 1,
+					func(x, y float64) bool {
+						dx, dy := x-cx, y-cy
+						return dx*dx+dy*dy <= pipR2
+					})
+			} else {
+				imagegen.FillShape(img, int(cx-pipR-3), int(cy-pipR-3), int(cx+pipR)+4, int(cy+pipR)+4, charcoal, 0.92,
+					func(x, y float64) bool {
+						dx, dy := x-cx, y-cy
+						return dx*dx+dy*dy <= ringR2
+					})
+				imagegen.FillShape(img, int(cx-pipR-2), int(cy-pipR-2), int(cx+pipR)+3, int(cy+pipR)+3, color.RGBA{255, 255, 255, 255}, 1,
+					func(x, y float64) bool {
+						dx, dy := x-cx, y-cy
+						return dx*dx+dy*dy <= pipR2
+					})
+			}
 		}
 	}
 }

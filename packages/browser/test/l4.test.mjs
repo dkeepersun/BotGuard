@@ -394,3 +394,74 @@ test('slider_orbit shows decoy-aware instructions, wrongOrbit rejection hint, ig
   assert.equal(await pending, 'tok_orbit_ok');
   assert.equal(solutions()[1].body.answer.x, 280);
 });
+
+test('fallback_available: false hides the fallback button in fortress/high-risk mode and restores it when available', async () => {
+  const original = gateway.challenge;
+  gateway.challenge = () => ({ ...original(), kind: 'slider', fallback_available: false });
+  const el = widget();
+  el.verify().catch(() => {});
+  await flush();
+  assert.equal($(el, '.fallback').hidden, true, 'fortress challenge hides ineffective fallback button');
+
+  gateway.challenge = () => ({ ...original(), kind: 'slider' });
+  el.reset();
+  el.verify().catch(() => {});
+  await flush();
+  assert.equal($(el, '.fallback').hidden, false, 'normal challenge shows fallback button');
+});
+
+test('sealed widget sends both signals_sealed (clock-offset corrected) and plaintext signals fallback on issue and solve', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const legacyCode = await readFile(new URL('../dist/botguard.legacy.js', import.meta.url), 'utf8');
+  const serverRenderTs = 1798800000;
+  const cfg = { bucket: '499666', key: '33'.repeat(32), ts: serverRenderTs };
+  const realNow = Date.now;
+  let fakeNowMs = (serverRenderTs - 3600) * 1000; // client clock 1 hour behind server
+  Date.now = () => fakeNowMs;
+  try {
+    const injected = legacyCode
+      .replace('var SEAL_CONFIG = null;', `var SEAL_CONFIG = ${JSON.stringify(cfg)};`)
+      .replaceAll("'botguard-widget'", "'botguard-widget-sealed'")
+      .replaceAll('"botguard-widget"', '"botguard-widget-sealed"');
+    await import(`data:text/javascript;base64,${Buffer.from(injected, 'utf8').toString('base64')}`);
+
+    gateway.challenge = () => ({
+      kind: 'gabor_pop',
+      challenge_id: 'c_seal_both',
+      challenge: 'sig_seal_both',
+      algorithm: 'sha256-target-v1',
+      params: { puzzles: 1, target: 'f'.repeat(64) },
+      expires_at: serverRenderTs + 120,
+      click: { width: 320, height: 200, image: 'data:,', prompt: '点波纹圆圈中心', targets: 1 },
+    });
+    gateway.solution = () => ({ token: 'tok_sealed_fallback', expires_at: serverRenderTs + 120, expires_in: 120 });
+
+    const el = document.createElement('botguard-widget-sealed');
+    el.setAttribute('endpoint', 'https://gw.example');
+    el.setAttribute('app-key', 'app_test');
+    el.setAttribute('action', 'login');
+    document.body.appendChild(el);
+
+    fakeNowMs += 120 * 1000; // 2 minutes after page load
+    const pending = el.verify();
+    await flush();
+
+    const issueBody = gateway.calls.find((c) => c.url.endsWith('/v1/challenges')).body;
+    assert.equal(typeof issueBody.signals, 'object', 'issue must keep plaintext signals fallback');
+    assert.match(issueBody.signals_sealed, new RegExp(`^v2\\.499666\\.${serverRenderTs + 120}\\.`));
+
+    const stage = $(el, '.cstage');
+    const t0 = performance.now();
+    pointer(stage, 'pointerdown', 140, 90, t0 + 600);
+    pointer(stage, 'pointerup', 140, 90, t0 + 660);
+    tick(300);
+    await solveAll();
+
+    assert.equal(await pending, 'tok_sealed_fallback');
+    const solveBody = solutions().at(-1).body;
+    assert.equal(solveBody.signals.pointer_type, 'touch', 'solve must keep plaintext signals fallback with touch pointer_type');
+    assert.match(solveBody.signals_sealed, new RegExp(`^v2\\.499666\\.${serverRenderTs + 120}\\.`));
+  } finally {
+    Date.now = realNow;
+  }
+});

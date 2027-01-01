@@ -32,7 +32,7 @@ const (
 	Height     = 200
 	PromptSize = 52
 	giantRad   = 34.5 // ~69 px diameter solid giant target silhouette
-	hitRad     = 29.5 // π·29.5² / (320·200) = 4.27% (< 5.5% blind-guess area)
+	hitRad     = 33.5 // covers stretched giant silhouette envelope including asymmetric shapes
 )
 
 type shapeDef struct {
@@ -169,6 +169,63 @@ var catalog = []shapeDef{
 			{-0.34, 0.34}, {-0.90, 0.34}, {-0.90, -0.34}, {-0.34, -0.34}, {-0.34, -0.90},
 		}},
 	},
+}
+
+var shapeNormArea []float64
+
+func init() {
+	shapeNormArea = make([]float64, len(catalog))
+	const gridN = 240
+	const span = 3.0
+	for i := range catalog {
+		raw := catalog[i].inside
+		var sx, sy float64
+		var cnt int
+		for gy := range gridN {
+			y := -1.5 + (float64(gy)+0.5)*(span/gridN)
+			for gx := range gridN {
+				x := -1.5 + (float64(gx)+0.5)*(span/gridN)
+				if raw(x, y) {
+					sx += x
+					sy += y
+					cnt++
+				}
+			}
+		}
+		if cnt == 0 {
+			continue
+		}
+		cx, cy := sx/float64(cnt), sy/float64(cnt)
+		maxR := 0.0
+		for gy := range gridN {
+			y := -1.5 + (float64(gy)+0.5)*(span/gridN)
+			for gx := range gridN {
+				x := -1.5 + (float64(gx)+0.5)*(span/gridN)
+				if raw(x, y) {
+					if d := math.Hypot(x-cx, y-cy); d > maxR {
+						maxR = d
+					}
+				}
+			}
+		}
+		scale := maxR / 0.92
+		if scale <= 0 {
+			scale = 1.0
+		}
+		shapeNormArea[i] = (float64(cnt) * (span / gridN) * (span / gridN)) / (scale * scale)
+		catalog[i].inside = func(ux, uy float64) bool {
+			return raw(cx+ux*scale, cy+uy*scale)
+		}
+		newWire := make([][][2]float64, len(catalog[i].wire))
+		for si, stroke := range catalog[i].wire {
+			ns := make([][2]float64, len(stroke))
+			for pi, pt := range stroke {
+				ns[pi] = [2]float64{(pt[0] - cx) / scale, (pt[1] - cy) / scale}
+			}
+			newWire[si] = ns
+		}
+		catalog[i].wire = newWire
+	}
 }
 
 // boxBlur3 runs 3 separable horizontal + vertical sliding-window box-blur passes
@@ -309,16 +366,14 @@ func antiCorrelationTilt(r *rand.Rand, shapeIdx int) float64 {
 }
 
 // shapeFillGain normalizes opponent-chroma mass across slender vs bulky shapes
-// so blind 41×41 |R-B| integration never singles out bulky target silhouettes.
+// using exact normalized area so blind 41×41 |R-B| integration never singles out
+// bulky target silhouettes.
 func shapeFillGain(shapeIdx int) float64 {
-	switch catalog[shapeIdx].name {
-	case "bolt", "moon":
-		return 1.24
-	case "arrow", "star", "cross", "house":
-		return 1.12
-	default:
-		return 0.96
+	area := shapeNormArea[shapeIdx]
+	if area <= 0.1 {
+		return 1.35
 	}
+	return math.Max(1.14, math.Min(1.85, 1.34/area))
 }
 
 func stampGiantMask(dstL, dstBY []float64, cx, cy, rad, tilt, stretch, gradAng, wL, wBY, slope float64, shapeIdx int) {
@@ -435,7 +490,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		if d == 2 {
 			pSign = pol0
 		}
-		dRad := 27.5 + r.Float64()*2.0
+		dRad := 25.0 + r.Float64()*2.5
 		dTilt := (r.Float64()*2 - 1) * 0.26
 		dWeight := 0.95 + r.Float64()*0.11
 		byGain := shapeFillGain(dShape) * 1.25

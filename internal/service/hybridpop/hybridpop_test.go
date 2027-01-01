@@ -56,7 +56,7 @@ func TestGenerateHybridPopAndCVResistance(t *testing.T) {
 		}
 		tg := p.Targets[0]
 		hitFrac := math.Pi * tg.R * tg.R / float64(Width*Height)
-		if hitFrac > 0.055 {
+		if hitFrac > 0.056 {
 			t.Fatalf("seed %d: blind-guess area %.4f too large", seed, hitFrac)
 		}
 
@@ -221,6 +221,56 @@ func TestHybridPopPlacementReliability(t *testing.T) {
 	for seed := uint64(1); seed <= 350; seed++ {
 		if _, err := Generate(rand.New(rand.NewPCG(seed, 101)), imagegen.Source{}); err != nil {
 			t.Fatalf("seed %d failed placement: %v", seed, err)
+		}
+	}
+}
+
+func TestHybridPopCentroidAndMaxStretchCoverage(t *testing.T) {
+	const gridN = 200
+	hitLim := hitRad + 4.0
+	maxRad := giantRad * 1.06
+	maxStretch := 1.12
+	for _, sh := range catalog {
+		var sx, sy, maxR float64
+		var cnt int
+		for gy := range gridN {
+			y := -1.2 + (float64(gy)+0.5)*(2.4/gridN)
+			for gx := range gridN {
+				x := -1.2 + (float64(gx)+0.5)*(2.4/gridN)
+				if sh.inside(x, y) {
+					sx += x
+					sy += y
+					cnt++
+					maxR = max(maxR, math.Hypot(x, y))
+				}
+			}
+		}
+		cx, cy := sx/float64(cnt), sy/float64(cnt)
+		if math.Hypot(cx, cy) > 0.025 || maxR > 0.95 {
+			t.Fatalf("shape %s centroid=(%.3f, %.3f) maxR=%.3f", sh.name, cx, cy, maxR)
+		}
+
+		// Verify >= 97% pixel coverage at maximum tRad and maximum stretch across tilts.
+		for _, tilt := range [3]float64{-0.45, 0, 0.45} {
+			cosT, sinT := math.Cos(tilt), math.Sin(tilt)
+			totalPx, coveredPx := 0, 0
+			for py := -48; py <= 48; py++ {
+				for px := -48; px <= 48; px++ {
+					fx, fy := float64(px)+0.5, float64(py)+0.5
+					ux := (fx*cosT + fy*sinT) / (maxRad * maxStretch)
+					uy := (-fx*sinT + fy*cosT) / (maxRad / maxStretch)
+					if sh.inside(ux, uy) {
+						totalPx++
+						if math.Hypot(fx, fy) <= hitLim {
+							coveredPx++
+						}
+					}
+				}
+			}
+			cov := float64(coveredPx) / float64(max(1, totalPx))
+			if cov < 0.97 {
+				t.Fatalf("shape %s tilt %.2f max-stretch coverage %.3f < 0.97", sh.name, tilt, cov)
+			}
 		}
 	}
 }

@@ -25,7 +25,11 @@ import (
 const (
 	Width  = 320
 	Height = 200
+
+	minUniqueFakeShadowPx = 115
 )
+
+var cameraEye = vec3{0, 2.90, -4.35}
 
 const (
 	shapeSphere = iota
@@ -331,7 +335,9 @@ func buildScene(r *rand.Rand, sunPos vec3) ([]solid, bool) {
 	}
 
 	// 2. Pick a uniformly random placed solid (not clipped against the very
-	// bottom edge) whose 135°..158° sunward shadow lands cleanly on open tabletop.
+	// bottom edge) whose 136°..178° sunward shadow projects sideways (>= 34°
+	// away from the camera->object horizontal sightline) onto open tabletop.
+	minCos34 := math.Cos(34.0 * math.Pi / 180.0)
 	for _, idx := range r.Perm(count) {
 		cand := solids[idx]
 		x, z, hh := cand.center.x, cand.center.z, cand.hh
@@ -339,52 +345,105 @@ func buildScene(r *rand.Rand, sunPos vec3) ([]solid, bool) {
 			continue
 		}
 		trueL := vNorm(vSub(sunPos, vec3{x, 0, z}))
-		turn := (142.0 + r.Float64()*36.0) * math.Pi / 180.0
-		if r.IntN(2) == 0 {
-			turn = -turn
-		}
-		ct, st := math.Cos(turn), math.Sin(turn)
-		rx := trueL.x*ct - trueL.z*st
-		rz := trueL.x*st + trueL.z*ct
-		shadL := vNorm(vec3{rx, trueL.y, rz})
-
-		tipX := x - (2*hh)*(shadL.x/shadL.y)
-		tipZ := z - (2*hh)*(shadL.z/shadL.y)
-		if math.Abs(tipX) > 2.42 || tipZ < -1.68 || tipZ > 1.58 {
+		vx, vz := x-cameraEye.x, z-cameraEye.z
+		vLen := math.Hypot(vx, vz)
+		if vLen < 1e-6 {
 			continue
 		}
-		midShadX := x - hh*(shadL.x/shadL.y)
-		midShadZ := z - hh*(shadL.z/shadL.y)
-		clearLobe := true
-		for j := range solids {
-			if j != idx && math.Hypot(solids[j].center.x-midShadX, solids[j].center.z-midShadZ) < 0.60 {
-				clearLobe = false
-				break
+
+		for attempt := range 18 {
+			turn := (136.0 + r.Float64()*42.0) * math.Pi / 180.0
+			if attempt%2 == 0 {
+				turn = -turn
 			}
-		}
-		if !clearLobe {
-			continue
-		}
+			ct, st := math.Cos(turn), math.Sin(turn)
+			rx := trueL.x*ct - trueL.z*st
+			rz := trueL.x*st + trueL.z*ct
+			shadL := vNorm(vec3{rx, trueL.y, rz})
 
-		maxReach := (2*hh + 0.1) / math.Max(0.25, shadL.y)
-		endX := x - shadL.x*maxReach
-		endZ := z - shadL.z*maxReach
-		pad := cand.boundR + 0.08
-		cand.shadDir = shadL
-		cand.sx0 = min(x, endX) - pad
-		cand.sx1 = max(x, endX) + pad
-		cand.sz0 = min(z, endZ) - pad
-		cand.sz1 = max(z, endZ) + pad
-		solids[idx] = cand
-		solids[0], solids[idx] = solids[idx], solids[0]
-		return solids, true
+			// Horizontal cast direction (-shadL.x, -shadL.z) must form >= 34°
+			// with horizontal sightline (vx, vz) so the fake shadow opens out
+			// sideways rather than hiding behind the solid's own body.
+			castX, castZ := -shadL.x, -shadL.z
+			castLen := math.Hypot(castX, castZ)
+			if castLen < 1e-6 || (castX*vx+castZ*vz)/(castLen*vLen) > minCos34 {
+				continue
+			}
+
+			tipX := x - (2*hh)*(shadL.x/shadL.y)
+			tipZ := z - (2*hh)*(shadL.z/shadL.y)
+			if math.Abs(tipX) > 2.42 || tipZ < -1.68 || tipZ > 1.58 {
+				continue
+			}
+			midShadX := x - hh*(shadL.x/shadL.y)
+			midShadZ := z - hh*(shadL.z/shadL.y)
+			clearLobe := true
+			for j := range solids {
+				if j != idx && math.Hypot(solids[j].center.x-midShadX, solids[j].center.z-midShadZ) < 0.62 {
+					clearLobe = false
+					break
+				}
+			}
+			if !clearLobe {
+				continue
+			}
+			// Pre-screen sample points along the fake shadow lobe for camera
+			// line-of-sight and true-shadow overlap before full ray-casting.
+			visibleSamples := 0
+			for sStep := 1; sStep <= 6; sStep++ {
+				frac := 0.22 + 0.78*float64(sStep)/6.0
+				sx := x - (2*hh*frac)*(shadL.x/shadL.y)
+				sz := z - (2*hh*frac)*(shadL.z/shadL.y)
+				sPt := vec3{sx, 0.003, sz}
+				camDir := vNorm(vSub(sPt, cameraEye))
+				camDist := math.Sqrt(vDot(vSub(sPt, cameraEye), vSub(sPt, cameraEye)))
+				blocked := false
+				for j := range solids {
+					if j == idx {
+						continue
+					}
+					if solids[j].hitsShadow(sPt) {
+						blocked = true
+						break
+					}
+					if hitT, _, _, hit := solids[j].intersect(cameraEye, camDir); hit && hitT < camDist {
+						blocked = true
+						break
+					}
+				}
+				if !blocked {
+					visibleSamples++
+				}
+			}
+			if visibleSamples < 3 {
+				continue
+			}
+
+			maxReach := (2*hh + 0.1) / math.Max(0.25, shadL.y)
+			endX := x - shadL.x*maxReach
+			endZ := z - shadL.z*maxReach
+			pad := cand.boundR + 0.08
+			cand.shadDir = shadL
+			cand.sx0 = min(x, endX) - pad
+			cand.sx1 = max(x, endX) + pad
+			cand.sz0 = min(z, endZ) - pad
+			cand.sz1 = max(z, endZ) + pad
+			solids[idx] = cand
+			solids[0], solids[idx] = solids[idx], solids[0]
+			return solids, true
+		}
 	}
 	return nil, false
 }
 
 // Generate renders a 320×200 3D shadow-anomaly puzzle (< 4 ms pure Go).
-func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
-	eye := vec3{0, 2.90, -4.35}
+func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
+	p, _, err := generateWithStats(r, src)
+	return p, err
+}
+
+func generateWithStats(r *rand.Rand, _ imagegen.Source) (click.Puzzle, int, error) {
+	eye := cameraEye
 	look := vec3{0, 0.35, 0.25}
 	fwd := vNorm(vSub(look, eye))
 	right := vNorm(vCross(vec3{0, 1, 0}, fwd))
@@ -406,7 +465,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		return sx, sy, zCam
 	}
 
-	for range 30 {
+	for range 80 {
 		sunSide := 1.0
 		if r.IntN(2) == 0 {
 			sunSide = -1.0
@@ -435,6 +494,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 		img := image.NewRGBA(image.Rect(0, 0, Width, Height))
 		var sumX, sumY [8]float64
 		var count [8]int
+		uniqueFakePx := 0
 		tableTint := 0.96 + r.Float64()*0.06
 
 		for py := range Height {
@@ -494,11 +554,19 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 					}
 					shadow := 1.0
 					sOrig := vec3{hp.x, 0.003, hp.z}
-					for idx := range solids {
+					fakeHit := solids[0].hitsShadow(sOrig)
+					otherHit := false
+					for idx := 1; idx < len(solids); idx++ {
 						if solids[idx].hitsShadow(sOrig) {
-							shadow = 0.43
+							otherHit = true
 							break
 						}
+					}
+					if fakeHit || otherHit {
+						shadow = 0.43
+					}
+					if fakeHit && !otherHit {
+						uniqueFakePx++
 					}
 					cr = base * shadow * 0.96
 					cg = base * shadow * 0.97
@@ -566,17 +634,17 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 				break
 			}
 		}
-		if !allVisible {
+		if !allVisible || uniqueFakePx < minUniqueFakeShadowPx {
 			continue
 		}
 
 		tx := sumX[0] / float64(count[0])
 		ty := sumY[0] / float64(count[0])
-		tr := math.Max(16, math.Min(23, math.Sqrt(float64(count[0])/math.Pi)*1.22))
+		tr := math.Max(16, math.Min(25, math.Sqrt(float64(count[0])/math.Pi)*1.22))
 
 		url, err := imagegen.JPEG(r, img)
 		if err != nil {
-			return click.Puzzle{}, err
+			return click.Puzzle{}, 0, err
 		}
 		pt := shadowPrompt(r.IntN(3))
 		return click.Puzzle{
@@ -586,7 +654,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			Width:   Width,
 			Height:  Height,
 			Targets: []click.Target{{X: tx, Y: ty, R: tr}},
-		}, nil
+		}, uniqueFakePx, nil
 	}
-	return click.Puzzle{}, fmt.Errorf("shadowanomaly: failed to construct unobstructed 3D scene")
+	return click.Puzzle{}, 0, fmt.Errorf("shadowanomaly: failed to construct unobstructed 3D scene")
 }

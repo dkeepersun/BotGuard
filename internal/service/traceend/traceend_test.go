@@ -51,3 +51,37 @@ func TestTraceEndFast(t *testing.T) {
 		t.Fatalf("trace_end too slow: %v", per)
 	}
 }
+
+func TestTraceEndCrossingBarClearanceAndHueSeparation(t *testing.T) {
+	for seed := uint64(1); seed <= 200; seed++ {
+		r := rand.New(rand.NewPCG(seed, 707))
+		br, ok := buildBraid(r)
+		if !ok {
+			t.Fatalf("seed %d: buildBraid failed", seed)
+		}
+		for _, cr := range br.crosses {
+			if math.Abs(cr.x-float64(br.barX)) < 24.0 {
+				t.Fatalf("seed %d: crossing at x=%.1f too close to barX=%d (< 24 px)", seed, cr.x, br.barX)
+			}
+		}
+		baseHue := r.Float64() * 360
+		var startHues, hueShifts [numRibbons]float64
+		permH := r.Perm(numRibbons)
+		for i := range numRibbons {
+			startHues[i] = math.Mod(baseHue+float64(permH[i])*90, 360)
+			hueShifts[i] = 60.0 + r.Float64()*22.0
+		}
+		for _, cr := range br.crosses {
+			u := (cr.x - xStart) / (xEnd - xStart)
+			hi := math.Mod(startHues[cr.i]+hueShifts[cr.i]*u+360, 360)
+			hj := math.Mod(startHues[cr.j]+hueShifts[cr.j]*u+360, 360)
+			diff := math.Abs(hi - hj)
+			if diff > 180 {
+				diff = 360 - diff
+			}
+			if diff < 68.0-1e-6 {
+				t.Fatalf("seed %d: crossing hue diff %.2f° < 68°", seed, diff)
+			}
+		}
+	}
+}

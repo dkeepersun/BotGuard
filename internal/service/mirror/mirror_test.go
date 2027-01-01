@@ -23,29 +23,6 @@ func seeded(n uint64) *rand.Rand {
 	return rand.New(rand.NewChaCha8(seed))
 }
 
-func TestChirality(t *testing.T) {
-	for name, c := range map[string]struct {
-		s      shape
-		chiral bool
-	}{
-		"P": {shape{{0, 0}, {1, 0}, {0, 1}, {1, 1}, {0, 2}}, true},
-		"L": {shape{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 3}}, true},
-		"F": {shape{{1, 0}, {2, 0}, {0, 1}, {1, 1}, {1, 2}}, true},
-		"T": {shape{{0, 0}, {1, 0}, {2, 0}, {1, 1}, {1, 2}}, false},
-		"U": {shape{{0, 0}, {2, 0}, {0, 1}, {1, 1}, {2, 1}}, false},
-		"W": {shape{{0, 0}, {0, 1}, {1, 1}, {1, 2}, {2, 2}}, false},
-	} {
-		if got := normalize(c.s).chiral(); got != c.chiral {
-			t.Errorf("%s: chiral %v, want %v", name, got, c.chiral)
-		}
-	}
-	for i, b := range bases {
-		if !normalize(b).chiral() {
-			t.Errorf("base %d is not chiral", i)
-		}
-	}
-}
-
 func rasterMask(f figure, deg float64, flipped bool, n int) []bool {
 	sin, cos := math.Sincos(-deg * math.Pi / 180)
 	mask := make([]bool, n*n)

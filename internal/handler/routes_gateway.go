@@ -65,12 +65,12 @@ func (g *Gateway) Register(s *rest.Server) {
 		{Method: http.MethodPost, Path: "/v1/verify", Handler: g.verify},
 		{Method: http.MethodGet, Path: "/v1/ui", Handler: g.ui},
 	})
-	var seal func() (string, string)
+	var seal func() (string, string, int64)
 	if g.Logic != nil {
-		seal = g.Logic.SignalSeal
+		seal = g.Logic.SignalSealWithTime
 	}
 	for _, name := range sdkassets.Files() {
-		s.AddRoute(rest.Route{Method: http.MethodGet, Path: "/sdk/v1/" + name, Handler: sdkassets.HandlerWithSeal(name, seal)})
+		s.AddRoute(rest.Route{Method: http.MethodGet, Path: "/sdk/v1/" + name, Handler: sdkassets.HandlerWithSealClock(name, seal)})
 	}
 }
 

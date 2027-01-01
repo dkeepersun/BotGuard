@@ -621,15 +621,23 @@ func (g *Gateway) sealKeyForHour(unixHour int64) ([]byte, bool) {
 // SignalSeal returns the current Unix-hour bucket and its one-way HKDF-derived
 // public SDK signal sealing key (64 hex chars) for /sdk/v1/signals.js.
 func (g *Gateway) SignalSeal() (bucket string, keyHex string) {
+	b, k, _ := g.SignalSealWithTime()
+	return b, k
+}
+
+// SignalSealWithTime returns the current Unix-hour bucket, its HKDF-derived
+// public SDK sealing key, and the server Unix timestamp in seconds.
+func (g *Gateway) SignalSealWithTime() (bucket string, keyHex string, ts int64) {
 	if g == nil {
-		return "", ""
+		return "", "", 0
 	}
-	unixHour := g.now().Unix() / 3600
+	nowUnix := g.now().Unix()
+	unixHour := nowUnix / 3600
 	key, ok := g.sealKeyForHour(unixHour)
 	if !ok {
-		return "", ""
+		return "", "", 0
 	}
-	return strconv.FormatInt(unixHour, 10), hex.EncodeToString(key)
+	return strconv.FormatInt(unixHour, 10), hex.EncodeToString(key), nowUnix
 }
 
 // OpenSealedSignals verifies and decrypts v1.<bucket>.<nonce>.<cipher>.<mac> or
@@ -688,7 +696,7 @@ func (g *Gateway) openSealedSignalsFor(sealed, appKey, action, challengeID strin
 		return nil, 0, false
 	}
 	curHour := nowUnix / 3600
-	if bucketHour < curHour-1 || bucketHour > curHour+1 {
+	if bucketHour < curHour-24 || bucketHour > curHour+1 {
 		return nil, 0, false
 	}
 	key, ok := g.sealKeyForHour(bucketHour)

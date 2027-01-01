@@ -50,12 +50,13 @@ const (
 	StrictTouchTolerance = 5.0
 	MaxClicks            = 8
 
-	minFirstMs    = 400.0
-	minGapMs      = 150.0
-	maxTotalMs    = 60_000.0
-	equalGapMs    = 15.0
-	equalGapTwoMs = 5.5
-	minMovesMouse = 2
+	minFirstMs       = 400.0
+	minFirstOneTapMs = 250.0
+	minGapMs         = 150.0
+	maxTotalMs       = 60_000.0
+	equalGapMs       = 15.0
+	equalGapTwoMs    = 5.5
+	minMovesMouse    = 2
 )
 
 // Rejection reasons, logged server-side only; the browser always sees
@@ -81,6 +82,13 @@ func Check(targets []Target, clicks [][3]float64, movesBetween []int, input stri
 // CheckWithSlack is Check with optional tightened touch tolerance (+5 px
 // instead of +9 px) for medium/high risk and strict/fortress actions.
 func CheckWithSlack(targets []Target, clicks [][3]float64, movesBetween []int, input string, strictTouch bool) string {
+	return CheckRound(targets, clicks, movesBetween, input, strictTouch, 1)
+}
+
+// CheckRound is CheckWithSlack aware of L4 step-up round index: on Round 2+
+// 1-Tap challenges, a target may refresh directly underneath the resting cursor,
+// so movesBetween[0] >= 0 is permitted.
+func CheckRound(targets []Target, clicks [][3]float64, movesBetween []int, input string, strictTouch bool, round int) string {
 	if len(targets) == 0 || len(clicks) != len(targets) {
 		return ReasonCount
 	}
@@ -97,7 +105,7 @@ func CheckWithSlack(targets []Target, clicks [][3]float64, movesBetween []int, i
 			return ReasonPosition
 		}
 	}
-	return Rhythm(clicks, movesBetween, input)
+	return RhythmRound(clicks, movesBetween, input, round)
 }
 
 // Rhythm applies the timing and pointer-movement rules to a click sequence
@@ -105,10 +113,19 @@ func CheckWithSlack(targets []Target, clicks [][3]float64, movesBetween []int, i
 // clicks, total time, machine-regular gaps and, for a mouse, moves between
 // clicks.
 func Rhythm(clicks [][3]float64, movesBetween []int, input string) string {
+	return RhythmRound(clicks, movesBetween, input, 1)
+}
+
+// RhythmRound applies Rhythm for the given challenge round (1-indexed).
+func RhythmRound(clicks [][3]float64, movesBetween []int, input string, round int) string {
 	if len(clicks) == 0 {
 		return ReasonCount
 	}
-	if clicks[0][0] < minFirstMs {
+	firstFloor := minFirstMs
+	if len(clicks) == 1 {
+		firstFloor = minFirstOneTapMs
+	}
+	if clicks[0][0] < firstFloor {
 		return ReasonTooSoon
 	}
 	var gaps []float64
@@ -139,7 +156,11 @@ func Rhythm(clicks [][3]float64, movesBetween []int, input string) string {
 		}
 	}
 	if input != "touch" && len(clicks) == 1 {
-		if len(movesBetween) < 1 || movesBetween[0] < minMovesMouse {
+		minMoves := minMovesMouse
+		if round >= 2 {
+			minMoves = 0
+		}
+		if len(movesBetween) < 1 || movesBetween[0] < minMoves {
 			return ReasonTeleport
 		}
 	}
@@ -269,7 +290,7 @@ func FittsSuspicious(clicks [][3]float64, path [][3]float64, input string) bool 
 		}
 	}
 
-	if longHops > 0 && allCollinear {
+	if longHops >= 2 && allCollinear {
 		return true
 	}
 	if len(clicks) >= 3 && longHops >= 2 && allUndecelerated {
@@ -282,8 +303,10 @@ func FittsSuspicious(clicks [][3]float64, path [][3]float64, input string) bool 
 // click when enough pre-click samples and a substantial entry span exist.
 // Humans clicking large 1-Tap targets often sweep across mid-stride without
 // late deceleration or strong curvature on short sample runs; this only flags
-// corner fake-wiggle teleports, exact metronomic tweens, or ample-sample (>= 8
-// intervals) extreme machine straightness (< 0.18 px) / constant speed (cv < 0.045).
+// moves faster than a hand can cover the distance, corner fake-wiggle teleports,
+// exact metronomic tweens, short runs on a mathematically exact oblique line, or
+// ample-sample (>= 8 intervals) extreme machine straightness (< 0.18 px) /
+// constant speed (cv < 0.045).
 func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 	var entry [][3]float64
 	for _, p := range path {
@@ -292,6 +315,15 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 				entry = append(entry, p)
 			}
 		}
+	}
+	lastCut := 0
+	for k := 1; k < len(entry); k++ {
+		if entry[k][0]-entry[k-1][0] > 55.0 {
+			lastCut = k
+		}
+	}
+	if lastCut > 0 {
+		entry = entry[lastCut:]
 	}
 	if len(entry) < 5 {
 		return false
@@ -303,7 +335,9 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 		return false
 	}
 	dtTotal := c0[0] - start[0]
-	if d > 150 && dtTotal >= 0 && dtTotal < 28 {
+	// The entry usually starts mid-flight, so the floor sits well below a full
+	// Fitts movement time: ~70 ms at 150 px, ~80 ms at 250 px.
+	if d > 110 && dtTotal >= 0 && dtTotal < 20+16*math.Log2(1+d/20) {
 		return true
 	}
 
@@ -382,6 +416,12 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 		(maxPerp < 0.18 || (len(flightSpeeds) >= 6 && meanCV(flightSpeeds) < 0.055)) {
 		return true
 	}
+	// Six or seven samples on an exact line: pointer coordinates are pixel-quantized,
+	// so a hand-made oblique line strays further than this. Near-horizontal and
+	// near-vertical moves can be quantized flat and are left to the longer check.
+	if len(entry) >= 6 && maxPerp < 0.12 && math.Min(math.Abs(dx), math.Abs(dy)) > 8 {
+		return true
+	}
 	if len(speeds) >= 8 && (maxPerp < 0.18 || meanCV(speeds) < 0.045) {
 		return true
 	}
@@ -392,9 +432,10 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 }
 
 // hopUndeceleratedOrJump reports whether the pointer path between click a and
-// click b (separated by distance d > 50 px) either teleports directly to the
-// click coordinates or fails to decelerate in the final 25% of approach
-// compared with the middle 50%.
+// click b (separated by distance d > 50 px) either teleports in a single rapid
+// step or executes an unpaused fast ballistic rush (< 260 ms) that accelerates
+// into the click without deceleration. Slow hops where a human pauses or looks
+// up at PromptImage are never penalized.
 func hopUndeceleratedOrJump(a, b [3]float64, d float64, hop [][3]float64) bool {
 	pts := make([][3]float64, 0, len(hop)+2)
 	pts = append(pts, a)
@@ -404,19 +445,36 @@ func hopUndeceleratedOrJump(a, b [3]float64, d float64, hop [][3]float64) bool {
 	}
 
 	cum := make([]float64, len(pts))
-	maxStep := 0.0
+	maxSampleDt := 0.0
+	jumpThresh := math.Max(0.82*d, 75.0)
+	firstStep := 0.0
 	for k := 1; k < len(pts); k++ {
 		step := math.Hypot(pts[k][1]-pts[k-1][1], pts[k][2]-pts[k-1][2])
+		dt := pts[k][0] - pts[k-1][0]
+		if k == 1 {
+			firstStep = step
+		}
+		if dt > maxSampleDt {
+			maxSampleDt = dt
+		}
+		if dt >= 0 && dt <= 45.0 && step > jumpThresh {
+			return true
+		}
 		cum[k] = cum[k-1] + step
-		maxStep = math.Max(maxStep, step)
 	}
 	totalLen := cum[len(cum)-1]
 	if totalLen <= 0 {
 		return false
 	}
-	// Direct jump across > 75% of the hop distance in a single interval.
-	if maxStep > 0.75*d {
+	// Pure endpoint fake-hover teleport: zero flight samples across the stage,
+	// jumping straight onto b's coordinates with < 3 px local micro-jitter.
+	if firstStep > math.Max(0.92*d, 85.0) && totalLen-firstStep < 3.0 {
 		return true
+	}
+
+	hopDur := b[0] - a[0]
+	if hopDur <= 0 || hopDur >= 260.0 || maxSampleDt >= 60.0 {
+		return false
 	}
 
 	tAt := func(targetS float64) float64 {
@@ -439,7 +497,7 @@ func hopUndeceleratedOrJump(a, b [3]float64, d float64, hop [][3]float64) bool {
 	}
 	vMid := (0.50 * totalLen) / dtMid
 	vFinal := (0.25 * totalLen) / dtFinal
-	return vFinal > vMid || vFinal >= 0.96*vMid
+	return vFinal > 1.08*vMid
 }
 
 // TouchFittsSuspicious enforces biomechanical Fitts's Law minimum inter-tap
@@ -472,23 +530,37 @@ func TouchFittsSuspicious(clicks [][3]float64, input string) bool {
 	return violations >= 2
 }
 
+func isQuantizedClockMultiple(v float64) bool {
+	for _, q := range [3]float64{1000.0 / 60.0, 1000.0 / 120.0, 100.0} {
+		k := math.Round(v / q)
+		if k >= 1 && math.Abs(v-k*q) <= 0.35 {
+			return true
+		}
+	}
+	return false
+}
+
 // DwellSuspicious inspects pointerdown -> pointerup press dwell durations (ms)
 // collected by widget 0.7.0+. Older widgets omit dwell_ms (empty slice) and
-// return false. Scripted dispatchers either fire pointerdown/pointerup within
-// < 6 ms, hold > 5000 ms, or repeat a fixed sleep across >= 3 taps (< 1 ms spread).
+// return false. Trackpad Tap-to-Click (0..4 ms) and VSync / resistFingerprinting
+// frame-quantized presses are allowed; synchronous >= 4-click dispatchEvent bursts
+// (all < 1.5 ms) and non-VSync fixed-sleep presses (>= 4 taps within 0.5 ms) are flagged.
 func DwellSuspicious(dwellMs []float64) bool {
 	if len(dwellMs) == 0 {
 		return false
 	}
 	lo, hi := dwellMs[0], dwellMs[0]
 	for _, d := range dwellMs {
-		if math.IsNaN(d) || math.IsInf(d, 0) || d < 6.0 || d > 5000.0 {
+		if math.IsNaN(d) || math.IsInf(d, 0) || d < 0.0 || d > 5000.0 {
 			return true
 		}
 		lo = math.Min(lo, d)
 		hi = math.Max(hi, d)
 	}
-	if len(dwellMs) >= 3 && hi-lo < 1.0 {
+	if len(dwellMs) >= 4 && hi < 1.5 {
+		return true
+	}
+	if len(dwellMs) >= 4 && hi >= 8.0 && hi-lo < 0.5 && !isQuantizedClockMultiple(0.5*(lo+hi)) {
 		return true
 	}
 	return false
@@ -523,10 +595,11 @@ func AgentReasoningPause(clicks [][3]float64, movesBetween []int, path [][3]floa
 
 	// 1. Verify pre-action dead silence during cloud VLM inference.
 	deadSilence := false
+	hasFirstMove := !math.IsNaN(firstMoveMs) && !math.IsInf(firstMoveMs, 0) && firstMoveMs > 0
 	if input == "touch" {
 		deadSilence = true
-	} else if !math.IsNaN(firstMoveMs) && !math.IsInf(firstMoveMs, 0) && firstMoveMs >= 1400 && t0-firstMoveMs <= 160 {
-		deadSilence = true
+	} else if hasFirstMove {
+		deadSilence = firstMoveMs >= 1400 && t0-firstMoveMs <= 160
 	} else if input == "mouse" || input == "pen" {
 		noEarlyMoves := len(movesBetween) > 0 && movesBetween[0] <= 1
 		noEarlyPath := len(path) > 0 && path[0][0] >= t0-140
@@ -567,8 +640,8 @@ func AgentReasoningPause(clicks [][3]float64, movesBetween []int, path [][3]floa
 	if len(clicks) == 2 && maxGap < 205 && avgDist > 90 {
 		return true
 	}
-	// Uniformly paced multi-click execution (>= 3 clicks, gap spread < 35 ms).
-	if len(clicks) >= 3 && maxGap-minGap < 35 && maxGap < 650 {
+	// Uniformly paced multi-click execution (>= 4 clicks, gap spread < 18 ms).
+	if len(clicks) >= 4 && maxGap-minGap < 18 && maxGap < 650 {
 		return true
 	}
 	// Mouse/pen sparse ballistic hops after long silence.

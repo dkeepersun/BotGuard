@@ -40,8 +40,8 @@ const (
 	Height     = 120
 	Frames     = 10
 	FPS        = 18
-	iconRad    = 21.0
-	hitRad     = 19.5
+	iconRad    = 20.5
+	hitRad     = 22.5
 	PromptSize = 52
 
 	// Half-pixel precomputed mover mask dimensions (covers [-25, +25] px at 0.5 px step).
@@ -67,17 +67,17 @@ var starVerts = func() [][2]float64 {
 	return pts
 }()
 
-var boltVerts = [][2]float64{
-	{0.22, -0.96}, {-0.60, 0.08}, {-0.02, 0.08},
-	{-0.22, 0.96}, {0.60, -0.08}, {0.02, -0.08},
-}
-
 var arrowVerts = [][2]float64{
 	{0.0, -0.94}, {0.90, 0.04}, {0.34, 0.04}, {0.34, 0.88},
 	{-0.34, 0.88}, {-0.34, 0.04}, {-0.90, 0.04},
 }
 
-// catalog contains 6 maximally distinct, fat-limbed silhouettes with zero thin
+// semanticShapeCount restricts Sub-mode B (3-mover semantic pop-out) to the
+// first 4 zero-thin-limb chunky shapes (star, heart, moon, cross), omitting
+// diagonal bolt (which could visually blend with diagonal speckle drift).
+const semanticShapeCount = 4
+
+// catalog contains 5 maximally distinct, fat-limbed silhouettes with zero thin
 // stems so rigid kinetic occlusion edges read crisply in V5/MT within ~200 ms.
 var catalog = []iconShape{
 	{
@@ -108,12 +108,6 @@ var catalog = []iconShape{
 		},
 	},
 	{
-		name: "bolt",
-		inside: func(ux, uy float64) bool {
-			return imagegen.InPolygon(ux, uy, boltVerts)
-		},
-	},
-	{
 		name: "cross",
 		inside: func(ux, uy float64) bool {
 			ax, ay := math.Abs(ux), math.Abs(uy)
@@ -126,6 +120,50 @@ var catalog = []iconShape{
 			return imagegen.InPolygon(ux, uy, arrowVerts)
 		},
 	},
+}
+
+func init() {
+	const gridN = 240
+	const span = 3.0
+	for i := range catalog {
+		raw := catalog[i].inside
+		var sx, sy float64
+		var cnt int
+		for gy := range gridN {
+			y := -1.5 + (float64(gy)+0.5)*(span/gridN)
+			for gx := range gridN {
+				x := -1.5 + (float64(gx)+0.5)*(span/gridN)
+				if raw(x, y) {
+					sx += x
+					sy += y
+					cnt++
+				}
+			}
+		}
+		if cnt == 0 {
+			continue
+		}
+		cx, cy := sx/float64(cnt), sy/float64(cnt)
+		maxR := 0.0
+		for gy := range gridN {
+			y := -1.5 + (float64(gy)+0.5)*(span/gridN)
+			for gx := range gridN {
+				x := -1.5 + (float64(gx)+0.5)*(span/gridN)
+				if raw(x, y) {
+					if d := math.Hypot(x-cx, y-cy); d > maxR {
+						maxR = d
+					}
+				}
+			}
+		}
+		scale := maxR / 0.93
+		if scale <= 0 {
+			scale = 1.0
+		}
+		catalog[i].inside = func(ux, uy float64) bool {
+			return raw(cx+ux*scale, cy+uy*scale)
+		}
+	}
 }
 
 type mover struct {
@@ -400,8 +438,12 @@ func placeMoversWithMinOrb(r *rand.Rand, count int, minOrb float64) ([]mover, bo
 	const marginY = 28.0
 	loOrb := max(6.0, min(6.68, minOrb))
 
+	poolSize := len(catalog)
+	if count > 1 {
+		poolSize = semanticShapeCount
+	}
 	for range 64 {
-		shapePerm := r.Perm(len(catalog))
+		shapePerm := r.Perm(poolSize)
 		phaseBase := r.Float64() * 2 * math.Pi
 		movers := make([]mover, 0, count)
 		allPlaced := true

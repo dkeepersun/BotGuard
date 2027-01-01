@@ -240,8 +240,8 @@ type GatewayConfig struct {
 		IntentFailureBlockThreshold int `json:",default=10"`
 		// Unsolved interactive challenge requests from one IP before adding
 		// CHALLENGE_GRINDING (+50) and locking hardest kind, and before 429. 0 disables.
-		GrindingEscalateThreshold int `json:",default=5"`
-		GrindingBlockThreshold    int `json:",default=12"`
+		GrindingEscalateThreshold int `json:",default=8"`
+		GrindingBlockThreshold    int `json:",default=20"`
 		// Kind ladder (the page's levels): passes in a row per step down,
 		// and how long a client's rung lasts after its last solve.
 		LadderDowngradePasses int `json:",default=3"`
@@ -275,7 +275,7 @@ type GatewayConfig struct {
 		Workers int `json:",default=0"`
 	}
 	Slider struct {
-		Tolerance int `json:",default=6"`
+		Tolerance int `json:",default=7"`
 	}
 	Rotate struct {
 		ToleranceDegrees int `json:",default=10"`

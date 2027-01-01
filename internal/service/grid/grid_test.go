@@ -109,7 +109,9 @@ func TestFittsSuspicious(t *testing.T) {
 	humanPath := makeGridPath(humanClicks, 10.0, true)
 	fastPath := makeGridPath(fastClicks, 8.0, true)
 	laserPath := makeGridPath(humanClicks, 0.0, true)
-	undecelPath := makeGridPath(humanClicks, 9.5, false)
+	slowUndecelPath := makeGridPath(humanClicks, 9.5, false)
+	ballisticGridClicks := [][3]float64{{1400, 53, 33}, {1625, 266, 33}, {1855, 53, 166}, {2080, 266, 166}}
+	fastUndecelPath := makeGridPath(ballisticGridClicks, 9.5, false)
 	jumpPath := [][3]float64{
 		{1370, 53, 33},
 		{2135, 266, 33},
@@ -130,7 +132,8 @@ func TestFittsSuspicious(t *testing.T) {
 		{"keyboard input", humanClicks, laserPath, "keyboard", false},
 		{"superhuman Fitts grid leaps", fastClicks, fastPath, "mouse", true},
 		{"laser straight grid hops", humanClicks, laserPath, "mouse", true},
-		{"constant/accelerating grid hops without deceleration", humanClicks, undecelPath, "mouse", true},
+		{"slow grid hops while checking PromptImage", humanClicks, slowUndecelPath, "mouse", false},
+		{"fast unpaused ballistic grid hops without deceleration", ballisticGridClicks, fastUndecelPath, "mouse", true},
 		{"teleport jumps straight to grid cell centres", humanClicks, jumpPath, "mouse", true},
 	}
 

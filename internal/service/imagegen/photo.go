@@ -147,7 +147,39 @@ func treat(r *rand.Rand, src image.Image, v view, second image.Image, w, h int) 
 	}
 	shade(r, img)
 	grain(r, img)
+	clampPhotoDynamicRange(img)
 	return img
+}
+
+// clampPhotoDynamicRange softly compresses extreme near-black (< 42) and
+// near-white (> 210) pixel luminances into [28, 222] while leaving mid-tones
+// untouched, preventing pure-white or pure-black custom background uploads from
+// rendering glass icons, outlines, or hollow/extruded text invisible.
+func clampPhotoDynamicRange(img *image.RGBA) {
+	const (
+		darkFloor = 28.0
+		darkKnee  = 42.0
+		liteKnee  = 210.0
+		liteCeil  = 222.0
+	)
+	for i := 0; i < len(img.Pix); i += 4 {
+		rf, gf, bf := float64(img.Pix[i]), float64(img.Pix[i+1]), float64(img.Pix[i+2])
+		l := 0.299*rf + 0.587*gf + 0.114*bf
+		switch {
+		case l < darkKnee:
+			targetL := darkFloor + (l/darkKnee)*(darkKnee-darkFloor)
+			delta := targetL - l
+			img.Pix[i] = clamp8(rf + delta)
+			img.Pix[i+1] = clamp8(gf + delta)
+			img.Pix[i+2] = clamp8(bf + delta)
+		case l > liteKnee:
+			targetL := liteKnee + ((l-liteKnee)/(255.0-liteKnee))*(liteCeil-liteKnee)
+			scale := targetL / l
+			img.Pix[i] = clamp8(rf * scale)
+			img.Pix[i+1] = clamp8(gf * scale)
+			img.Pix[i+2] = clamp8(bf * scale)
+		}
+	}
 }
 
 // view is where a picture sits in its photo: the crop's centre, the photo
@@ -336,6 +368,7 @@ func encodePhoto(src image.Image, quality int) ([]byte, error) {
 	crop := image.Rect(0, 0, cw, ch).Add(b.Min).Add(image.Pt((b.Dx()-cw)/2, (b.Dy()-ch)/2))
 	dst := image.NewRGBA(image.Rect(0, 0, PhotoWidth, PhotoHeight))
 	xdraw.CatmullRom.Scale(dst, dst.Rect, src, crop, xdraw.Src, nil)
+	clampPhotoDynamicRange(dst)
 	var out bytes.Buffer
 	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err

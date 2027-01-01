@@ -105,9 +105,15 @@ func TestGenerate(t *testing.T) {
 			if f.x-f.r < 0 || f.y-f.r < 0 || f.x+f.r > Width || f.y+f.r > Height {
 				t.Fatalf("seed %d: clock outside the image", i)
 			}
+			if j < Targets && int(f.t)%60 >= 50 {
+				t.Fatalf("seed %d: target %s uses :50/:55 wrap-prone minute", i, f.t)
+			}
 			for k, g := range faces {
-				if k != j && apart(f.t, g.t) < 5 {
-					t.Fatalf("seed %d: two clocks show %s and %s", i, f.t, g.t)
+				if k != j && apart(f.t, g.t) < 15 {
+					t.Fatalf("seed %d: two clocks too close (<15m): %s and %s", i, f.t, g.t)
+				}
+				if j >= Targets && k < Targets && apart(f.t, g.t) == 60 {
+					t.Fatalf("seed %d: decoy %s is same-minute ±1h from target %s", i, f.t, g.t)
 				}
 			}
 		}

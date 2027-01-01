@@ -34,7 +34,7 @@ type Puzzle struct {
 	Disc       string // data URL, PNG with alpha: the turned 3D upright disc
 	CX, CY     int
 	Radius     int
-	// Angle in degrees, in [30, 330]: turning the disc clockwise by Angle
+	// Angle in degrees, in [55, 305]: turning the disc clockwise by Angle
 	// restores the 3D object to upright orientation.
 	Angle float64
 }
@@ -317,7 +317,7 @@ func hsvVec(h, s, v float64) [3]float64 {
 // buildMonument constructs one of 6 gravity-anchored 3D monuments standing on y = -0.58.
 func buildMonument(r *rand.Rand) (prims []prim3D, waterFloor bool, baseHue float64) {
 	const floorY = -0.58
-	yaw := (r.Float64()*2 - 1) * 0.62
+	yaw := (r.Float64()*2 - 1) * 0.32
 	baseHue = r.Float64() * 360
 	accent := hsvVec(baseHue, 0.72, 0.88)
 	second := hsvVec(baseHue+135, 0.65, 0.84)
@@ -604,8 +604,9 @@ func generate(r *rand.Rand, src imagegen.Source) (Puzzle, *image.RGBA, error) {
 	full := image.NewRGBA(image.Rect(0, 0, Width, Height))
 	renderUprightDisc(r, full, cx, cy, radius)
 
-	// Away from 0° so the puzzle never starts solved or nearly so.
-	angle := 30 + r.Float64()*300
+	// Keep initial rotation in [55°, 305°] so AnswerX >= 42.8 px and short
+	// drags never conflict with trajectory step thresholds.
+	angle := 55 + r.Float64()*250
 
 	var gain, offset [3]float64
 	for c := range gain {

@@ -144,7 +144,8 @@ export const MESSAGES = {
     network: '無法連線驗證服務（網路錯誤，或目前來源未被允許）', http: '驗證服務回傳 HTTP {status}', timeout: '驗證計算逾時', worker: 'Worker 出錯',
     RATE_LIMITED: '請求過於頻繁，請稍後再試', CHALLENGE_EXPIRED: '驗證已過期，請重試', CHALLENGE_INVALID: '驗證資料無效，請重試',
     CHALLENGE_USED: '驗證已提交，請重試', PROOF_INVALID: '驗證計算結果無效，請重試', ORIGIN_NOT_ALLOWED: '目前來源未被允許',
-    APP_FORBIDDEN: '應用程式不可用', ACTION_FORBIDDEN: '此操作未啟用驗證', INTENT_REQUIRED: '此操作需要伺服器預先簽發業務意圖',
+    APP_FORBIDDEN: '應用程式不可用', ACTION_FORBIDDEN: '此操作未啟用驗證', IP_FORBIDDEN: '目前網路已被限制存取',
+    INVALID_REQUEST: '請求參數無效，請重試', INTENT_REQUIRED: '此操作需要伺服器預先簽發業務意圖',
     INTENT_INVALID: '業務意圖憑證無效或已過期', UNAVAILABLE: '驗證服務暫時無法使用，請稍後再試',
   },
   en: {
@@ -176,6 +177,7 @@ export const MESSAGES = {
     RATE_LIMITED: 'Too many requests, please try again later', CHALLENGE_EXPIRED: 'The puzzle expired, please try again', CHALLENGE_INVALID: 'Invalid puzzle data, please try again',
     CHALLENGE_USED: 'Already submitted, please try again', PROOF_INVALID: 'Invalid computation result, please try again', ORIGIN_NOT_ALLOWED: 'This site is not allowed',
     APP_FORBIDDEN: 'This application is unavailable', ACTION_FORBIDDEN: 'Verification is not enabled for this action',
+    IP_FORBIDDEN: 'Access from this network is restricted', INVALID_REQUEST: 'Invalid request, please try again',
     INTENT_REQUIRED: 'This action requires a server-signed intent ticket', INTENT_INVALID: 'Invalid or expired intent ticket',
     UNAVAILABLE: 'The verification service is unavailable, please try again later',
   },
@@ -218,7 +220,7 @@ const STYLE = `
   font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
 *, *::before, *::after { box-sizing: border-box; }
 .box { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border: 1px solid var(--bg-line);
-  border-radius: var(--bg-radius); background: var(--bg-surface); cursor: pointer; user-select: none; min-height: 44px; }
+  border-radius: var(--bg-radius); background: var(--bg-surface); cursor: pointer; -webkit-user-select: none; user-select: none; min-height: 44px; }
 .box[data-state="solving"], .box[data-state="loading"] { cursor: progress; }
 .box[data-state="puzzle"], .box[data-state="cooldown"] { cursor: default; }
 .box[data-state="verified"] { cursor: default; border-color: var(--bg-ok); background: var(--bg-ok-soft); }
@@ -262,7 +264,7 @@ const STYLE = `
 .track .hint { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: grid; place-items: center; color: var(--bg-muted); font-size: 13px;
   pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 36px; }
 .track .handle { position: absolute; top: 0; left: 0; height: 100%; min-width: 36px; border-radius: 17px; background: var(--bg-accent); color: #fff;
-  display: grid; place-items: center; cursor: grab; touch-action: none; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  display: grid; place-items: center; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
 .track .handle:focus-visible { outline: 3px solid var(--bg-accent); outline-offset: 2px; }
 .track .handle.dragging { cursor: grabbing; }
 .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; font-size: 12px; }
@@ -293,7 +295,7 @@ const STYLE = `
 .confirm:disabled { opacity: .45; cursor: default; }
 /* Jigsaw: tiles cut from one image; the dragged one follows the pointer. */
 .jstage { position: relative; width: min(100%, calc(var(--bg-img-h) * 1.6)); margin: 0 auto; aspect-ratio: 8 / 5; overflow: hidden;
-  border-radius: calc(var(--bg-radius) / 2); background: var(--bg-track); touch-action: none; user-select: none; display: grid; }
+  border-radius: calc(var(--bg-radius) / 2); background: var(--bg-track); touch-action: none; -webkit-user-select: none; user-select: none; display: grid; }
 .jstage .tile { background-repeat: no-repeat; cursor: grab; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.55); touch-action: none; }
 .jstage .tile.lifted { position: relative; z-index: 2; cursor: grabbing; box-shadow: 0 6px 18px rgba(0,0,0,.35), 0 0 0 2px #fff; transition: none; }
 .jstage .tile.over { box-shadow: inset 0 0 0 3px var(--bg-accent); }
@@ -305,11 +307,13 @@ const STYLE = `
   .stage::before { padding-top: 50%; }
   .stage[data-kind="rotate"]::before { padding-top: 62.5%; }
   .cstage::before { padding-top: 62.5%; }
-  .jstage { height: calc(min(100vw, var(--bg-img-h) * 1.6) * .625); }
+  .jstage { height: calc(min(100%, var(--bg-img-h) * 1.6) * .625); }
 }
 @supports (background: color-mix(in srgb, red 50%, white)) {
   .track .fill { background: color-mix(in srgb, var(--bg-accent) 15%, var(--bg-panel)); opacity: 1; }
   .track .handle:focus-visible { outline-color: color-mix(in srgb, var(--bg-accent) 50%, var(--bg-panel)); outline-offset: 0; }
+  @media (hover: hover) { .cstage .cell:hover:not(.on) { background: color-mix(in srgb, var(--bg-accent) 8%, transparent); } }
+  .cstage .cell.on { background: color-mix(in srgb, var(--bg-accent) 18%, transparent); }
 }
 
 /* Compact: for H5 pages and app WebViews where vertical space is tight. */
@@ -452,6 +456,7 @@ function tokenTTL(sol) {
 }
 
 const round1 = (v) => Math.round(v * 10) / 10;
+const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // Downsampled pointer movements over a click or grid stage in image pixels
 // ([ms since panel shown, x, y], >= 16 ms spacing, capped at 120 samples).
@@ -460,12 +465,15 @@ function clickPathTracker(stage, width, height, shownAt, margin = 0) {
   let gap = CLICK_PATH_MS;
   const push = (sample) => {
     const rect = stage.getBoundingClientRect();
-    const scale = rect.width / width;
-    if (!(scale > 0)) return;
-    const x = (sample.clientX - rect.left) / scale;
-    const y = (sample.clientY - rect.top) / scale;
-    if (!(x >= -margin && y >= -margin && x <= width + margin && y <= height + margin)) return;
-    const pt = [round1(sample.timeStamp - shownAt), round1(x), round1(y)];
+    const scaleX = rect.width / width;
+    const scaleY = rect.height / height;
+    if (!(scaleX > 0 && scaleY > 0)) return;
+    const rawX = (sample.clientX - rect.left) / scaleX;
+    const rawY = (sample.clientY - rect.top) / scaleY;
+    if (!(rawX >= -margin && rawY >= -margin && rawX <= width + margin && rawY <= height + margin)) return;
+    const rx = margin > 0 ? round1(rawX) : round1(clampNum(rawX, 0, width - 0.1));
+    const ry = margin > 0 ? round1(rawY) : round1(clampNum(rawY, 0, height - 0.1));
+    const pt = [round1(sample.timeStamp - shownAt), rx, ry];
     const last = pts.at(-1);
     if (last && pt[0] - last[0] < gap) return;
     if (pts.length >= MAX_CLICK_PATH) {
@@ -986,9 +994,9 @@ export class BotGuardWidget extends ElementBase {
       // An automatic start has no click to judge; the gateway skips its click
       // rules but never lets such a start pass invisibly.
       const signals = { ...(env || {}), ...(interaction ? interaction.snapshot(trigger) : {}), ...(auto ? { activation: 'auto' } : {}) };
-      const sealedIssue = await sealSignals(signals, appKey, action, undefined, { ts: Math.floor(Date.now() / 1000) });
+      const sealedIssue = await sealSignals(signals, appKey, action, undefined, {});
       if (!round.live) return;
-      const issueSignals = sealedIssue ? { signals_sealed: sealedIssue } : { signals };
+      const issueSignals = sealedIssue ? { signals, signals_sealed: sealedIssue } : { signals };
       const intent = this.getAttribute('intent') || '';
       const intentField = intent ? { intent } : {};
       const t0 = performance.now();
@@ -1003,6 +1011,7 @@ export class BotGuardWidget extends ElementBase {
 
       for (let stepIdx = 0; stepIdx < 2; stepIdx++) {
         const ch = currentCh;
+        this.#root.querySelector('.fallback').hidden = ch.fallback_available === false;
         const perPuzzle = expectedAttempts(ch.params.target);
         this.#emit('botguard:challenge', { kind: ch.kind, ...(stepIdx > 0 ? { stepUp: true } : {}) });
         this.#trace('challenge', { ms: stepIdx === 0 ? Math.round(performance.now() - t0) : 0, kind: ch.kind, challenge_id: ch.challenge_id, algorithm: ch.algorithm,
@@ -1064,11 +1073,10 @@ export class BotGuardWidget extends ElementBase {
 
         const solveRaw = { ...signals, ...drag };
         const sealedSolve = await sealSignals(solveRaw, appKey, action, undefined, {
-          ts: Math.floor(Date.now() / 1000),
           challengeId: ch.challenge_id,
         });
         if (!round.live) return;
-        const solveSignals = sealedSolve ? { signals_sealed: sealedSolve } : { signals: solveRaw };
+        const solveSignals = sealedSolve ? { signals: solveRaw, signals_sealed: sealedSolve } : { signals: solveRaw };
         const t2 = performance.now();
         sol = await postJSON(`${endpoint}/v1/solutions`, {
           app_key: appKey, challenge: ch.challenge, nonces, answer, ...solveSignals, step_up: true,
@@ -1201,17 +1209,34 @@ export class BotGuardWidget extends ElementBase {
     const handleW = s.width - maxX;
     let scale = 0;
     let dragScale = 0;
+    let pointerScale = 0;
+    let pointerZoom = 1;
     let renderedHandleW = 0;
     const shownAt = Math.round(performance.now());
     let firstMoveAt = null;
     // Measured again at every grab and key press: the panel may have been
-    // hidden (width 0) or resized (rotation, a popup on a small screen) since.
+    // hidden (width 0) or resized (rotation, a popup on a small screen, or a
+    // host dialog with CSS transform: scale(...)) since.
     const measure = () => {
-      scale = stage.clientWidth / s.width;
+      const stageRectW = stage.getBoundingClientRect().width;
+      const layoutStageW = stage.clientWidth || stageRectW;
+      scale = layoutStageW / s.width;
       handle.style.width = `${handleW * scale}px`;
       renderedHandleW = handle.offsetWidth > 0 ? handle.offsetWidth : Math.max(36, handleW * scale);
       const availPx = track.clientWidth - renderedHandleW;
       dragScale = availPx > 20 && maxX > 0 ? availPx / maxX : scale;
+      const trackRectW = track.getBoundingClientRect().width;
+      const handleRectW = handle.getBoundingClientRect().width;
+      pointerZoom = layoutStageW > 0 && stageRectW > 0 ? stageRectW / layoutStageW
+        : track.clientWidth > 0 && trackRectW > 0 ? trackRectW / track.clientWidth : 1;
+      if (trackRectW > 0) {
+        const effHandleRectW = handleRectW > 0 ? handleRectW : renderedHandleW * pointerZoom;
+        const rectAvailPx = trackRectW - effHandleRectW;
+        pointerScale = rectAvailPx > 20 * pointerZoom && maxX > 0 ? rectAvailPx / maxX
+          : stageRectW > 0 ? stageRectW / s.width : dragScale * pointerZoom;
+      } else {
+        pointerScale = dragScale * pointerZoom;
+      }
       if (turning) {
         disc.style.width = disc.style.height = `${2 * s.radius * scale}px`;
         disc.style.left = `${(s.cx - s.radius) * scale}px`;
@@ -1301,7 +1326,7 @@ export class BotGuardWidget extends ElementBase {
         if (drag || e.button > 0 || e.isPrimary === false) return;
         noteFirst(e);
         measure();
-        if (!(scale > 0)) return; // not laid out: nothing sensible to drag
+        if (!(scale > 0 && pointerScale > 0)) return; // not laid out: nothing sensible to drag
         e.preventDefault();
         try { handle.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
         handle.classList.add('dragging');
@@ -1321,18 +1346,18 @@ export class BotGuardWidget extends ElementBase {
         untrusted ||= !e.isTrusted;
         const samples = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
         for (const p of samples.length ? samples : [e]) {
-          x = clamp((p.clientX - drag.x0) / dragScale);
+          x = clamp((p.clientX - drag.x0) / pointerScale);
           maxMoved = Math.max(maxMoved, x);
-          record(p.timeStamp - drag.t0, p.clientY - drag.y0);
+          record(p.timeStamp - drag.t0, (p.clientY - drag.y0) / (pointerZoom || 1));
         }
         place();
       };
       const up = (e) => {
         if (!drag || e.pointerId !== drag.id) return;
         untrusted ||= !e.isTrusted;
-        x = clamp((e.clientX - drag.x0) / dragScale);
+        x = clamp((e.clientX - drag.x0) / pointerScale);
         maxMoved = Math.max(maxMoved, x);
-        record(e.timeStamp - drag.t0, e.clientY - drag.y0, true);
+        record(e.timeStamp - drag.t0, (e.clientY - drag.y0) / (pointerZoom || 1), true);
         if (maxMoved < 5 && points.length < 4) {
           try { handle.releasePointerCapture(e.pointerId); } catch { /* pointer already gone */ }
           drag = null;
@@ -1486,23 +1511,26 @@ export class BotGuardWidget extends ElementBase {
         if (done || clicks.length >= c.targets) return;
         noteFirst(e);
         const rect = stage.getBoundingClientRect();
-        const scale = rect.width / c.width;
-        if (!(scale > 0)) return;
+        const scaleX = rect.width / c.width;
+        const scaleY = rect.height / c.height;
+        if (!(scaleX > 0 && scaleY > 0)) return;
         e.preventDefault();
         try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
         untrusted ||= !e.isTrusted;
         pointerType ||= e.pointerType || 'mouse';
-        const x = (e.clientX - rect.left) / scale;
-        const y = (e.clientY - rect.top) / scale;
-        clicks.push([round1(e.timeStamp - shownAt), round1(x), round1(y)]);
+        const rawX = (e.clientX - rect.left) / scaleX;
+        const rawY = (e.clientY - rect.top) / scaleY;
+        const rx = round1(clampNum(rawX, 0, c.width - 0.1));
+        const ry = round1(clampNum(rawY, 0, c.height - 0.1));
+        clicks.push([round1(e.timeStamp - shownAt), rx, ry]);
         movesBetween.push(moves);
         activePress = { id: e.pointerId, t0: e.timeStamp, idx: clicks.length - 1 };
         moves = 0;
         const dot = document.createElement('div');
         dot.className = 'mark-dot';
         dot.textContent = String(clicks.length);
-        dot.style.left = `${(x / c.width) * 100}%`;
-        dot.style.top = `${(y / c.height) * 100}%`;
+        dot.style.left = `${(rx / c.width) * 100}%`;
+        dot.style.top = `${(ry / c.height) * 100}%`;
         marks.appendChild(dot);
         if (clicks.length === c.targets) {
           done = true;
@@ -1703,7 +1731,12 @@ export class BotGuardWidget extends ElementBase {
       const noteFirst = (e) => {
         if (firstMoveAt === null) firstMoveAt = firstMoveDelta(e, shownAt);
       };
-      const preMove = (e) => noteFirst(e);
+      const preMove = (e) => {
+        noteFirst(e);
+        if (clicks.length > 0 || (e.target && stage.contains(e.target))) return;
+        untrusted ||= !e.isTrusted;
+        moves++;
+      };
       const reset = () => {
         clicks = [];
         movesBetween = [];
@@ -1724,19 +1757,23 @@ export class BotGuardWidget extends ElementBase {
         if (e.button > 0 || e.isPrimary === false || clicks.length >= MAX_GRID_CLICKS) return;
         noteFirst(e);
         const rect = stage.getBoundingClientRect();
-        const scale = rect.width / g.width;
-        if (!(scale > 0)) return;
-        const x = (e.clientX - rect.left) / scale, y = (e.clientY - rect.top) / scale;
-        if (!(x >= 0 && y >= 0 && x < g.width && y < g.height)) return;
+        const scaleX = rect.width / g.width;
+        const scaleY = rect.height / g.height;
+        if (!(scaleX > 0 && scaleY > 0)) return;
+        const rawX = (e.clientX - rect.left) / scaleX;
+        const rawY = (e.clientY - rect.top) / scaleY;
+        if (!(rawX >= 0 && rawY >= 0 && rawX <= g.width && rawY <= g.height)) return;
         e.preventDefault();
         try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
         untrusted ||= !e.isTrusted;
         pointerType ||= e.pointerType || 'mouse';
-        clicks.push([round1(e.timeStamp - shownAt), round1(x), round1(y)]);
+        const rx = round1(clampNum(rawX, 0, g.width - 0.1));
+        const ry = round1(clampNum(rawY, 0, g.height - 0.1));
+        clicks.push([round1(e.timeStamp - shownAt), rx, ry]);
         movesBetween.push(moves);
         activePress = { id: e.pointerId, t0: e.timeStamp, idx: clicks.length - 1 };
         moves = 0;
-        const i = Math.floor((y * g.rows) / g.height) * g.cols + Math.floor((x * g.cols) / g.width);
+        const i = Math.floor((ry * g.rows) / g.height) * g.cols + Math.floor((rx * g.cols) / g.width);
         cells[i].classList.toggle('on');
         confirm.disabled = selected() === 0;
       };
@@ -1832,15 +1869,19 @@ export class BotGuardWidget extends ElementBase {
       // Image coordinates of a client point, and the tile under it.
       const locate = (e) => {
         const rect = stage.getBoundingClientRect();
-        const scale = rect.width / s.width;
-        if (!(scale > 0)) return null;
-        const x = (e.clientX - rect.left) / scale, y = (e.clientY - rect.top) / scale;
-        const inside = x >= 0 && y >= 0 && x < s.width && y < s.height;
-        const tile = inside ? Math.floor(y / (s.height / s.rows)) * s.cols + Math.floor(x / (s.width / s.cols)) : -1;
-        return { x, y, tile };
+        const scaleX = rect.width / s.width;
+        const scaleY = rect.height / s.height;
+        if (!(scaleX > 0 && scaleY > 0)) return null;
+        const rawX = (e.clientX - rect.left) / scaleX;
+        const rawY = (e.clientY - rect.top) / scaleY;
+        const inside = rawX >= 0 && rawY >= 0 && rawX <= s.width && rawY <= s.height;
+        const rx = round1(clampNum(rawX, 0, s.width - 0.1));
+        const ry = round1(clampNum(rawY, 0, s.height - 0.1));
+        const tile = inside ? Math.floor((ry * s.rows) / s.height) * s.cols + Math.floor((rx * s.cols) / s.width) : -1;
+        return { x: rx, y: ry, tile };
       };
       const record = (t, p, final = false) => {
-        const pt = [round1(t), round1(p.x), round1(p.y)];
+        const pt = [round1(t), p.x, p.y];
         const last = points.at(-1);
         if (last && pt[0] - last[0] < gap) {
           if (!final) return;
@@ -1900,7 +1941,10 @@ export class BotGuardWidget extends ElementBase {
           p = locate(sample);
           if (p) record(sample.timeStamp - drag.t0, p);
         }
-        tiles[drag.from].style.transform = `translate(${e.clientX - drag.x0}px, ${e.clientY - drag.y0}px)`;
+        const rect = stage.getBoundingClientRect();
+        const zoomX = stage.clientWidth > 0 && rect.width > 0 ? rect.width / stage.clientWidth : 1;
+        const zoomY = stage.clientHeight > 0 && rect.height > 0 ? rect.height / stage.clientHeight : zoomX;
+        tiles[drag.from].style.transform = `translate(${(e.clientX - drag.x0) / zoomX}px, ${(e.clientY - drag.y0) / zoomY}px)`;
         if (p) hover(p.tile);
       };
       const up = (e) => {

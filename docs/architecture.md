@@ -120,7 +120,7 @@ BotGuard/
 - `bg:pow:used:<challenge_id>`：solve 时 `SET NX EX` 标记单次提交机会（无论答案对错，每道 challenge 只能提交一次）。
 - `bg:{appID}:token:<sha256(token)>`：求解通过后的随机 token 摘要，绑定 `app` / `action` / `origin` / 可选 `intent_hash` / 解题网段（`prefix`：IPv4 `/24`、IPv6 `/48`）与精确出口桶摘要（`bucket`：IPv4 `/32`、IPv6 `/64`）及风险结果。原始 token 不落日志。
 - `bg:{appID}:verify:<requestID>`：核验请求摘要（含 `client_ip` 网段与精确出口桶、`intent_hash`）与幂等消费结果缓存（默认 TTL 10 分钟），仅在服务端签名认证通过后读取。
-- `bg:{appID}:grind:<ipBucket>`：按应用与客户端 IP 桶统计连续签发交互题但未核销作答的弃答计数，超过 `GrindingEscalateThreshold`（默认 5）触发 `CHALLENGE_GRINDING`（+50 分）锁定最高难度题，超过 `GrindingBlockThreshold`（默认 12）直接 `429` 限流并计入被刷指标。
+- `bg:{appID}:grind:<ipBucket>`：按应用与客户端 IP 桶统计固定窗口内连续签发交互题但未核销作答的弃答计数，超过 `GrindingEscalateThreshold`（默认 8）触发 `CHALLENGE_GRINDING`（+50 分）锁定最高难度题，超过 `GrindingBlockThreshold`（默认 20）直接 `429` 限流并计入被刷指标。
 - **持久化防双花核验账本（关闭 Redis 异步主从切换双花窗口）**：Redis Sentinel / Cluster 采用异步主从复制，若主节点在执行完消费 Lua 脚本并向业务后端返回 `PASS` 后、尚未同步到从节点即宕机切换，新提升的主节点上该 token 仍处于未消费状态，存在极短切换窗口内的重放风险。当高价值 action 开启 `durable_consume` 时，`gateway` 在 `/v1/verify` 先后与关系型数据库的 `botguard_consumed_token` 对账并落盘：先按 `(app_id, request_id)` 恢复幂等结果（即使 Redis 全量丢数据仍能按原 `request_id` 幂等返回 `PASS` 并检测 409 摘要冲突），再按 `(app_id, token_hash)` 拦截已被其他 `request_id` 消费的凭证（强制返回 `TOKEN_CONSUMED`），并在 `PASS` 时利用数据库事务/唯一索引裁决跨网关副本并发竞争，由 `admin-web` 每小时巡检与 `botguard-ctl data purge` 清理已过期账本行。
 - **预签发业务意图绑定（`bgi1`）与策略快照一键回滚**：
   - 业务后端可用应用密钥离线签发 `bgi1.<secret_id>.<exp>.<intent_hash>.<mac>`（`intent_hash = hex(sha256(utf8(subject)))`，原始业务标识不出业务服务器）。gateway 在签发 challenge 时校验票据并将 `intent_hash` 封入 `sealedState`，在 solve 时写入 token，在 `/v1/verify` 时与业务后端传入的 `intent_hash` 做双向一致性校验（不匹配返回 `200 INTENT_MISMATCH`），阻止跨账号/跨订单挪用已通过的真人验证 token。
@@ -147,7 +147,7 @@ Lua 脚本统一使用 `EVAL` 而非 `EVALSHA`，避免 Redis 重启后 `NOSCRIP
   - `argon2id-target-v1`（`Challenge.Argon2id`）：纯标准库实现的 RFC 9106 内存困难工作量证明。开启后**仅对高风险请求（`high`）与进入被刷模式（`APP_UNDER_ATTACK`）的应用签发**（白名单 IP 保持 `sha256-target-v1`），迫使每个哈希尝试分配并读写指定内存块（如 4 MiB × 2 轮），大幅压缩 GPU / 原生代码的批量算力优势。由于服务端校验同样需要内存和 CPU，solve 严格按“先限流 → 验 challenge 签名与过期 → `SET NX` 消耗单次提交机会 → 非阻塞全局并发与内存准入控制（`pow.VerifierLimiter`：`MaxConcurrent`、`MaxMemoryMB`）→ Argon2id 校验”执行；校验槽位或内存达到上限时立即返回 `503 SERVICE_UNAVAILABLE` 而不排队阻塞，彻底阻断伪造 solve 的放大攻击。
 - **20 种交互题型、莫拉维克 1-Tap 直觉题、多背景源预生成池与 L4 双轮异构追问**：
   - **题型矩阵（20 款，按三大异构感知族组织）**：
-    1. **运动学拖拽族**：`slider`（±6px 容差、双假缺口羽化滑块）、`rotate`（±10° 容差、相机水平居中无接缝三维重力地标旋转转正）、`jigsaw`（6px 物理切缝 + 温和块级曝光推理拼图）、`slider_orbit`（±7px 容差、65°~110° 中低角速度二次贝塞尔曲线轨道 + 严格保留同朝向假缺口防轮廓匹配）；
+    1. **运动学拖拽族**：`slider`（±7px 容差、双假缺口羽化滑块）、`rotate`（±10° 容差、相机水平居中无接缝三维重力地标旋转转正）、`jigsaw`（6px 物理切缝 + 温和块级曝光推理拼图）、`slider_orbit`（±9.5px 容差、65°~110° 中低角速度二次贝塞尔曲线轨道 + 严格保留同朝向假缺口防轮廓匹配）；
     2. **静态直觉与空间认知族**：`shadow_anomaly`（3D 全局假影子一击立辨，`targets=1`）、`hybrid_pop`（高低频解耦背景巨像跃出，`targets=1`）、`gabor_pop`（V1 同向波纹闭合圆环跃出，`targets=1`）、`click_text`（2~3 字点选）、`click_order`（成语半填空锚点语序点选）、`click_icon`（2~3 图标柔和描边点选）、`trace_end`（4 丝带大角度穿插 + 高亮起点双外圈追踪）、`mirror`（日常非对称剪影 ±45° 镜像辨别）、`click_shape`（1~4 点感数区图形点选）、`clock`（全数字/四刻正立表盘读数）、`grid_count`（2×3 六宫格 ≤4 图形计数）、`spatial`（6~7 图形拉大间距空间邻接推理）、`gestalt`（2×3 放大 1.3× 格式塔错觉与三维绳圈拓扑选格）、`spatial_3d`（≤12 字精简题干纯 Go 光线投射三维空间推理，中风险自动避开、锁定于高风险与堡垒档）；
     3. **动态时空族**：`motion`（192×120×10 帧 @ 18fps 刚性散斑迷彩图标一击跃出，`3.7~4.2px/帧`，单目标纯跃出与多矢量剪切背景双子模式，`targets=1`）、`slit_scan`（224×140×12 帧 @ 20fps 全画布百叶窗狭缝动态透视，~73% 遮挡 + 同色系柔和木纹色带，`targets=1`）。
     `PuzzlePool` 后台预生成池同时覆盖内置三模式（`mixed` / `photo` / `procedural`）与活跃自定义背景图应用的微型环形池，降低洪峰下的 `CAPACITY_DEGRADED` 降级率。

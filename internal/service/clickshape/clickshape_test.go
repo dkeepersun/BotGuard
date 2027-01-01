@@ -6,6 +6,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"image/jpeg"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -133,6 +134,26 @@ func TestNearMissDecoys(t *testing.T) {
 		}
 		if hasPent && hasHex {
 			t.Fatalf("seed %d placed pentagon and hexagon together", i)
+		}
+		r := seeded(i + 500)
+		if place(r, objs) {
+			maxSmall, minBig := 0.0, math.Inf(1)
+			for _, o := range objs {
+				if o.kind == dice {
+					if math.Abs(o.rot) > 15.0*math.Pi/180.0+1e-6 {
+						t.Fatalf("seed %d: dice rotation %.2f° exceeds ±15°", i, o.rot*180/math.Pi)
+					}
+					continue
+				}
+				if o.big {
+					minBig = math.Min(minBig, o.r)
+				} else {
+					maxSmall = math.Max(maxSmall, o.r)
+				}
+			}
+			if maxSmall > 0 && minBig < math.Inf(1) && minBig/maxSmall < 1.65 {
+				t.Fatalf("seed %d: big/small radius ratio %.3f < 1.65", i, minBig/maxSmall)
+			}
 		}
 	}
 }

@@ -25,13 +25,32 @@ import (
 const (
 	Width     = 320
 	Height    = 200
-	hitRad    = 24.0 // π·24² / (320·200) = 2.83% < 3.5% blind-guess area
 	patchRad  = 11
 	sigmaU    = 3.20 // across stripes
 	sigmaV    = 4.95 // elongated along stripe tangent for vivid V1 contour linking
 	lambda    = 6.40 // carrier wavelength in pixels
 	amplitude = 88.0 // crisp contrast on neutral ~138 grey ground
 )
+
+type distractorArc struct {
+	x, y, r, a0, halfSpan float64
+}
+
+func angleDiffModPi(a, b float64) float64 {
+	d := math.Mod(math.Abs(a-b), math.Pi)
+	if d > 0.5*math.Pi {
+		d = math.Pi - d
+	}
+	return d
+}
+
+func signedAngleDiff(a, b float64) float64 {
+	d := math.Mod(a-b+math.Pi, 2*math.Pi)
+	if d < 0 {
+		d += 2 * math.Pi
+	}
+	return d - math.Pi
+}
 
 type gaborPatch struct {
 	x, y  float64
@@ -41,49 +60,46 @@ type gaborPatch struct {
 }
 
 func gaborPrompt(variant int) prompt.Text {
-	switch variant % 3 {
+	switch variant % 2 {
 	case 1:
 		return prompt.Text{
 			prompt.ZhCN: "点纹路围成的圆",
 			prompt.ZhTW: "點紋路圍成的圓",
 			prompt.En:   "Tap circle formed by ripples",
 		}
-	case 2:
-		return prompt.Text{
-			prompt.ZhCN: "找出围成圆圈处",
-			prompt.ZhTW: "找出圍成圓圈處",
-			prompt.En:   "Find the closed ripple ring",
-		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "点击围成圆圈处",
-			prompt.ZhTW: "點擊圍成圓圈處",
-			prompt.En:   "Click center of the circle",
+			prompt.ZhCN: "点波纹圆圈中心",
+			prompt.ZhTW: "點波紋圓圈中心",
+			prompt.En:   "Tap center of ripple circle",
 		}
 	}
 }
 
-func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
+func layoutPatches(r *rand.Rand) (tx, ty, targetR float64, patches []gaborPatch, arcs []distractorArc) {
 	tx = 54.0 + r.Float64()*(Width-108.0)
 	ty = 48.0 + r.Float64()*(Height-96.0)
 
-	// Closed 360° target ring with randomized radius [22.0, 32.5] and subtle
-	// oval aspect so every wavelet links tangentially head-to-tail in V1.
-	ringR := 22.0 + r.Float64()*10.5
-	ringCount := 7
-	if ringR >= 27.0 {
-		ringCount = 8
+	// Closed 360° target ring with tightened radius [20.0, 25.0] and dynamic hit
+	// radius covering the entire ring perimeter so clicking anywhere on the ring
+	// center or ripple contour hits 100% while area stays < 5% of canvas.
+	ringR := 20.0 + math.Pow(r.Float64(), 1.35)*5.0
+	ringCount := 6
+	if ringR >= 23.2 {
+		ringCount = 7
 	}
-	aspect := 1.04 + r.Float64()*0.08
+	aspect := 1.03 + r.Float64()*0.06
 	if r.IntN(2) == 0 {
 		aspect = 1.0 / aspect
 	}
+	maxSemi := ringR * math.Max(aspect, 1.0/aspect)
+	targetR = math.Max(25.5, maxSemi+3.0)
 	ovalRot := r.Float64() * math.Pi
 	cosO, sinO := math.Cos(ovalRot), math.Sin(ovalRot)
 	rx, ry := ringR*aspect, ringR/aspect
 	baseAng := r.Float64() * 2 * math.Pi
 
-	patches = make([]gaborPatch, 0, 90)
+	patches = make([]gaborPatch, 0, 96)
 	for k := range ringCount {
 		a := baseAng + 2*math.Pi*float64(k)/float64(ringCount)
 		sa, ca := math.Sincos(a)
@@ -101,7 +117,7 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 			y:     py,
 			phi:   normPhi + jitPhi,
 			phase: r.Float64() * 2 * math.Pi,
-			gain:  0.88 + r.Float64()*0.09,
+			gain:  0.84 + r.Float64()*0.08,
 		})
 	}
 
@@ -109,13 +125,13 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 	// (well clear of the perimeter wavelets) to match Blue-Noise core energy
 	// and eliminate any annulus-minus-core variance void.
 	inAng := r.Float64() * 2 * math.Pi
-	inDist := r.Float64() * 4.2
+	inDist := r.Float64() * 3.6
 	patches = append(patches, gaborPatch{
 		x:     tx + inDist*math.Cos(inAng),
 		y:     ty + inDist*math.Sin(inAng),
 		phi:   r.Float64() * math.Pi,
 		phase: r.Float64() * 2 * math.Pi,
-		gain:  1.02 + r.Float64()*0.14,
+		gain:  0.88 + r.Float64()*0.10,
 	})
 
 	clearOf := func(x, y, minDist float64) bool {
@@ -127,21 +143,19 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 		return true
 	}
 
-	// Place 4 open half-arc distractors (4–5 patches spanning <= 170°, clearly
-	// open on one entire side so humans never mistake them for a closed circle,
-	// while carrying higher radial-gradient energy than fixed-annulus Hough).
-	type arcCenter struct{ x, y float64 }
-	var arcs []arcCenter
+	// Place 4 open half-arc distractors (6 patches spanning ~164°, clearly open
+	// by > 195° on one entire side, gain 0.88..0.98 so they never visually overpower
+	// the closed target ring while out-scoring unclosed radial-Hough probes).
 	for range 4 {
-		for range 100 {
+		for range 140 {
 			ax := 46.0 + r.Float64()*(Width-92.0)
 			ay := 44.0 + r.Float64()*(Height-88.0)
-			if math.Hypot(ax-tx, ay-ty) < 68.0 {
+			if math.Hypot(ax-tx, ay-ty) < 64.0 {
 				continue
 			}
 			okArc := true
 			for _, prev := range arcs {
-				if math.Hypot(ax-prev.x, ay-prev.y) < 54.0 {
+				if math.Hypot(ax-prev.x, ay-prev.y) < 50.0 {
 					okArc = false
 					break
 				}
@@ -150,59 +164,104 @@ func layoutPatches(r *rand.Rand) (tx, ty float64, patches []gaborPatch) {
 				continue
 			}
 			a0 := r.Float64() * 2 * math.Pi
-			arcR := 25.5 + r.Float64()*3.5
-			const nArc = 4
+			arcR := 26.8 + r.Float64()*1.8
+			const nArc = 6
 			var cand [nArc]gaborPatch
 			fits := true
-			// Span ~155° (open half-arc C, missing > 200° of closure!).
-			step := (155.0 * math.Pi / 180.0) / float64(nArc-1)
+			const spanRad = 164.0 * math.Pi / 180.0
+			step := spanRad / float64(nArc-1)
 			for k := range nArc {
-				ang := a0 + (float64(k)-1.5)*step
+				ang := a0 + (float64(k)-0.5*float64(nArc-1))*step
 				px := ax + arcR*math.Cos(ang)
 				py := ay + arcR*math.Sin(ang)
-				if px < 13 || px > Width-13 || py < 13 || py > Height-13 || !clearOf(px, py, 17.8) {
+				if px < 13 || px > Width-13 || py < 13 || py > Height-13 || !clearOf(px, py, 14.2) {
 					fits = false
 					break
 				}
 				cand[k] = gaborPatch{
 					x:     px,
 					y:     py,
-					phi:   ang + (r.Float64()*2-1)*0.06,
+					phi:   ang + (r.Float64()*2-1)*0.04,
 					phase: r.Float64() * 2 * math.Pi,
-					gain:  1.15 + r.Float64()*0.12,
+					gain:  0.88 + r.Float64()*0.10,
 				}
 			}
 			if fits {
-				arcs = append(arcs, arcCenter{ax, ay})
+				arcs = append(arcs, distractorArc{x: ax, y: ay, r: arcR, a0: a0, halfSpan: 0.5 * spanRad})
 				patches = append(patches, cand[:]...)
 				break
 			}
 		}
 	}
 
-	// Fill remaining canvas with Blue-Noise background patches (~85 total).
-	wantTotal := 84 + r.IntN(5)
-	minSpacing := 18.6
-	for tries := 0; len(patches) < wantTotal && tries < 3400; tries++ {
+	// Fill remaining canvas with Blue-Noise background patches (~88 total).
+	// Any background patch landing within |d - arcR| <= 10 px of a distractor
+	// half-arc's open-side annulus is constrained to deviate >= 38° from that
+	// half-arc's tangent so it can never accidentally close a second fake ring.
+	const minOpenAngleDev = 38.0 * math.Pi / 180.0
+	wantTotal := 87 + r.IntN(5)
+	minSpacing := 17.6
+	for tries := 0; len(patches) < wantTotal && tries < 3600; tries++ {
 		if tries == 1600 {
-			minSpacing = 17.2
+			minSpacing = 16.4
 		} else if tries == 2500 {
-			minSpacing = 15.8
+			minSpacing = 15.2
 		}
 		px := 13.0 + r.Float64()*(Width-26.0)
 		py := 13.0 + r.Float64()*(Height-26.0)
 		if !clearOf(px, py, minSpacing) {
 			continue
 		}
+		var openArcs []distractorArc
+		for _, arc := range arcs {
+			d := math.Hypot(px-arc.x, py-arc.y)
+			if math.Abs(d-arc.r) <= 10.0 {
+				ang := math.Atan2(py-arc.y, px-arc.x)
+				if math.Abs(signedAngleDiff(ang, arc.a0)) > arc.halfSpan {
+					openArcs = append(openArcs, arc)
+				}
+			}
+		}
+		var phi float64
+		phiOK := false
+		for try := range 32 {
+			var candPhi float64
+			if len(openArcs) == 1 && try < 16 {
+				ang := math.Atan2(py-openArcs[0].y, px-openArcs[0].x)
+				dev := (38.5 + r.Float64()*6.5) * math.Pi / 180.0
+				if r.IntN(2) == 0 {
+					dev = -dev
+				}
+				candPhi = math.Mod(ang+dev+2*math.Pi, math.Pi)
+			} else {
+				candPhi = r.Float64() * math.Pi
+			}
+			valid := true
+			for _, arc := range openArcs {
+				ang := math.Atan2(py-arc.y, px-arc.x)
+				if angleDiffModPi(candPhi, ang) < minOpenAngleDev {
+					valid = false
+					break
+				}
+			}
+			if valid {
+				phi = candPhi
+				phiOK = true
+				break
+			}
+		}
+		if !phiOK {
+			continue
+		}
 		patches = append(patches, gaborPatch{
 			x:     px,
 			y:     py,
-			phi:   r.Float64() * math.Pi,
+			phi:   phi,
 			phase: r.Float64() * 2 * math.Pi,
-			gain:  0.92 + r.Float64()*0.24,
+			gain:  1.02 + r.Float64()*0.28,
 		})
 	}
-	return tx, ty, patches
+	return tx, ty, targetR, patches, arcs
 }
 
 // stampZeroMeanGabor adds one strictly zero-mean (exact discrete DC = 0) Gabor
@@ -260,7 +319,7 @@ var fieldPool = sync.Pool{New: func() any { return &[Width * Height]float64{} }}
 
 // Generate synthesizes a 320×200 V1 co-circular Gabor contour puzzle (< 2.5 ms).
 func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
-	tx, ty, patches := layoutPatches(r)
+	tx, ty, targetR, patches, _ := layoutPatches(r)
 
 	field := fieldPool.Get().(*[Width * Height]float64)
 	defer fieldPool.Put(field)
@@ -297,13 +356,13 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	if err != nil {
 		return click.Puzzle{}, err
 	}
-	pt := gaborPrompt(r.IntN(3))
+	pt := gaborPrompt(r.IntN(2))
 	return click.Puzzle{
 		Image:   url,
 		Prompt:  pt[prompt.ZhCN],
 		Prompts: pt,
 		Width:   Width,
 		Height:  Height,
-		Targets: []click.Target{{X: tx, Y: ty, R: hitRad}},
+		Targets: []click.Target{{X: tx, Y: ty, R: targetR}},
 	}, nil
 }

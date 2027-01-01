@@ -275,7 +275,7 @@ func Smooth(points []Point) bool {
 // followed by a fast one-shot ballistic drag (< 480 ms) with zero reversals and
 // no late visual alignment slowdown.
 func AgentReasoningPause(points []Point, firstMoveMs float64, input string) bool {
-	if input == "keyboard" || len(points) < 8 || math.IsNaN(firstMoveMs) || math.IsInf(firstMoveMs, 0) {
+	if input == "keyboard" || input == "touch" || len(points) < 8 || math.IsNaN(firstMoveMs) || math.IsInf(firstMoveMs, 0) {
 		return false
 	}
 	if firstMoveMs < 1500 || firstMoveMs > 15000 {

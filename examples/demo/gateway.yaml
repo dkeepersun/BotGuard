@@ -62,7 +62,7 @@ Risk:
   FailureWindowSeconds: 600
 
 Slider:
-  Tolerance: 6
+  Tolerance: 7
 
 # Rotate puzzles: allowed angle error (docs/rotate-challenge.md).
 Rotate:

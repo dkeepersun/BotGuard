@@ -6,11 +6,10 @@
 // left/right reasoning), and the 2×4 multi-select answer leaves a blind
 // guess about one chance in 255 (docs/challenge-catalog.md §7.4).
 //
-// The catalog combines unambiguous long-spine polyominoes with bold asymmetric
-// vector silhouettes (flags, keys, notes, hooks, turn arrows, tools) whose
-// handedness a person reads at a glance, while each cell copy carries subtle
-// orientation-preserving aspect stretch and shear so rigid template matching
-// against PromptImage does not align.
+// The catalog uses 16 bold everyday asymmetric vector silhouettes (flags,
+// keys, notes, hooks, turn arrows, tools) whose handedness a person reads at a
+// glance, while each cell copy carries subtle orientation-preserving aspect
+// stretch and shear so rigid template matching against PromptImage does not align.
 package mirror
 
 import (
@@ -39,87 +38,6 @@ const (
 	// silhouettes effortless to compare at a glance).
 	maxTurn = 45.0
 )
-
-type square [2]int
-
-// shape is a polyomino translated so its smallest coordinates are 0.
-type shape []square
-
-func normalize(s shape) shape {
-	minX, minY := s[0][0], s[0][1]
-	for _, q := range s {
-		minX, minY = min(minX, q[0]), min(minY, q[1])
-	}
-	out := make(shape, len(s))
-	for i, q := range s {
-		out[i] = square{q[0] - minX, q[1] - minY}
-	}
-	slices.SortFunc(out, func(a, b square) int {
-		if a[1] != b[1] {
-			return a[1] - b[1]
-		}
-		return a[0] - b[0]
-	})
-	return out
-}
-
-func (s shape) turned() shape {
-	out := make(shape, len(s))
-	for i, q := range s {
-		out[i] = square{-q[1], q[0]}
-	}
-	return normalize(out)
-}
-
-func (s shape) flipped() shape {
-	out := make(shape, len(s))
-	for i, q := range s {
-		out[i] = square{-q[0], q[1]}
-	}
-	return normalize(out)
-}
-
-// chiral reports whether no rotation of s equals its mirror image.
-func (s shape) chiral() bool {
-	m := s.flipped()
-	t := normalize(s)
-	for range 4 {
-		if slices.Equal(t, m) {
-			return false
-		}
-		t = t.turned()
-	}
-	return true
-}
-
-// bases are chiral polyominoes made of a clearly dominant spine plus a foot,
-// block, hook or branch on one side, avoiding S/Z or equal-arm L shapes.
-var bases = []shape{
-	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 3}},                         // L pentomino
-	{{1, 0}, {0, 1}, {1, 1}, {1, 2}, {1, 3}},                         // Y pentomino
-	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 4}},                 // long L hexomino
-	{{0, 0}, {1, 0}, {0, 1}, {1, 1}, {0, 2}, {0, 3}},                 // P-block hexomino
-	{{0, 0}, {1, 0}, {2, 0}, {0, 1}, {0, 2}, {1, 2}, {0, 3}, {0, 4}}, // long F octomino
-	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 4}, {2, 4}, {2, 3}}, // J-hook octomino
-	{{0, 0}, {1, 0}, {2, 0}, {0, 1}, {1, 1}, {0, 2}, {0, 3}, {0, 4}}, // stepped pennant octomino
-	{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 2}, {2, 2}, {2, 1}}, // raised-arm octomino
-}
-
-// extent returns the centroid and farthest corner radius of a polyomino.
-func extent(s shape) (cx, cy, reach float64) {
-	for _, q := range s {
-		cx += float64(q[0]) + 0.5
-		cy += float64(q[1]) + 0.5
-	}
-	cx /= float64(len(s))
-	cy /= float64(len(s))
-	for _, q := range s {
-		for _, c := range [][2]float64{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
-			reach = math.Max(reach, math.Hypot(float64(q[0])+c[0]-cx, float64(q[1])+c[1]-cy))
-		}
-	}
-	return
-}
 
 // figure is a chiral silhouette centred at (0, 0) within the unit disc.
 type figure struct {
@@ -172,19 +90,6 @@ func tiltedEllipse(cx, cy, rx, ry, deg float64) pred {
 		dx, dy := x-cx, y-cy
 		u, v := (dx*cos-dy*sin)/rx, (dx*sin+dy*cos)/ry
 		return u*u+v*v <= 1
-	}
-}
-
-func polyPred(s shape) pred {
-	s = normalize(s)
-	cx, cy, reach := extent(s)
-	has := make(map[square]bool, len(s))
-	for _, q := range s {
-		has[q] = true
-	}
-	return func(u, v float64) bool {
-		qx, qy := u*reach+cx, v*reach+cy
-		return has[square{int(math.Floor(qx)), int(math.Floor(qy))}]
 	}
 }
 
@@ -433,26 +338,26 @@ func mirrorPrompt(variant int) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: "选出镜像翻转的图",
-			prompt.ZhTW: "選出鏡像翻轉的圖",
+			prompt.ZhCN: "选与示例镜像的图",
+			prompt.ZhTW: "選與示例鏡像的圖",
 			prompt.En:   "Select mirrored shapes",
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: "选出左右翻转的图",
-			prompt.ZhTW: "選出左右翻轉的圖",
+			prompt.ZhCN: "找出镜像翻转的图",
+			prompt.ZhTW: "找出鏡像翻轉的圖",
 			prompt.En:   "Pick horizontally flipped shapes",
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: "选与示例镜像的图",
-			prompt.ZhTW: "選與示例鏡像的圖",
+			prompt.ZhCN: "点选镜像翻转的图",
+			prompt.ZhTW: "點選鏡像翻轉的圖",
 			prompt.En:   "Mark reflected copies",
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "选出水平翻转的图",
-			prompt.ZhTW: "選出水平翻轉的圖",
+			prompt.ZhCN: "选出镜像翻转的图",
+			prompt.ZhTW: "選出鏡像翻轉的圖",
 			prompt.En:   "Select horizontally flipped shapes",
 		}
 	}

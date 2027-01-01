@@ -9,6 +9,24 @@ import { spawnWorker } from './spawn.js';
 // Injected in memory when the gateway serves /sdk/v1/signals.js; stays null in
 // the npm package and on disk so embedded copies match src/ byte for byte.
 const SEAL_CONFIG = null;
+const SEAL_LOADED_SEC = Math.floor(Date.now() / 1000);
+const CLOCK_OFFSET_SEC = SEAL_CONFIG && Number.isFinite(Number(SEAL_CONFIG.ts)) && Number(SEAL_CONFIG.ts) > 0
+  ? Math.floor(Number(SEAL_CONFIG.ts)) - SEAL_LOADED_SEC
+  : 0;
+const configLoadSec = new WeakMap();
+
+function clockOffsetFor(config) {
+  if (!config || typeof config !== 'object') return 0;
+  if (config === SEAL_CONFIG) return CLOCK_OFFSET_SEC;
+  const cfgTs = Number(config.ts);
+  if (!Number.isFinite(cfgTs) || cfgTs <= 0) return 0;
+  let base = configLoadSec.get(config);
+  if (base === undefined) {
+    base = Math.floor(Date.now() / 1000);
+    configLoadSec.set(config, base);
+  }
+  return Math.floor(cfgTs) - base;
+}
 
 const AUTOMATION_GLOBALS = [
   '__playwright__binding__', '__pwInitScripts', '_phantom', 'callPhantom', '__nightmare',
@@ -363,7 +381,9 @@ export async function sealSignals(signals, appKey = '', action = '', config = SE
     const appBytes = enc.encode(String(appKey || ''));
     const actBytes = enc.encode(String(action || ''));
     if (opts && typeof opts === 'object') {
-      const ts = Math.floor(Number(opts.ts ?? Date.now() / 1000));
+      const ts = opts.ts != null
+        ? Math.floor(Number(opts.ts))
+        : Math.floor(Date.now() / 1000) + clockOffsetFor(config);
       if (!Number.isFinite(ts) || ts <= 0) return null;
       const cidBytes = enc.encode(String(opts.challengeId || ''));
       const header = `v2.${bucket}.${ts}.${toBase64Url(nonce)}.${toBase64Url(cipher)}`;

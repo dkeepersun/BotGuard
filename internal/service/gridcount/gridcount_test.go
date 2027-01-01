@@ -9,6 +9,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"image/jpeg"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -105,6 +106,9 @@ func TestGenerate(t *testing.T) {
 			x0, y0, x1, y1 := grid.Cell(Width, Height, Rows, Cols, c)
 			var placed []click.Target
 			for _, it := range items {
+				if (shapes[it.shape].name == "十字" || shapes[it.shape].name == "方块") && math.Abs(it.rot) > 0.18+1e-9 {
+					t.Fatalf("seed %d: %s rotation %.3f rad > 0.18", i, shapes[it.shape].name, it.rot)
+				}
 				if it.x-it.r < x0 || it.y-it.r < y0 || it.x+it.r > x1 || it.y+it.r > y1 {
 					t.Fatalf("seed %d: shape leaves cell %d", i, c)
 				}

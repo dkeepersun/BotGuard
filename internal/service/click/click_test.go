@@ -2,6 +2,7 @@ package click
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -119,8 +120,11 @@ func TestFittsSuspicious(t *testing.T) {
 	// Laser-straight path (rounded to 0.1 px as browser telemetry does) with normal human timing & deceleration.
 	laserPath := buildCurvedHumanPath(normalClicks, 0.0, true)
 
-	// Curved path (11 px arc) with slow timing, but zero deceleration / accelerating into clicks across 3 clicks.
-	undecelPath := buildCurvedHumanPath(normalClicks, 11.0, false)
+	// Slow 700ms+ curved hops (human pausing / reading PromptImage mid-way) must NOT flag,
+	// whereas fast unpaused < 260ms ballistic hops that accelerate into clicks DO flag.
+	slowUndecelPath := buildCurvedHumanPath(normalClicks, 11.0, false)
+	ballisticUndecelClicks := [][3]float64{{1500, 45, 55}, {1725, 235, 48}, {1945, 115, 165}}
+	fastUndecelPath := buildCurvedHumanPath(ballisticUndecelClicks, 11.0, false)
 
 	// Jump-straight-to-click synthetic path: dispatches 2 hover moves right at each target coordinate.
 	jumpPath := [][3]float64{
@@ -152,8 +156,9 @@ func TestFittsSuspicious(t *testing.T) {
 		{"superhuman Fitts multi-hop leaps", superhumanClicks, superhumanPath, "mouse", true},
 		{"superhuman Fitts pen", superhumanClicks, superhumanPath, "pen", true},
 		{"laser collinear multi-segment path", normalClicks, laserPath, "mouse", true},
-		{"laser collinear two clicks", normalClicks[:2], buildCurvedHumanPath(normalClicks[:2], 0.08, true), "mouse", true},
-		{"curved undecelerated synthetic approach", normalClicks, undecelPath, "mouse", true},
+		{"single linear hop between two clicks (trace_end vertical endpoints)", [][3]float64{{1500, 298, 42}, {2120, 298, 164}}, buildCurvedHumanPath([][3]float64{{1500, 298, 42}, {2120, 298, 164}}, 0.0, true), "mouse", false},
+		{"slow hop while reading PromptImage not false-flagged", normalClicks, slowUndecelPath, "mouse", false},
+		{"fast unpaused ballistic undecelerated synthetic approach", ballisticUndecelClicks, fastUndecelPath, "mouse", true},
 		{"jump straight to click coordinates", normalClicks, jumpPath, "mouse", true},
 	}
 
@@ -190,15 +195,36 @@ func TestStrictTouchAndKinematics(t *testing.T) {
 		t.Error("superhuman multi-hop touch taps not flagged TouchFittsSuspicious")
 	}
 
-	// DwellSuspicious flags zero/sub-6ms synthetic press or identical fixed sleep dwell.
+	// DwellSuspicious allows Mac/Windows trackpad Tap-to-Click (0..4ms) and VSync /
+	// Firefox RFP quantized frame multiples, while flagging >=4-tap synchronous
+	// dispatchEvent bursts (< 1.5ms) and non-VSync fixed-sleep presses (< 0.5ms spread).
 	if DwellSuspicious([]float64{68, 94, 81}) {
 		t.Error("natural press durations flagged DwellSuspicious")
 	}
-	if !DwellSuspicious([]float64{0, 2}) {
-		t.Error("sub-6ms synthetic pointerdown/up not flagged DwellSuspicious")
+	if DwellSuspicious([]float64{0, 2.4, 1.1}) {
+		t.Error("trackpad Tap-to-Click (0..4ms) across 3 clicks false-flagged DwellSuspicious")
 	}
-	if !DwellSuspicious([]float64{50.0, 50.4, 50.2}) {
-		t.Error("fixed-sleep press dwell across 3 taps not flagged DwellSuspicious")
+	if DwellSuspicious([]float64{16.7, 16.6, 16.8, 16.7}) ||
+		DwellSuspicious([]float64{8.3, 8.4, 8.3, 8.5}) ||
+		DwellSuspicious([]float64{50.0, 50.2, 49.9, 50.1}) ||
+		DwellSuspicious([]float64{100.0, 100.0, 100.0, 100.0}) {
+		t.Error("60Hz/120Hz VSync or 100ms RFP quantized dwell false-flagged DwellSuspicious")
+	}
+	if !DwellSuspicious([]float64{-0.1}) || !DwellSuspicious([]float64{5001}) {
+		t.Error("out-of-bounds (<0 or >5000ms) dwell not flagged DwellSuspicious")
+	}
+	if !DwellSuspicious([]float64{0, 0.3, 0.1, 0.4}) {
+		t.Error("4-tap synchronous dispatchEvent burst (<1.5ms) not flagged DwellSuspicious")
+	}
+	if !DwellSuspicious([]float64{45.0, 45.2, 45.1, 45.3}) {
+		t.Error("fixed-sleep non-VSync press dwell across 4 taps not flagged DwellSuspicious")
+	}
+
+	// AgentReasoningPause: early firstMoveMs > 0 (e.g. 340ms on #panel) must NEVER fall
+	// through into noEarlyPath when stage path starts right before t0!
+	lateEntryPath := [][3]float64{{2720, 46, 48}, {2760, 49, 49}, {2880, 110, 82}, {3010, 170, 113}}
+	if AgentReasoningPause([][3]float64{{2800, 50, 50}, {3050, 175, 115}}, []int{0, 12}, lateEntryPath, 340, "mouse") {
+		t.Error("early firstMoveMs=340ms fell through into noEarlyPath and false-flagged AgentReasoningPause")
 	}
 
 	// AgentReasoningPause flags 1.5-15s dead pointer silence followed by rapid uniform burst.
@@ -325,12 +351,20 @@ func TestThreeClickFalsePositiveReliefAndOneTapClosure(t *testing.T) {
 		t.Error("constant-speed curved synthetic Bézier into 1-tap target not flagged FittsSuspicious")
 	}
 
-	// Single-element dwell_ms validation works on 1-tap.
-	if !DwellSuspicious([]float64{2.5}) {
-		t.Error("1-tap sub-6ms synthetic dwell not flagged DwellSuspicious")
+	// Single-element dwell_ms validation works on 1-tap (allowing 0..4ms Tap-to-Click).
+	if DwellSuspicious([]float64{0.0}) || DwellSuspicious([]float64{2.5}) {
+		t.Error("1-tap trackpad Tap-to-Click (0..4ms) false-flagged DwellSuspicious")
 	}
 	if DwellSuspicious([]float64{76.0}) {
 		t.Error("1-tap normal 76ms human press dwell flagged DwellSuspicious")
+	}
+
+	// 1-Tap fast intuition click (260ms >= 250ms) and Round-2 resting-cursor click (movesBetween=[0]).
+	if got := Check(oneTarget, [][3]float64{{260, 162, 103}}, []int{4}, "mouse"); got != "" {
+		t.Fatalf("1-tap fast 260ms human click rejected: %q", got)
+	}
+	if got := CheckRound(oneTarget, [][3]float64{{310, 162, 103}}, []int{0}, "mouse", false, 2); got != "" {
+		t.Fatalf("Round-2 1-tap resting cursor click (moves=[0]) rejected: %q", got)
 	}
 }
 
@@ -417,5 +451,58 @@ func TestSingleClickFastHumanFlickNoFalsePositive(t *testing.T) {
 	}
 	if FittsSuspicious(reversalClick, reversalExplore, "mouse") {
 		t.Error("human 1-Tap visual scan + reversal sweep false-flagged FittsSuspicious")
+	}
+
+	// 6. Real-device sampling pause (> 55 ms gap in entry when cursor left margin or
+	// paused before re-initiating sweep — production ID 33 & ID 39): truncates to final
+	// contiguous entry segment instead of flagging the pause jump as TELEPORT.
+	pausedEntryClick := [][3]float64{{1240, 210, 128}}
+	pausedEntryPath := [][3]float64{
+		{420, 18, 22},
+		{438, 24, 25},
+		// Cursor leaves stage / pauses for 680 ms (> 55 ms), re-entering near target:
+		{1118, 132, 92},
+		{1136, 152, 101},
+		{1154, 173, 111},
+		{1171, 191, 119},
+		{1189, 204, 125},
+	}
+	if FittsSuspicious(pausedEntryClick, pausedEntryPath, "mouse") {
+		t.Error("1-Tap entry with >55ms sampling gap false-flagged FittsSuspicious")
+	}
+}
+
+func TestSingleClickScriptedApproachFlagged(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 6))
+	for range 200 {
+		// Straight scripted tween with jittered sleeps, too short for the 8-interval checks.
+		for _, steps := range []int{6, 7} {
+			tm := 1000.0
+			var path [][3]float64
+			for i := range steps {
+				u := float64(i) / float64(steps)
+				path = append(path, [3]float64{tm, 20 + 220*u, 30 + 90*u})
+				tm += 12 + r.Float64()*10
+			}
+			if !FittsSuspicious([][3]float64{{tm + 60, 240, 120}}, path, "mouse") {
+				t.Fatalf("%d-sample straight scripted approach not flagged: %v", steps, path)
+			}
+		}
+		// Curved and uneven, but 247 px in 30-60 ms is out of reach for a hand.
+		total := 30 + r.Float64()*30
+		var fast [][3]float64
+		for i := range 6 {
+			u := float64(i) / 6
+			fast = append(fast, [3]float64{1000 + total*u + r.Float64()*2, 20 + 230*u, 30 + 90*u + 4*math.Sin(3*u) + r.Float64()})
+		}
+		if !FittsSuspicious([][3]float64{{1000 + total + 1, 250, 120}}, fast, "mouse") {
+			t.Fatalf("247 px approach in %.0f ms not flagged", total)
+		}
+	}
+
+	// A pixel-quantized, near-horizontal human move may look perfectly straight.
+	flat := [][3]float64{{0, 20, 50}, {17, 38, 50}, {33, 71, 50}, {51, 112, 50}, {67, 141, 50}, {84, 158, 50}}
+	if FittsSuspicious([][3]float64{{150, 166, 50}}, flat, "mouse") {
+		t.Error("short near-horizontal human move false-flagged")
 	}
 }

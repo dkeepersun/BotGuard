@@ -341,6 +341,9 @@ func TestAgentReasoningPause(t *testing.T) {
 	if !AgentReasoningPause(agentPts, 3800, "mouse") {
 		t.Error("VLM GUI agent 3.8s dead silence + rapid ballistic drag not flagged AgentReasoningPause")
 	}
+	if AgentReasoningPause(agentPts, 3800, "touch") {
+		t.Error("touch drag after reading puzzle must never trigger AgentReasoningPause")
+	}
 }
 
 func TestCheckPullbackAndShortDragNoFalseTeleport(t *testing.T) {
@@ -397,5 +400,56 @@ func TestCheckPullbackAndShortDragNoFalseTeleport(t *testing.T) {
 	}
 	if got := Check(80.0, 80.0, 9.5, fakeJump, "mouse"); got != ReasonTeleport {
 		t.Fatalf("74.2px single-step teleport across 80px span must reject TELEPORT, got %q", got)
+	}
+}
+
+func TestSliderFlatSkyLandmarksAndAntiAliasedPiece(t *testing.T) {
+	// Synthesize a completely flat sky-blue custom photo upload (coreStd == 0)
+	// and verify Generate paints symmetric geometric ribbon landmarks so the
+	// cut piece carries high visual structure (std > 18) and smooth NRGBA alpha.
+	flat := bytes.NewBuffer(nil)
+	sky := imagegen.NewLayer(Width, Height)
+	for i := 0; i < len(sky.Pix); i += 4 {
+		sky.Pix[i], sky.Pix[i+1], sky.Pix[i+2], sky.Pix[i+3] = 148, 188, 226, 255
+	}
+	if err := jpeg.Encode(flat, sky, &jpeg.Options{Quality: 92}); err != nil {
+		t.Fatal(err)
+	}
+	src := imagegen.Source{Photos: imagegen.NewLibrary([][]byte{flat.Bytes()}), Share: 1}
+
+	for seed := uint64(1); seed <= 25; seed++ {
+		p, err := Generate(seeded(seed), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := png.Decode(bytes.NewReader(decode(t, p.Piece, "data:image/png;base64,")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum, sq float64
+		var opaqueN, partialAlphaN int
+		for y := range PieceSize {
+			for x := range PieceSize {
+				r0, g0, b0, a0 := pc.At(x, y).RGBA()
+				a8 := a0 >> 8
+				if a8 > 8 && a8 < 247 {
+					partialAlphaN++
+				}
+				if a8 == 255 {
+					l := 0.299*float64(r0>>8) + 0.587*float64(g0>>8) + 0.114*float64(b0>>8)
+					sum += l
+					sq += l * l
+					opaqueN++
+				}
+			}
+		}
+		if partialAlphaN < 15 {
+			t.Fatalf("seed %d: expected smooth anti-aliased NRGBA piece border, got %d partial-alpha pixels", seed, partialAlphaN)
+		}
+		mean := sum / float64(max(1, opaqueN))
+		std := math.Sqrt(math.Max(0, sq/float64(max(1, opaqueN))-mean*mean))
+		if std < 14.0 {
+			t.Fatalf("seed %d: flat-sky piece lacks landmark ribbon contrast (std=%.2f)", seed, std)
+		}
 	}
 }

@@ -49,10 +49,10 @@ SHA-256 在原生代码/GPU 上比浏览器快 2–3 个数量级，所以难度
 | kind | 浏览器要做什么 | 何时出现 |
 |---|---|---|
 | `invisible` | 只在后台算 PoW | invisible 模式；adaptive + standard/strict 模式且风险低 |
-| `slider` | 拖动拼图对准缺口（容差 ±6px），同时后台算 PoW | 题型列表中含 slider，且被选中 |
+| `slider` | 拖动拼图对准缺口（容差 ±7px），同时后台算 PoW | 题型列表中含 slider，且被选中 |
 | `rotate` | 拖动滑块将中央无接缝三维重力地标圆盘转正（容差 ±10°，`docs/rotate-challenge.md`），同时后台算 PoW | 题型列表中含 rotate，且被选中 |
 | `jigsaw` | 推理拼图（6px 物理切缝 + 温和块级曝光）：把错位的两块图块拖动交换回来，同时后台算 PoW | 题型列表中含 jigsaw，且被选中 |
-| `slider_orbit` | 曲线轨道滑块（组件 0.7.0+，容差 ±7px）：拖动滑块使拼块沿二次贝塞尔曲线轨迹移动并同步等角速度（65°~110°）旋转对准缺口，同时后台算 PoW | 题型列表中含 slider_orbit，且被选中 |
+| `slider_orbit` | 曲线轨道滑块（组件 0.7.0+，容差 ±9.5px）：拖动滑块使拼块沿二次贝塞尔曲线轨迹移动并同步等角速度（65°~110°）旋转对准缺口，同时后台算 PoW | 题型列表中含 slider_orbit，且被选中 |
 | `click_text` | 按顺序点击图中的 2~3 个汉字，同时后台算 PoW | 题型列表中含 click_text，且被选中 |
 | `click_order` | 语序点选：按半填空锚点提示的成语顺序点击汉字，同时后台算 PoW | 题型列表中含 click_order，且被选中 |
 | `click_icon` | 图标点选：按提示图标的顺序点击大图中 2~3 个同款图标，同时后台算 PoW | 题型列表中含 click_icon，且被选中 |
