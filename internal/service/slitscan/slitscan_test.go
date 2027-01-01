@@ -121,3 +121,49 @@ func TestSlitScanFast(t *testing.T) {
 		t.Fatalf("slit_scan too slow: %v", best)
 	}
 }
+
+// TestSlatAccentHuesIndependentOfTarget rules out decoys by the palette hue that is
+// least present in the stage corners. palette[0] is the target's hue, so every hue
+// must be ruled out about equally often.
+func TestSlatAccentHuesIndependentOfTarget(t *testing.T) {
+	const trials = 300
+	const baseCb, baseCr = 135.0, 123.0
+	palette := [][3]uint8{{120, 90, 210}, {150, 60, 80}, {100, 210, 110}}
+	corners := [4][2]int{{2, 2}, {Width - 34, 2}, {2, Height - 34}, {Width - 34, Height - 34}}
+	tex := &slatTex{}
+	var ruledOut [3]int
+	for seed := uint64(1); seed <= trials; seed++ {
+		r := rand.New(rand.NewPCG(seed, 77))
+		u0, v0 := 64+r.IntN(8)*4, 64+r.IntN(64)
+		fillSlatTile(r, tex, palette, float64(u0), float64(v0))
+
+		best := [3]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
+		for _, c := range corners {
+			var db, dr float64
+			for y := c[1]; y < c[1]+32; y++ {
+				for x := c[0]; x < c[0]+32; x++ {
+					idx := ((v0+y)&255)<<8 | (u0+x)&255
+					db += float64(tex.cbPix[idx]) - baseCb
+					dr += float64(tex.crPix[idx]) - baseCr
+				}
+			}
+			for i, p := range palette {
+				pb, pr := float64(p[1])-baseCb, float64(p[2])-baseCr
+				best[i] = max(best[i], (db*pb+dr*pr)/math.Hypot(pb, pr))
+			}
+		}
+		least := 0
+		for i := range best {
+			if best[i] < best[least] {
+				least = i
+			}
+		}
+		ruledOut[least]++
+	}
+	t.Logf("hue least present in corners: target=%d decoys=%d,%d of %d", ruledOut[0], ruledOut[1], ruledOut[2], trials)
+	for i, n := range ruledOut {
+		if n < trials/5 || n > trials/2 {
+			t.Fatalf("palette[%d] ruled out %d/%d times, want about %d: slat accents leak the target hue", i, n, trials, trials/3)
+		}
+	}
+}

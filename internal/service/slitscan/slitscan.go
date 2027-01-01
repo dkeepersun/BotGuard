@@ -3,13 +3,13 @@
 //
 // Each puzzle is a 12-frame periodic loop at 20 FPS encoded as a 224×1680
 // vertical YCbCr 4:2:0 JPEG sprite sheet (< 65 KB, single-frame stage 224×140,
-// targets = 1). A unified full-canvas Venetian-blind grille (period P = 8 px,
-// ~73.5% opaque medium-dark slate-blue slats with smooth 16–22 px same-palette
-// woodgrain/colour bands and soft light-gray Y ≈ 214 slits, zero discrete
-// candidate window boxes) sweeps backward seamlessly (-4P per 12-frame loop).
-// Behind the blind, 3 bold high-saturation icons (diameter ~43 px, spanning >5
+// targets = 1). A unified full-canvas Venetian-blind grille (period P = 9.2 px,
+// ~72% opaque medium-dark slate-blue slats with smooth 16–22 px same-palette
+// woodgrain/colour bands and soft light-gray Y ≈ 209 slits, zero discrete
+// candidate window boxes) sweeps backward seamlessly (-3P per 12-frame loop).
+// Behind the blind, 3 bold high-saturation icons (diameter ~43 px, spanning >4
 // slits simultaneously with zero aspect distortion) glide smoothly at harmonic
-// 1 along distinct directions and phases with amplitude 13–15 px (> 1.6P),
+// 1 along distinct directions and phases with amplitude 13–15 px (> 1.4P),
 // smearing 12-frame temporal projections into wide featureless colour bands
 // while human anorthoscopic integration fuses the target shape effortlessly.
 package slitscan
@@ -37,8 +37,7 @@ const (
 	FPS        = 20
 	PromptSize = 52
 	slitPeriod = 9.2
-	slitClear  = 2.3
-	iconRad    = 21.5 // ~43 px diameter, spans > 5 slits simultaneously
+	iconRad    = 21.5 // ~43 px diameter, spans > 4 slits simultaneously
 	hitRad     = 24.5 // covers ±(13..15) px harmonic=1 glide envelope around visual center
 )
 
@@ -390,11 +389,14 @@ func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8, uPhase0, vPhas
 	// outer window corners (100% target-independent, never obscuring central icons).
 	corners := [4][2]float64{{20, 20}, {Width - 20, 20}, {20, Height - 20}, {Width - 20, Height - 20}}
 	c0 := r.IntN(4)
+	// palette[0] is the target icon's hue, so draw the accent hues at random: a fixed
+	// pair would let solvers rule out the decoy whose hue is missing from the corners.
+	accent := r.Perm(nPal)
 	for b := range 2 {
 		pt := corners[(c0+b*2)&3]
 		cx := int(math.Round((math.Mod(uPhase0+pt[0], 256.0)-16.0)/32.0)+grid) & (grid - 1)
 		cy := int(math.Round((math.Mod(vPhase0+pt[1], 256.0)-16.0)/32.0)+grid) & (grid - 1)
-		col := palette[b%nPal]
+		col := palette[accent[b%nPal]]
 		nodeY[cy][cx] = 82.0
 		nodeCb[cy][cx] = baseCb*(1-0.90) + float64(col[1])*0.90
 		nodeCr[cy][cx] = baseCr*(1-0.90) + float64(col[2])*0.90
@@ -444,8 +446,8 @@ func fillSlatTile(r *rand.Rand, tex *slatTex, palette [][3]uint8, uPhase0, vPhas
 }
 
 var slitAlphaLUT = func() (lut [256]int) {
-	// 256 entries across one 8.8 px slitPeriod: clamped 2-harmonic cosine
-	// aperture keeps alpha == 0 across ~4.6 px of each 8.8 px period (~73% FWHM
+	// 256 entries across one 9.2 px slitPeriod: clamped 2-harmonic cosine
+	// aperture keeps alpha == 0 across ~4.7 px of each 9.2 px period (~72% FWHM
 	// opaque slat, eliminating translucent ghost bleed-through across slats on
 	// single frames) while limiting DCT energy to the first 2 spatial harmonics
 	// so 12-frame sprite sheets stay strictly < 65 KB.
@@ -507,7 +509,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	for f := range Frames {
 		yBase := f * Height
 		cBase := (f * Height) >> 1
-		// Reverse grille shift (-3P across 12 frames = -2.20 px/frame) wraps 100%
+		// Reverse grille shift (-3P across 12 frames = -2.30 px/frame) wraps 100%
 		// seamlessly from frame 11 -> frame 0 and ensures consecutive frames have
 		// disjoint slit apertures so |Frame1 - Frame0| peaks on slat bands.
 		slatShift := -float64(f) * (3.0 * slitPeriod / float64(Frames))
