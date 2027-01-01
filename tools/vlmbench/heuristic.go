@@ -36,6 +36,16 @@ func (h *HeuristicSolver) Solve(_ context.Context, s Sample) (SolverResponse, er
 		}{X: x})
 		return SolverResponse{RawText: string(b)}, nil
 
+	case s.Kind == domain.KindSliderOrbit:
+		x, err := solveSliderOrbitHeuristic(s)
+		if err != nil {
+			return SolverResponse{}, err
+		}
+		b, _ := json.Marshal(struct {
+			X int `json:"x"`
+		}{X: x})
+		return SolverResponse{RawText: string(b)}, nil
+
 	case s.Kind == domain.KindRotate:
 		deg, err := solveRotateHeuristic(s)
 		if err != nil {
@@ -451,4 +461,50 @@ func absInt(v int) int {
 		return -v
 	}
 	return v
+}
+
+// solveSliderOrbitHeuristic applies an unrotated luma-contrast probe along the
+// orbit curve P(u) without coupled rotational template matching, illustrating
+// how 1D unrotated slider CV degrades under decoy orbit slots + coupled rotation.
+func solveSliderOrbitHeuristic(s Sample) (int, error) {
+	bgImg, _, err := decodeDataURLImage(s.RawBackgroundDataURL)
+	if err != nil {
+		return 0, fmt.Errorf("decode slider_orbit bg: %w", err)
+	}
+	bg := toRGBAImage(bgImg)
+	w, h := bg.Rect.Dx(), bg.Rect.Dy()
+	track := s.Track
+	if track <= 0 {
+		track = w - s.PieceSz
+	}
+	bestX := track / 2
+	bestContrast := -1.0
+	for x := 48; x < track-12; x += 2 {
+		u := float64(x) / float64(track)
+		om := 1 - u
+		cx := om*om*s.OrbitP0[0] + 2*om*u*s.OrbitP1[0] + u*u*s.OrbitP2[0]
+		cy := om*om*s.OrbitP0[1] + 2*om*u*s.OrbitP1[1] + u*u*s.OrbitP2[1]
+		var sin, sout float64
+		var nin, nout int
+		for a := 0.0; a < 2*math.Pi; a += math.Pi / 12 {
+			ix, iy := int(math.Round(cx+11*math.Cos(a))), int(math.Round(cy+11*math.Sin(a)))
+			ox, oy := int(math.Round(cx+26*math.Cos(a))), int(math.Round(cy+26*math.Sin(a)))
+			if ix >= 0 && iy >= 0 && ix < w && iy < h {
+				sin += pixelLuma(bg, ix, iy)
+				nin++
+			}
+			if ox >= 0 && oy >= 0 && ox < w && oy < h {
+				sout += pixelLuma(bg, ox, oy)
+				nout++
+			}
+		}
+		if nin > 0 && nout > 0 {
+			c := math.Abs(sin/float64(nin) - sout/float64(nout))
+			if c > bestContrast {
+				bestContrast = c
+				bestX = x
+			}
+		}
+	}
+	return bestX, nil
 }

@@ -33,6 +33,9 @@ type Puzzle struct {
 	Width       int
 	Height      int
 	Targets     []Target
+	// Frames > 1 marks a vertically stacked animated sprite sheet (motion).
+	Frames int
+	FPS    int
 }
 
 const (
@@ -42,7 +45,10 @@ const (
 	// and compact H5 layouts show the image at about 0.6×. Touch answers
 	// carry TOUCH_INPUT, so this relaxed path stays visible.
 	TouchTolerance = 9.0
-	MaxClicks      = 8
+	// StrictTouchTolerance tightens touch hit slack under elevated risk or
+	// strict/fortress security levels.
+	StrictTouchTolerance = 5.0
+	MaxClicks            = 8
 
 	minFirstMs    = 400.0
 	minGapMs      = 150.0
@@ -68,12 +74,21 @@ const (
 // ordered targets. movesBetween[i] is the pointer moves seen before click i.
 // input is the pointer type; touch has no hover moves, so it skips that rule.
 func Check(targets []Target, clicks [][3]float64, movesBetween []int, input string) string {
+	return CheckWithSlack(targets, clicks, movesBetween, input, false)
+}
+
+// CheckWithSlack is Check with optional tightened touch tolerance (+5 px
+// instead of +9 px) for medium/high risk and strict/fortress actions.
+func CheckWithSlack(targets []Target, clicks [][3]float64, movesBetween []int, input string, strictTouch bool) string {
 	if len(targets) == 0 || len(clicks) != len(targets) {
 		return ReasonCount
 	}
 	slack := Tolerance
 	if input == "touch" {
 		slack = TouchTolerance
+		if strictTouch {
+			slack = StrictTouchTolerance
+		}
 	}
 	for i, c := range clicks {
 		t := targets[i]
@@ -299,4 +314,126 @@ func hopUndeceleratedOrJump(a, b [3]float64, d float64, hop [][3]float64) bool {
 	vMid := (0.50 * totalLen) / dtMid
 	vFinal := (0.25 * totalLen) / dtFinal
 	return vFinal > vMid || vFinal >= 0.96*vMid
+}
+
+// TouchFittsSuspicious enforces biomechanical Fitts's Law minimum inter-tap
+// times on touch answers under elevated risk: jumping > 110 px across >= 2 hops
+// faster than 55 + 42*log2(1 + D/18) ms, or a single > 180 px leap in < 195 ms.
+func TouchFittsSuspicious(clicks [][3]float64, input string) bool {
+	if input != "touch" || len(clicks) < 2 {
+		return false
+	}
+	for _, c := range clicks {
+		if math.IsNaN(c[0]) || math.IsNaN(c[1]) || math.IsNaN(c[2]) ||
+			math.IsInf(c[0], 0) || math.IsInf(c[1], 0) || math.IsInf(c[2], 0) {
+			return false
+		}
+	}
+	violations := 0
+	for i := 1; i < len(clicks); i++ {
+		d := math.Hypot(clicks[i][1]-clicks[i-1][1], clicks[i][2]-clicks[i-1][2])
+		dt := clicks[i][0] - clicks[i-1][0]
+		if len(clicks) == 2 && d > 180 && dt >= 0 && dt < 195 {
+			return true
+		}
+		if d > 110 {
+			id := math.Log2(1 + d/18)
+			if dt >= 0 && dt < 55+42*id {
+				violations++
+			}
+		}
+	}
+	return violations >= 2
+}
+
+// DwellSuspicious inspects pointerdown -> pointerup press dwell durations (ms)
+// collected by widget 0.7.0+. Older widgets omit dwell_ms (empty slice) and
+// return false. Scripted dispatchers either fire pointerdown/pointerup within
+// < 6 ms, hold > 5000 ms, or repeat a fixed sleep across >= 3 taps (< 1 ms spread).
+func DwellSuspicious(dwellMs []float64) bool {
+	if len(dwellMs) == 0 {
+		return false
+	}
+	lo, hi := dwellMs[0], dwellMs[0]
+	for _, d := range dwellMs {
+		if math.IsNaN(d) || math.IsInf(d, 0) || d < 6.0 || d > 5000.0 {
+			return true
+		}
+		lo = math.Min(lo, d)
+		hi = math.Max(hi, d)
+	}
+	if len(dwellMs) >= 3 && hi-lo < 1.0 {
+		return true
+	}
+	return false
+}
+
+// AgentReasoningPause detects the multimodal GUI Agent signature on click/grid
+// challenges: 1.5–15 s of dead pointer silence after opening the challenge
+// (waiting for a cloud VLM to return all target coordinates in one response),
+// followed immediately by rapid or uniformly paced ballistic multi-click execution.
+func AgentReasoningPause(clicks [][3]float64, movesBetween []int, path [][3]float64, firstMoveMs float64, input string) bool {
+	if len(clicks) < 2 {
+		return false
+	}
+	for _, c := range clicks {
+		if math.IsNaN(c[0]) || math.IsInf(c[0], 0) ||
+			math.IsNaN(c[1]) || math.IsInf(c[1], 0) ||
+			math.IsNaN(c[2]) || math.IsInf(c[2], 0) {
+			return false
+		}
+	}
+	t0 := clicks[0][0]
+	if t0 < 1500 || t0 > 15000 {
+		return false
+	}
+
+	// 1. Verify pre-action dead silence during cloud VLM inference.
+	deadSilence := false
+	if !math.IsNaN(firstMoveMs) && !math.IsInf(firstMoveMs, 0) && firstMoveMs >= 1400 && t0-firstMoveMs <= 160 {
+		deadSilence = true
+	} else if input == "mouse" || input == "pen" {
+		noEarlyMoves := len(movesBetween) > 0 && movesBetween[0] <= 1
+		noEarlyPath := len(path) > 0 && path[0][0] >= t0-140
+		if noEarlyMoves || noEarlyPath {
+			deadSilence = true
+		}
+	}
+	if !deadSilence {
+		return false
+	}
+
+	// 2. Verify post-inference ballistic burst or uniform machine cadence.
+	var totalDist float64
+	minGap, maxGap := math.Inf(1), 0.0
+	for i := 1; i < len(clicks); i++ {
+		gap := clicks[i][0] - clicks[i-1][0]
+		if gap < 0 {
+			return false
+		}
+		minGap = math.Min(minGap, gap)
+		maxGap = math.Max(maxGap, gap)
+		totalDist += math.Hypot(clicks[i][1]-clicks[i-1][1], clicks[i][2]-clicks[i-1][2])
+	}
+	avgDist := totalDist / float64(len(clicks)-1)
+
+	// Rapid ballistic burst right after 1.5–15 s silence across non-trivial target spans.
+	if maxGap < 320 && avgDist > 55 {
+		return true
+	}
+	// Uniformly paced multi-click execution (>= 3 clicks, gap spread < 35 ms).
+	if len(clicks) >= 3 && maxGap-minGap < 35 && maxGap < 650 {
+		return true
+	}
+	// Mouse/pen sparse ballistic hops after long silence.
+	if (input == "mouse" || input == "pen") && avgDist > 60 && len(movesBetween) == len(clicks) {
+		laterMoves := 0
+		for i := 1; i < len(movesBetween); i++ {
+			laterMoves += movesBetween[i]
+		}
+		if float64(laterMoves)/float64(len(clicks)-1) <= 3.0 && maxGap < 550 {
+			return true
+		}
+	}
+	return false
 }

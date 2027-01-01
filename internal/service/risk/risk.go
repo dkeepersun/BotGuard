@@ -81,6 +81,13 @@ type Facts struct {
 	// UnsealedSignalsScore is added when plain signals arrived without a
 	// valid rotating seal from /sdk/v1/signals.js; 0 disables it.
 	UnsealedSignalsScore int
+	// Grinding is true when the client repeatedly requested interactive
+	// challenges without completing them (anti-grinding / puzzle cherry-picking).
+	Grinding bool
+	// IntentHighRate and IntentFailures track per-bgi1 intent_hash abuse across
+	// rotating residential proxy pools.
+	IntentHighRate bool
+	IntentFailures int
 }
 
 // Reason codes. They go to the business server via verify, never to the browser.
@@ -162,6 +169,29 @@ const (
 	// ReasonClickPathSuspicious: pointer path telemetry on a click or grid
 	// challenge violated Fitts's Law or showed synthetic collinearity.
 	ReasonClickPathSuspicious = "CLICK_PATH_SUSPICIOUS"
+	// ReasonChallengeGrinding: repeated interactive challenge requests without
+	// solving (cherry-picking easier puzzles or harvesting samples).
+	ReasonChallengeGrinding = "CHALLENGE_GRINDING"
+	// ReasonSessionMismatch: /v1/solutions arrived from a different browser/TLS
+	// environment or stripped the /v1/challenges signal seal (split-session relay).
+	ReasonSessionMismatch = "SESSION_MISMATCH"
+	// ReasonIntentHighRate: a single bgi1 business intent_hash exceeded its
+	// normal challenge issuance rate across IPs.
+	ReasonIntentHighRate = "INTENT_HIGH_RATE"
+	// ReasonIntentFailures: failed solves accumulated against a bgi1 intent_hash.
+	ReasonIntentFailures = "INTENT_RECENT_FAILURES"
+	// ReasonAgentReasoningPause: 1.5–15 s dead pointer silence after opening a
+	// challenge followed by a ballistic VLM GUI-agent execution burst.
+	ReasonAgentReasoningPause = "AGENT_REASONING_PAUSE"
+	// ReasonDwellSuspicious: pointerdown->pointerup press durations were sub-6ms
+	// or machine-uniform across multiple taps.
+	ReasonDwellSuspicious = "DWELL_SUSPICIOUS"
+	// ReasonExactIPChanged: /v1/solutions came from a different exact IP bucket
+	// (/32 or /64) than /v1/challenges (proxy pool rotation within one /24).
+	ReasonExactIPChanged = "EXACT_IP_CHANGED"
+	// ReasonCriticalRisk: informational L4 extreme-risk marker in risk_reasons
+	// while keeping risk_level within the 3-value SDK contract (low|medium|high).
+	ReasonCriticalRisk = "CRITICAL_RISK"
 )
 
 // Pointer types the widget reports. Anything else is treated as a mouse, the
@@ -217,6 +247,14 @@ var Weights = map[string]int{
 	ReasonCanvasTampered:      30,
 	ReasonClickPathSuspicious: 25,
 	ReasonTrajectorySmooth:    15,
+	ReasonChallengeGrinding:   50,
+	ReasonSessionMismatch:     35,
+	ReasonIntentHighRate:      35,
+	ReasonIntentFailures:      0, // dynamic: 25..45 in Assess
+	ReasonAgentReasoningPause: 35,
+	ReasonDwellSuspicious:     25,
+	ReasonExactIPChanged:      20,
+	ReasonCriticalRisk:        0, // informational L4 extreme-risk marker
 	ReasonUnsealedSignals:     0, // dynamic: configured via Risk.UnsealedSignalsScore
 	ReasonVerifyIPChanged:     0, // informational: step-up / Guard.RejectIPChange
 	ReasonAppUnderAttack:      0, // informational: the level is raised instead
@@ -304,6 +342,12 @@ func Assess(s *Signals, f Facts) Assessment {
 	}
 	hit(f.PrefixFailures >= prefixFailures, ReasonPrefixFailures)
 	hit(f.NearRateLimit, ReasonIPHighRate)
+	hit(f.Grinding, ReasonChallengeGrinding)
+	hit(f.IntentHighRate, ReasonIntentHighRate)
+	if f.IntentFailures > 0 {
+		hits = append(hits, ReasonIntentFailures)
+		extra += min(45, 15+f.IntentFailures*10)
+	}
 	hit(f.Fallback, ReasonFallbackChosen)
 
 	score := extra
@@ -312,6 +356,29 @@ func Assess(s *Signals, f Facts) Assessment {
 	}
 	sort.Strings(hits)
 	return Assessment{Score: min(100, score), Reasons: hits}
+}
+
+// HeaderMismatches evaluates HTTP/TLS/UA consistency on /v1/solutions so a
+// split-session solver script cannot spoof or mismatch headers after /v1/challenges.
+func HeaderMismatches(s *Signals, f Facts) []string {
+	var out []string
+	if clientHintsMismatch(f) {
+		out = append(out, ReasonClientHintsMismatch)
+	}
+	if tlsUAMismatch(f) {
+		out = append(out, ReasonTLSUAMismatch)
+	}
+	if s != nil {
+		ua := CleanUA(s.UserAgent)
+		if ua != "" && f.HeaderUA != "" && ua != CleanUA(f.HeaderUA) {
+			out = append(out, ReasonUAHeaderMismatch)
+		}
+		pt := NormalizePointer(s.PointerType)
+		if (pt == PointerTouch || pt == PointerPen) && DesktopUA(f.HeaderUA) {
+			out = append(out, ReasonDesktopTouch)
+		}
+	}
+	return out
 }
 
 const (

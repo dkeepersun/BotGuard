@@ -195,19 +195,19 @@ if (!res.isPassed()) {
     {{$old := $d.Counts.Get "widget:outdated"}}
     {{if gt $old 0}}<div class="alert warn"><span><b>仍有旧版浏览器组件在请求验证。</b>近 24 小时 {{num $old}} 次请求（占组件请求的 {{$d.Counts.WidgetOutdated}}）来自 0.3.0 之前的组件，多半是 npm 安装后没有升级的 @botguard/browser。旧组件不能显示时钟读数、镜像辨别、九宫格计数，抽到这三种题会直接验证失败。请先把这些页面的组件升级到 0.3.0 及以上（gateway 托管的 /sdk/v1/ 脚本随服务端升级，已经满足），再勾选这三种题型。</span></div>{{end}}
     <div class="card"><div class="card-head"><h2>验证策略<span class="hint">每个业务场景（登录、注册、发帖、支付……）一个 action</span></h2>
-      {{if $manage}}<button class="btn primary sm" data-open="dlg-action" data-fill-action="" data-fill-enabled="1" data-fill-mode="adaptive" data-fill-kinds="{{join defaultKinds ","}}" data-fill-client-select="0" data-fill-require-intent="0" data-fill-durable-consume="0" data-fill-puzzles="8" data-fill-difficulty="3000">＋ 新增 action</button>{{end}}</div>
+      {{if $manage}}<button class="btn primary sm" data-open="dlg-action" data-fill-action="" data-fill-enabled="1" data-fill-mode="adaptive" data-fill-security-level="standard" data-fill-kinds="{{join defaultKinds ","}}" data-fill-client-select="0" data-fill-require-intent="0" data-fill-durable-consume="0" data-fill-reject-exact-ip-change="0" data-fill-puzzles="8" data-fill-difficulty="3000">＋ 新增 action</button>{{end}}</div>
       <div class="card-body flush table-wrap"><table class="table"><thead><tr><th>action</th><th>状态</th><th>出题方式</th><th>可出题型</th><th class="num">PoW 计算量</th><th class="actions">操作</th></tr></thead><tbody>
       {{range $d.Actions}}<tr><td class="mono cell-title">{{.Action}}</td>
         <td>{{if .Enabled}}<span class="badge ok">启用</span>{{else}}<span class="badge">停用</span>{{end}}</td>
-        <td>{{mode .Mode}}{{if .RequireIntent}}<div class="cell-sub"><span class="badge blue plain">强制业务意图绑定</span></div>{{end}}{{if .DurableConsume}}<div class="cell-sub"><span class="badge violet plain">持久化防双花账本</span></div>{{end}}</td>
+        <td>{{mode .Mode}}{{if eq .SecurityLevel "fortress"}}<div class="cell-sub"><span class="badge bad plain">堡垒模式（L4 双轮异构）</span></div>{{else if eq .SecurityLevel "strict"}}<div class="cell-sub"><span class="badge warn plain">严格模式（异常追问）</span></div>{{end}}{{if .RequireIntent}}<div class="cell-sub"><span class="badge blue plain">强制业务意图绑定</span></div>{{end}}{{if .DurableConsume}}<div class="cell-sub"><span class="badge violet plain">持久化防双花账本</span></div>{{end}}{{if .RejectExactIPChange}}<div class="cell-sub"><span class="badge warn plain">精确 IP 锁定</span></div>{{end}}</td>
         <td>{{if eq .Mode "invisible"}}<span class="muted">只算 PoW</span>{{else}}{{range .KindList}}<span class="tag">{{kind .}}</span>{{end}}{{if .Client}}<div class="cell-sub">页面可指定题型</div>{{end}}{{if and (gt $old 0) (usesNewWidget .KindList)}}<div class="cell-sub"><span class="badge warn">含新题型，旧版组件会失败</span></div>{{end}}{{end}}</td>
         <td class="num">{{.Puzzles}} × {{num .Difficulty}}<div class="cell-sub">{{.Seconds}}</div></td>
-        <td class="actions">{{if $manage}}<button class="btn sm" data-open="dlg-action" data-fill-action="{{.Action}}" data-fill-enabled="{{if .Enabled}}1{{else}}0{{end}}" data-fill-mode="{{.Mode}}" data-fill-kinds="{{join .KindList ","}}" data-fill-client-select="{{if .Client}}1{{else}}0{{end}}" data-fill-require-intent="{{if .RequireIntent}}1{{else}}0{{end}}" data-fill-durable-consume="{{if .DurableConsume}}1{{else}}0{{end}}" data-fill-puzzles="{{.Puzzles}}" data-fill-difficulty="{{.Difficulty}}">编辑</button>
+        <td class="actions">{{if $manage}}<button class="btn sm" data-open="dlg-action" data-fill-action="{{.Action}}" data-fill-enabled="{{if .Enabled}}1{{else}}0{{end}}" data-fill-mode="{{.Mode}}" data-fill-security-level="{{if .SecurityLevel}}{{.SecurityLevel}}{{else}}standard{{end}}" data-fill-kinds="{{join .KindList ","}}" data-fill-client-select="{{if .Client}}1{{else}}0{{end}}" data-fill-require-intent="{{if .RequireIntent}}1{{else}}0{{end}}" data-fill-durable-consume="{{if .DurableConsume}}1{{else}}0{{end}}" data-fill-reject-exact-ip-change="{{if .RejectExactIPChange}}1{{else}}0{{end}}" data-fill-puzzles="{{.Puzzles}}" data-fill-difficulty="{{.Difficulty}}">编辑</button>
           <form method="post" action="/apps/{{$a.AppKey}}/actions/delete" data-confirm="删除后，使用 action「{{.Action}}」的页面将无法获取验证。确定删除？" data-danger data-ok-text="删除">{{template "csrf" $.CSRF}}<input type="hidden" name="action" value="{{.Action}}"><button class="btn sm danger">删除</button></form>{{end}}</td></tr>
       {{else}}<tr><td colspan="6"><div class="empty">还没有 action</div></td></tr>{{end}}
       </tbody></table></div></div>
-    <div class="card mt"><div class="card-body"><b>出题方式说明：</b>
-      <span class="muted">无感——只在后台算 PoW；交互——每次从可出题型中随机选一种；自适应（推荐）——低风险无感，中风险随机出题，高风险出列表中最难的题型并把 PoW 提高 4 倍。难度从低到高：滑块拼图、旋转对齐、推理拼图、文字点选、语序点选、图标点选、镜像辨别、图形点选、时钟读数、九宫格计数、空间推理。勾选「允许页面指定题型」后，前端可以用 kinds / levels 在可出题型范围内指定题型或难度阶梯（高风险时仍出最难的题型）；不勾选时忽略前端的指定。</span></div></div>
+    <div class="card mt"><div class="card-body"><b>出题方式与安全等级说明：</b>
+      <span class="muted">无感——只在后台算 PoW；交互——每次从可出题型中随机选一种；自适应（推荐）——低风险无感，中风险随机出题，高风险出列表中最难的题型并把 PoW 提高 4 倍。安全等级支持「标准（L3）」「严格（异常追问）」「堡垒（L4 双轮异构）」：严格模式在命中 Agent 推理停顿、挑题或轨迹异常时原地追加异构第二轮；堡垒模式强制两轮异构验证（运动学拖动 + 高认知视觉/动态题）并收紧触屏容差。16 种交互题难度从低到高：滑块拼图、旋转对齐、推理拼图、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、九宫格计数、空间推理、格式塔与拓扑选格、动态随机点选、三维空间推理。</span></div></div>
   </section>
 
   <section id="tab-policy" role="tabpanel">
@@ -354,26 +354,37 @@ if (!res.isPassed()) {
       <label class="radio-card"><input type="radio" name="mode" value="adaptive"><b>自适应（推荐）</b><span>按风险：无感 → 随机题 → 最难题</span></label>
       <label class="radio-card"><input type="radio" name="mode" value="interactive"><b>交互</b><span>每次从下方题型中随机出一种</span></label>
       <label class="radio-card"><input type="radio" name="mode" value="invisible"><b>无感</b><span>只在后台计算 PoW</span></label></div></div>
+    <div class="form-row"><span class="label">安全等级</span><div class="radio-cards">
+      <label class="radio-card"><input type="radio" name="security_level" value="standard"><b>标准（L3）</b><span>单轮验证，按风险自适应升级</span></label>
+      <label class="radio-card"><input type="radio" name="security_level" value="strict"><b>严格（异常追问）</b><span>命中 Agent 停顿或挑题等异常时原地追问异构第二轮</span></label>
+      <label class="radio-card"><input type="radio" name="security_level" value="fortress"><b>堡垒（L4 双轮异构）</b><span>强制两轮异构验证（运动学 + 高认知）并收紧触屏容差</span></label></div></div>
     <div class="form-row kinds-row"><span class="label">可出题型</span><div class="chips">
       <label class="chip"><input type="checkbox" name="kinds" value="slider">滑块拼图<span class="k-level">易</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="rotate">旋转对齐<span class="k-level">易</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="jigsaw">推理拼图<span class="k-level">中</span></label>
+      <label class="chip"><input type="checkbox" name="kinds" value="slider_orbit">曲线轨道滑块<span class="k-level">中</span><span class="k-new l4" title="需要浏览器组件 0.7.0 及以上">L4</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="click_text">文字点选<span class="k-level">中</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="click_order">语序点选<span class="k-level">较难</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="click_icon">图标点选<span class="k-level">较难</span></label>
+      <label class="chip"><input type="checkbox" name="kinds" value="trace_end">穿插丝带追踪<span class="k-level">较难</span><span class="k-new l4" title="需要浏览器组件 0.7.0 及以上">L4</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="mirror">镜像辨别<span class="k-level">较难</span><span class="k-new" title="需要浏览器组件 0.3.0 及以上">新</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="click_shape">图形点选<span class="k-level">难</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="clock">时钟读数<span class="k-level">难</span><span class="k-new" title="需要浏览器组件 0.3.0 及以上">新</span></label>
       <label class="chip"><input type="checkbox" name="kinds" value="grid_count">九宫格计数<span class="k-level">难</span><span class="k-new" title="需要浏览器组件 0.3.0 及以上">新</span></label>
-      <label class="chip"><input type="checkbox" name="kinds" value="spatial">空间推理<span class="k-level">最难</span></label></div>
-      <div class="help">至少选一种。<a href="/preview" data-tab-open="preview" data-title="题型预览">预览各题型 →</a><br>标“新”的三种需要浏览器组件 0.3.0 及以上：gateway 托管的 /sdk/v1/ 脚本随服务端升级，已经满足；npm 安装的 @botguard/browser 要先升级，否则抽到这三种题会验证失败。新建 action 默认不勾选它们。</div></div>
+      <label class="chip"><input type="checkbox" name="kinds" value="spatial">空间推理<span class="k-level">极难</span></label>
+      <label class="chip"><input type="checkbox" name="kinds" value="gestalt">格式塔与拓扑选格<span class="k-level">极难</span><span class="k-new l4" title="需要浏览器组件 0.7.0 及以上">L4</span></label>
+      <label class="chip"><input type="checkbox" name="kinds" value="motion">动态随机点选<span class="k-level">极难</span><span class="k-new l4" title="需要浏览器组件 0.7.0 及以上">L4</span></label>
+      <label class="chip"><input type="checkbox" name="kinds" value="spatial_3d">三维空间推理<span class="k-level">最难</span><span class="k-new l4" title="需要浏览器组件 0.7.0 及以上">L4</span></label></div>
+      <div class="help">至少选一种。<a href="/preview" data-tab-open="preview" data-title="题型预览">预览各题型 →</a><br>标“新”的三种需要浏览器组件 0.3.0 及以上，标“L4”（及严格/堡垒双轮追问）需要 0.7.0 及以上：gateway 托管的 /sdk/v1/ 脚本随服务端升级，已经满足；npm 安装的 @botguard/browser 要先升级。新建 action 默认勾选基础题型。</div></div>
     <div class="form-row"><label class="chip"><input type="checkbox" name="client_select" value="1">允许页面指定题型（kinds / levels）</label>
       <div class="help">默认不勾选。勾选后机器人也能指定只出最简单的题型；只在确实需要固定题型或难度阶梯时打开，高风险请求不受影响。</div></div>
-    <div class="grid g-2">
+    <div class="grid g-3">
       <div class="form-row"><label class="chip"><input type="checkbox" name="require_intent" value="1">强制业务意图绑定</label>
         <div class="help">前端获取验证须携带服务端预签发的 bgi1 意图凭证，核验时双向校验 intent_hash，防止跨账号/跨订单挪用 token。</div></div>
       <div class="form-row"><label class="chip"><input type="checkbox" name="durable_consume" value="1">持久化防双花账本</label>
         <div class="help">核验通过的 token 同步记入数据库防双花账本，消除 Redis 主从故障切换窗口内的二次重放风险。</div></div>
+      <div class="form-row"><label class="chip"><input type="checkbox" name="reject_exact_ip_change" value="1">精确出口 IP 锁定</label>
+        <div class="help">核验 client_ip 与作答出口精确 IP（/32 或 /64）不一致时直接拒绝核验，防范同 /24 住宅代理池跨节点转卖 token。</div></div>
     </div>
     <div class="grid g-2"><div class="form-row"><label>PoW 子题数</label><input class="input" type="number" name="puzzles" min="1" max="32" required></div>
       <div class="form-row"><label>每题难度（期望尝试次数）</label><input class="input" type="number" name="difficulty" min="1" max="100000000" required></div></div>

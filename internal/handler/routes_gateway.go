@@ -266,6 +266,7 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 		Answer        *logic.SliderAnswer `json:"answer"`
 		Signals       *risk.Signals       `json:"signals"`
 		SignalsSealed string              `json:"signals_sealed"`
+		StepUp        bool                `json:"step_up"`
 	}
 	if err := decodeLimit(w, r, &body, maxSolveBody); err != nil {
 		g.fail(w, r, routeSolutions, err, rid)
@@ -275,7 +276,13 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 		AppKey: body.AppKey, Challenge: body.Challenge, Nonces: body.Nonces,
 		Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r), Answer: body.Answer,
 		Signals: body.Signals, SignalsSealed: body.SignalsSealed,
-		HeaderUA: r.UserAgent(),
+		HeaderUA:        r.UserAgent(),
+		TLSFingerprint:  g.tlsFingerprint(r),
+		SecCHUA:         r.Header.Get("Sec-CH-UA"),
+		SecCHUAPlatform: r.Header.Get("Sec-CH-UA-Platform"),
+		SecCHUAMobile:   r.Header.Get("Sec-CH-UA-Mobile"),
+		SecFetchMode:    r.Header.Get("Sec-Fetch-Mode"),
+		StepUp:          body.StepUp,
 	})
 	cors(w, origin)
 	if err != nil {

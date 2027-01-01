@@ -10,6 +10,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -22,16 +23,21 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/clickshape"
 	"github.com/dkeepersun/BotGuard/internal/service/clicktext"
 	"github.com/dkeepersun/BotGuard/internal/service/clock"
+	"github.com/dkeepersun/BotGuard/internal/service/gestalt"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/gridcount"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen/photos"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
 	"github.com/dkeepersun/BotGuard/internal/service/mirror"
+	"github.com/dkeepersun/BotGuard/internal/service/motion"
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
 	"github.com/dkeepersun/BotGuard/internal/service/slider"
+	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial"
+	"github.com/dkeepersun/BotGuard/internal/service/spatial3d"
+	"github.com/dkeepersun/BotGuard/internal/service/traceend"
 )
 
 // GroundTruth holds the private answer of a generated puzzle. It is used solely
@@ -49,23 +55,31 @@ type GroundTruth struct {
 // Sample holds one generated BotGuard challenge with its public render fields
 // and private ground truth.
 type Sample struct {
-	ID      string
-	Index   int
-	Kind    string
-	BgMode  string
-	Lang    string
-	Width   int
-	Height  int
-	Prompt  string
-	PieceY  int
-	PieceSz int
-	CX      int
-	CY      int
-	Radius  int
-	Track   int
-	Rows    int
-	Cols    int
-	Targets int
+	ID         string
+	Index      int
+	Kind       string
+	BgMode     string
+	Lang       string
+	Width      int
+	Height     int
+	Prompt     string
+	PieceY     int
+	PieceSz    int
+	CX         int
+	CY         int
+	Radius     int
+	Track      int
+	Rows       int
+	Cols       int
+	Targets    int
+	Frames     int
+	FPS        int
+	MotionMode string
+	OrbitP0    [2]float64
+	OrbitP1    [2]float64
+	OrbitP2    [2]float64
+	Theta0     float64
+	Omega      float64
 
 	// ImageDataURL is the primary rendered puzzle image shown to a solver.
 	ImageDataURL string
@@ -87,6 +101,7 @@ type CorpusOptions struct {
 	BgMode         string
 	Lang           string
 	Seed           uint64
+	MotionMode     string
 }
 
 // ParseKinds parses a comma-separated kind list or "all" into validated
@@ -165,12 +180,20 @@ func GenerateCorpus(opts CorpusOptions) ([]Sample, error) {
 		return nil, err
 	}
 
+	motionMode := strings.ToLower(strings.TrimSpace(opts.MotionMode))
+	if motionMode == "" {
+		motionMode = "single"
+	}
+	if motionMode != "single" && motionMode != "multi" {
+		return nil, fmt.Errorf("unsupported motion mode %q (valid: single, multi)", opts.MotionMode)
+	}
+
 	out := make([]Sample, 0, len(opts.Kinds)*opts.SamplesPerKind)
 	for _, kind := range opts.Kinds {
 		kindSalt := hashKindSalt(kind)
 		rng := rand.New(rand.NewPCG(opts.Seed^kindSalt, kindSalt|1))
 		for i := range opts.SamplesPerKind {
-			s, err := generateOne(rng, src, kind, opts.BgMode, lang, i)
+			s, err := generateOne(rng, src, kind, opts.BgMode, lang, motionMode, i)
 			if err != nil {
 				return nil, fmt.Errorf("generate %s #%d: %w", kind, i+1, err)
 			}
@@ -191,7 +214,7 @@ func hashKindSalt(kind string) uint64 {
 	return h
 }
 
-func generateOne(r *rand.Rand, src imagegen.Source, kind, bgMode, lang string, idx int) (Sample, error) {
+func generateOne(r *rand.Rand, src imagegen.Source, kind, bgMode, lang, motionMode string, idx int) (Sample, error) {
 	id := fmt.Sprintf("%s-%04d", kind, idx+1)
 	base := Sample{
 		ID:     id,
@@ -219,6 +242,32 @@ func generateOne(r *rand.Rand, src imagegen.Source, kind, bgMode, lang string, i
 		base.RawBackgroundDataURL = pz.Background
 		base.RawOverlayDataURL = pz.Piece
 		base.Truth.TargetX = pz.X
+		return base, nil
+
+	case domain.KindSliderOrbit:
+		pz, err := sliderorbit.Generate(r, src)
+		if err != nil {
+			return Sample{}, err
+		}
+		cx, cy := pz.Pos(0)
+		stageURL, err := compositeRotatedOverlay(pz.Background, pz.Piece, cx, cy, pz.Theta0)
+		if err != nil {
+			return Sample{}, fmt.Errorf("composite slider_orbit stage: %w", err)
+		}
+		base.Width = sliderorbit.Width
+		base.Height = sliderorbit.Height
+		base.PieceSz = sliderorbit.PieceSize
+		base.Track = sliderorbit.Track
+		base.OrbitP0 = pz.P0
+		base.OrbitP1 = pz.P1
+		base.OrbitP2 = pz.P2
+		base.Theta0 = pz.Theta0
+		base.Omega = pz.Omega
+		base.ImageDataURL = stageURL
+		base.RawBackgroundDataURL = pz.Background
+		base.RawOverlayDataURL = pz.Piece
+		base.Truth.TargetX = int(math.Round(pz.AnswerX()))
+		base.Truth.AnswerX = pz.AnswerX()
 		return base, nil
 
 	case domain.KindRotate:
@@ -304,6 +353,39 @@ func generateOne(r *rand.Rand, src imagegen.Source, kind, bgMode, lang string, i
 		}
 		return fillClickSample(base, pz, lang), nil
 
+	case domain.KindTraceEnd:
+		pz, err := traceend.Generate(r, src)
+		if err != nil {
+			return Sample{}, err
+		}
+		return fillClickSample(base, pz, lang), nil
+
+	case domain.KindSpatial3D:
+		pz, err := spatial3d.Generate(r, src)
+		if err != nil {
+			return Sample{}, err
+		}
+		return fillClickSample(base, pz, lang), nil
+
+	case domain.KindMotion:
+		pz, err := motion.Generate(r, src)
+		if err != nil {
+			return Sample{}, err
+		}
+		s := fillClickSample(base, pz, lang)
+		s.Frames = pz.Frames
+		s.FPS = pz.FPS
+		s.MotionMode = motionMode
+		s.RawBackgroundDataURL = pz.Image
+		if motionMode != "multi" {
+			frame0, ferr := cropTopFrame(pz.Image, pz.Width, pz.Height)
+			if ferr != nil {
+				return Sample{}, fmt.Errorf("crop motion frame 0: %w", ferr)
+			}
+			s.ImageDataURL = frame0
+		}
+		return s, nil
+
 	case domain.KindGridCount:
 		pz, err := gridcount.Generate(r, src)
 		if err != nil {
@@ -313,6 +395,13 @@ func generateOne(r *rand.Rand, src imagegen.Source, kind, bgMode, lang string, i
 
 	case domain.KindMirror:
 		pz, err := mirror.Generate(r, src)
+		if err != nil {
+			return Sample{}, err
+		}
+		return fillGridSample(base, pz, lang), nil
+
+	case domain.KindGestalt:
+		pz, err := gestalt.Generate(r, src)
 		if err != nil {
 			return Sample{}, err
 		}
@@ -428,6 +517,66 @@ func compositeOverlay(bgDataURL, overlayDataURL string, ox, oy int) (string, err
 	return imagegen.DataURL("image/png", buf.Bytes()), nil
 }
 
+func compositeRotatedOverlay(bgDataURL, overlayDataURL string, cx, cy, deg float64) (string, error) {
+	bgImg, _, err := decodeDataURLImage(bgDataURL)
+	if err != nil {
+		return "", err
+	}
+	ovImg, _, err := decodeDataURLImage(overlayDataURL)
+	if err != nil {
+		return "", err
+	}
+	canvas := toRGBAImage(bgImg)
+	ov := toRGBAImage(ovImg)
+	ow, oh := ov.Rect.Dx(), ov.Rect.Dy()
+	halfX, halfY := float64(ow)/2, float64(oh)/2
+	rad := deg * math.Pi / 180
+	cosA, sinA := math.Cos(rad), math.Sin(rad)
+	radBox := int(math.Ceil(math.Hypot(halfX, halfY))) + 2
+	x0, y0 := max(0, int(cx)-radBox), max(0, int(cy)-radBox)
+	x1, y1 := min(canvas.Rect.Dx(), int(cx)+radBox+1), min(canvas.Rect.Dy(), int(cy)+radBox+1)
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			dx, dy := float64(px)+0.5-cx, float64(py)+0.5-cy
+			lx := dx*cosA + dy*sinA + halfX - 0.5
+			ly := -dx*sinA + dy*cosA + halfY - 0.5
+			ix, iy := int(math.Round(lx)), int(math.Round(ly))
+			if ix < 0 || iy < 0 || ix >= ow || iy >= oh {
+				continue
+			}
+			si := ov.PixOffset(ix, iy)
+			a := float64(ov.Pix[si+3]) / 255.0
+			if a <= 0 {
+				continue
+			}
+			di := canvas.PixOffset(px, py)
+			for c := range 3 {
+				canvas.Pix[di+c] = uint8(math.Round(float64(canvas.Pix[di+c])*(1-a) + float64(ov.Pix[si+c])*a))
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, canvas); err != nil {
+		return "", err
+	}
+	return imagegen.DataURL("image/png", buf.Bytes()), nil
+}
+
+func cropTopFrame(spriteDataURL string, w, h int) (string, error) {
+	img, _, err := decodeDataURLImage(spriteDataURL)
+	if err != nil {
+		return "", err
+	}
+	rgba := toRGBAImage(img)
+	frame := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(frame, frame.Rect, rgba, image.Point{0, 0}, draw.Src)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, frame, &jpeg.Options{Quality: 85}); err != nil {
+		return "", err
+	}
+	return imagegen.DataURL("image/jpeg", buf.Bytes()), nil
+}
+
 // Manifest contains public-only exported corpus metadata without ground-truth answers.
 type Manifest struct {
 	Version int             `json:"version"`
@@ -510,7 +659,7 @@ func ExportCorpus(dir string, samples []Sample) (string, error) {
 		}
 		overlaySuffix := "_overlay"
 		switch s.Kind {
-		case domain.KindSlider:
+		case domain.KindSlider, domain.KindSliderOrbit:
 			overlaySuffix = "_piece"
 		case domain.KindRotate:
 			overlaySuffix = "_disc"

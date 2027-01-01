@@ -33,18 +33,20 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
 	"github.com/dkeepersun/BotGuard/internal/service/signature"
 	"github.com/dkeepersun/BotGuard/internal/service/slider"
+	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
-	tokenPrefix  = "bgt1"
-	maxTokenLen  = 256
-	rateWindow   = time.Minute
-	dimChallenge = "challenge"
-	dimSolve     = "solve"
-	dimVerify    = "verify"
-	dimAuthFail  = "authfail"
-	signedPath   = "/v1/verify"
+	tokenPrefix        = "bgt1"
+	maxTokenLen        = 256
+	rateWindow         = time.Minute
+	dimChallenge       = "challenge"
+	dimSolve           = "solve"
+	dimVerify          = "verify"
+	dimAuthFail        = "authfail"
+	dimIntentChallenge = "intentchallenge"
+	signedPath         = "/v1/verify"
 )
 
 type Settings struct {
@@ -75,6 +77,9 @@ type Settings struct {
 	// (IPv4 /24, IPv6 /48) across apps; beyond it issuing answers 429. Zero
 	// disables it.
 	ChallengePerPrefixPerMinute int
+	// IntentChallengePerMinute bounds challenges per bgi1 intent_hash before
+	// adding INTENT_HIGH_RATE (+35) and answering 429 above 3x. Zero disables it.
+	IntentChallengePerMinute int
 
 	// Risk thresholds and the PoW multipliers they trigger.
 	RiskMedium               int
@@ -90,7 +95,11 @@ type Settings struct {
 	FailureWindow         time.Duration
 	// FailureBlockThreshold failed solves from one IP within FailureWindow
 	// make issuing answer 429 until they age out. Zero disables it.
-	FailureBlockThreshold int
+	FailureBlockThreshold       int
+	PrefixFailureBlockThreshold int
+	IntentFailureBlockThreshold int
+	GrindingEscalateThreshold   int
+	GrindingBlockThreshold      int
 	// LadderDowngradePasses passes in a row move a client one rung down the
 	// kind ladder a page asked for; LadderWindow is how long the rung lasts
 	// after the client's last solve.
@@ -140,6 +149,7 @@ type Gateway struct {
 	Now      func() time.Time
 	// Puzzles and Clicks generate challenges; nil uses crypto-seeded generators.
 	Puzzles func() (slider.Puzzle, error)
+	Orbits  func() (sliderorbit.Puzzle, error)
 	Clicks  func(kind string) (click.Puzzle, error)
 	Rotates func() (rotate.Puzzle, error)
 	Jigsaws func() (jigsaw.Puzzle, error)
@@ -225,6 +235,18 @@ func newToken(appKey string) (string, error) {
 func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+func exactBucketDigest(ip netip.Addr) string {
+	if !ip.IsValid() {
+		return ""
+	}
+	b := clientip.Bucket(ip)
+	if b == "" || b == "unknown" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("bg-exact-ip-v1\x00" + b))
+	return hex.EncodeToString(sum[:8])
 }
 
 // tokenApp returns the app key embedded in a well-formed token.
@@ -405,11 +427,18 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	} else if owner != app.AppKey {
 		forced = repository.ReasonApp
 	}
+	act, hasAct := app.Actions[in.Action]
+	rejectExact := hasAct && act.RejectExactIPChange
 	userPrefix := ""
+	userExact := ""
 	digestInput := strconv.FormatInt(app.ID, 10) + "|" + in.Action + "|" + tokenHash
 	if in.UserIP.IsValid() {
 		userPrefix = clientip.Prefix(in.UserIP)
 		digestInput += "|" + userPrefix
+		if rejectExact {
+			userExact = exactBucketDigest(in.UserIP)
+			digestInput += "|exact:" + userExact
+		}
 	}
 	if in.IntentHash != "" {
 		digestInput += "|intent:" + in.IntentHash
@@ -418,7 +447,6 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	reqDigest := hex.EncodeToString(digest[:])
 	nowUnix := g.Now().Unix()
 
-	act, hasAct := app.Actions[in.Action]
 	durable := g.Ledger != nil && hasAct && act.DurableConsume
 	if durable {
 		stored, lerr := g.Ledger.ByRequestID(ctx, app.ID, in.RequestID)
@@ -445,17 +473,19 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	}
 
 	outcome, _, err := g.State.Consume(ctx, repository.ConsumeInput{
-		AppID:          app.ID,
-		RequestID:      in.RequestID,
-		RequestDigest:  reqDigest,
-		TokenHash:      tokenHash,
-		Action:         in.Action,
-		UserPrefix:     userPrefix,
-		IntentHash:     in.IntentHash,
-		AllowedOrigins: app.Origins,
-		Forced:         forced,
-		Now:            nowUnix,
-		ResultTTL:      g.Settings.ResultTTL,
+		AppID:           app.ID,
+		RequestID:       in.RequestID,
+		RequestDigest:   reqDigest,
+		TokenHash:       tokenHash,
+		Action:          in.Action,
+		UserPrefix:      userPrefix,
+		UserExactBucket: userExact,
+		RejectExactIP:   rejectExact,
+		IntentHash:      in.IntentHash,
+		AllowedOrigins:  app.Origins,
+		Forced:          forced,
+		Now:             nowUnix,
+		ResultTTL:       g.Settings.ResultTTL,
 	})
 	if errors.Is(err, repository.ErrIdempotencyConflict) {
 		return nil, errx.ErrIdempotency
@@ -600,22 +630,54 @@ func (g *Gateway) SignalSeal() (bucket string, keyHex string) {
 	return strconv.FormatInt(unixHour, 10), hex.EncodeToString(key)
 }
 
-// OpenSealedSignals verifies and decrypts v1.<bucket>.<nonce>.<cipher>.<mac>,
-// accepting the current hour bucket, unixHour-1, and unixHour+1 (clock skew)
-// and verifying that the authentication tag binds (bucket, appKey, action).
+// OpenSealedSignals verifies and decrypts v1.<bucket>.<nonce>.<cipher>.<mac> or
+// v2.<bucket>.<ts>.<nonce>.<cipher>.<mac> on /v1/challenges (empty challengeID).
 func (g *Gateway) OpenSealedSignals(sealed, appKey, action string) (*risk.Signals, bool) {
+	return g.OpenSealedSignalsFor(sealed, appKey, action, "")
+}
+
+// OpenSealedSignalsFor verifies and decrypts both v1 and v2 sealed signal
+// envelopes. v2 enforces a stateless 60 s client-timestamp replay window (zero
+// Redis writes) and binds challengeID in the HMAC tag on /v1/solutions so a
+// sealed payload captured on /v1/challenges or another challenge cannot be replayed.
+func (g *Gateway) OpenSealedSignalsFor(sealed, appKey, action, challengeID string) (*risk.Signals, bool) {
 	if len(sealed) == 0 || len(sealed) > maxSealedSignalsLen {
 		return nil, false
 	}
 	parts := strings.Split(sealed, ".")
-	if len(parts) != 5 || parts[0] != "v1" {
+	var (
+		ver       = parts[0]
+		bucketStr string
+		nonceB64  string
+		cipherB64 string
+		macB64    string
+		header    string
+	)
+	nowUnix := g.now().Unix()
+	switch {
+	case ver == "v1" && len(parts) == 5:
+		bucketStr, nonceB64, cipherB64, macB64 = parts[1], parts[2], parts[3], parts[4]
+		header = parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3]
+	case ver == "v2" && len(parts) == 6:
+		bucketStr = parts[1]
+		ts, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil || strconv.FormatInt(ts, 10) != parts[2] {
+			return nil, false
+		}
+		skew := max(int64(5), int64(g.Settings.ClockSkew/time.Second))
+		if d := nowUnix - ts; d > 60+skew || d < -(60+skew) {
+			return nil, false
+		}
+		nonceB64, cipherB64, macB64 = parts[3], parts[4], parts[5]
+		header = parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3] + "." + parts[4]
+	default:
 		return nil, false
 	}
-	bucketHour, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || strconv.FormatInt(bucketHour, 10) != parts[1] {
+	bucketHour, err := strconv.ParseInt(bucketStr, 10, 64)
+	if err != nil || strconv.FormatInt(bucketHour, 10) != bucketStr {
 		return nil, false
 	}
-	curHour := g.now().Unix() / 3600
+	curHour := nowUnix / 3600
 	if bucketHour < curHour-1 || bucketHour > curHour+1 {
 		return nil, false
 	}
@@ -623,21 +685,26 @@ func (g *Gateway) OpenSealedSignals(sealed, appKey, action string) (*risk.Signal
 	if !ok {
 		return nil, false
 	}
-	nonce, err := base64.RawURLEncoding.DecodeString(parts[2])
+	nonce, err := base64.RawURLEncoding.DecodeString(nonceB64)
 	if err != nil || len(nonce) != 12 {
 		return nil, false
 	}
-	cipherText, err := base64.RawURLEncoding.DecodeString(parts[3])
+	cipherText, err := base64.RawURLEncoding.DecodeString(cipherB64)
 	if err != nil || len(cipherText) == 0 {
 		return nil, false
 	}
-	gotMAC, err := base64.RawURLEncoding.DecodeString(parts[4])
+	gotMAC, err := base64.RawURLEncoding.DecodeString(macB64)
 	if err != nil || len(gotMAC) != 32 {
 		return nil, false
 	}
-	header := parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3]
 	macH := hmac.New(sha256.New, key)
-	_, _ = fmt.Fprintf(macH, "bg-seal-mac\x00%s\x00%d:%s\x00%d:%s", header, len(appKey), appKey, len(action), action)
+	if ver == "v2" {
+		_, _ = fmt.Fprintf(macH, "bg-seal-mac-v2\x00%s\x00%d:%s\x00%d:%s\x00%d:%s",
+			header, len(appKey), appKey, len(action), action, len(challengeID), challengeID)
+	} else {
+		_, _ = fmt.Fprintf(macH, "bg-seal-mac\x00%s\x00%d:%s\x00%d:%s",
+			header, len(appKey), appKey, len(action), action)
+	}
 	if !hmac.Equal(gotMAC, macH.Sum(nil)) {
 		return nil, false
 	}

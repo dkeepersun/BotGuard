@@ -13,16 +13,21 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/clickshape"
 	"github.com/dkeepersun/BotGuard/internal/service/clicktext"
 	"github.com/dkeepersun/BotGuard/internal/service/clock"
+	"github.com/dkeepersun/BotGuard/internal/service/gestalt"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/gridcount"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/jigsaw"
 	"github.com/dkeepersun/BotGuard/internal/service/mirror"
+	"github.com/dkeepersun/BotGuard/internal/service/motion"
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"github.com/dkeepersun/BotGuard/internal/service/qrcode"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
 	"github.com/dkeepersun/BotGuard/internal/service/slider"
+	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial"
+	"github.com/dkeepersun/BotGuard/internal/service/spatial3d"
+	"github.com/dkeepersun/BotGuard/internal/service/traceend"
 )
 
 // qrSVG renders an otpauth URI for authenticator apps; empty if it does not
@@ -75,6 +80,16 @@ func (s *Server) previewAPI(w http.ResponseWriter, r *http.Request, p *logic.Pri
 		}
 		out["slider"] = map[string]any{"width": slider.Width, "height": slider.Height, "background": pz.Background, "piece": pz.Piece,
 			"piece_y": pz.Y, "piece_size": slider.PieceSize, "answer_x": pz.X}
+	case domain.KindSliderOrbit:
+		pz, err := sliderorbit.Generate(rnd, src)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		out["orbit"] = map[string]any{"width": sliderorbit.Width, "height": sliderorbit.Height, "background": pz.Background, "piece": pz.Piece,
+			"piece_size": sliderorbit.PieceSize, "p0": pz.P0, "p1": pz.P1, "p2": pz.P2,
+			"theta0": pz.Theta0, "omega": pz.Omega, "track": sliderorbit.Track,
+			"answer_u": pz.U, "answer_x": pz.AnswerX(), "answer_deg": pz.Angle(pz.U)}
 	case domain.KindRotate:
 		pz, err := rotate.Generate(rnd, src)
 		if err != nil {
@@ -91,20 +106,28 @@ func (s *Server) previewAPI(w http.ResponseWriter, r *http.Request, p *logic.Pri
 		}
 		out["jigsaw"] = map[string]any{"width": jigsaw.Width, "height": jigsaw.Height, "image": pz.Image, "rows": jigsaw.Rows, "cols": jigsaw.Cols,
 			"swap": []int{pz.A, pz.B}}
-	case domain.KindClickText, domain.KindClickOrder, domain.KindClickIcon, domain.KindClickShape, domain.KindClock, domain.KindSpatial:
+	case domain.KindClickText, domain.KindClickOrder, domain.KindClickIcon, domain.KindTraceEnd, domain.KindClickShape, domain.KindClock, domain.KindSpatial, domain.KindMotion, domain.KindSpatial3D:
 		generate := map[string]func(*rand.Rand, imagegen.Source) (click.Puzzle, error){
 			domain.KindClickText: clicktext.Generate, domain.KindClickOrder: clicktext.GenerateOrder, domain.KindClickIcon: clickicon.Generate,
-			domain.KindClickShape: clickshape.Generate, domain.KindClock: clock.Generate, domain.KindSpatial: spatial.Generate,
+			domain.KindTraceEnd: traceend.Generate, domain.KindClickShape: clickshape.Generate, domain.KindClock: clock.Generate,
+			domain.KindSpatial: spatial.Generate, domain.KindMotion: motion.Generate, domain.KindSpatial3D: spatial3d.Generate,
 		}[kind]
 		pz, err := generate(rnd, src)
 		if err != nil {
 			s.serverError(w, r, err)
 			return
 		}
-		out["click"] = map[string]any{"width": pz.Width, "height": pz.Height, "image": pz.Image, "prompt": pz.Prompts.In(lang),
+		m := map[string]any{"width": pz.Width, "height": pz.Height, "image": pz.Image, "prompt": pz.Prompts.In(lang),
 			"prompt_image": pz.PromptImage, "targets": pz.Targets}
-	case domain.KindGridCount, domain.KindMirror:
-		generate := map[string]func(*rand.Rand, imagegen.Source) (grid.Puzzle, error){domain.KindGridCount: gridcount.Generate, domain.KindMirror: mirror.Generate}[kind]
+		if pz.Frames > 1 {
+			m["frames"] = pz.Frames
+			m["fps"] = pz.FPS
+		}
+		out["click"] = m
+	case domain.KindGridCount, domain.KindMirror, domain.KindGestalt:
+		generate := map[string]func(*rand.Rand, imagegen.Source) (grid.Puzzle, error){
+			domain.KindGridCount: gridcount.Generate, domain.KindMirror: mirror.Generate, domain.KindGestalt: gestalt.Generate,
+		}[kind]
 		pz, err := generate(rnd, src)
 		if err != nil {
 			s.serverError(w, r, err)

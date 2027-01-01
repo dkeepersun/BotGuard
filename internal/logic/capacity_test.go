@@ -169,37 +169,78 @@ func TestDegradedDifficultyFloor(t *testing.T) {
 	}
 }
 
-// The pool holds pictures from the default background source, so an app
-// with its own background setting never takes from it: with every slot busy
-// it degrades instead.
-func TestPuzzlePoolOnlyServesDefaultBackgrounds(t *testing.T) {
+// The multi-background sharded pool pre-warms built-in "mixed", "photo", and
+// "procedural" shards (eliminating CAPACITY_DEGRADED for non-default built-in
+// background modes) and activates bounded per-(app, version) micro-ring shards
+// for private uploaded backgrounds while invalidating stale versions.
+func TestPuzzlePoolServesBuiltinAndCustomBackgroundShards(t *testing.T) {
 	h := newHarness(t)
 	withPuzzle(h)
+	var made atomic.Int64
+	h.g.Puzzles = func() (slider.Puzzle, error) {
+		n := made.Add(1)
+		return slider.Puzzle{Background: "data:image/jpeg;base64,AA==", Piece: "data:image/png;base64,AA==", X: answerX, Y: int(n)}, nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h.g.StartPuzzlePool(ctx, 3, 1)
-	deadline := time.Now().Add(5 * time.Second)
-	for h.g.pool.short() != "" {
-		if time.Now().After(deadline) {
-			t.Fatal("pool never filled")
+	waitFull := func() {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for h.g.pool.short() != "" {
+			if time.Now().After(deadline) {
+				t.Fatal("pool never filled")
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
+	waitFull()
+
 	slots := h.g.slots()
-	for range cap(slots) {
-		slots <- struct{}{}
+	lockSlots := func() {
+		for range cap(slots) {
+			slots <- struct{}{}
+		}
 	}
-	defer func() {
+	unlockSlots := func() {
 		for range cap(slots) {
 			<-slots
 		}
-	}()
-	h.apps.apps[appA].Background = domain.Background{Mode: domain.BackgroundProcedural}
+	}
+
+	// 1. All three built-in modes ("procedural", "photo", "mixed") are served
+	// directly from their pre-warmed shards even when every slot is saturated.
+	lockSlots()
+	for _, mode := range []string{domain.BackgroundProcedural, domain.BackgroundPhoto, domain.BackgroundMixed} {
+		h.apps.apps[appA].Background = domain.Background{Mode: mode}
+		if c := h.issueFor(t, "slide", clean(), false); c.Kind != domain.KindSlider {
+			unlockSlots()
+			t.Fatalf("built-in %s shard not served from pool under saturation: %+v", mode, c.Kind)
+		}
+	}
+
+	// 2. An app with private uploaded photos (Uploads > 0) does NOT borrow from
+	// the shared built-in shards on its first request (degrades if saturated),
+	// activates its isolated (appID, bgVersion) micro-ring shard, and then serves
+	// bursts once background workers fill that shard.
+	h.apps.apps[appA].Background = domain.Background{Mode: domain.BackgroundPhoto, Uploads: 2, Version: 1}
 	if c := h.issueFor(t, "slide", clean(), false); c.Kind != domain.KindInvisible {
-		t.Fatalf("own background served from the pool: %+v", c.Kind)
+		unlockSlots()
+		t.Fatalf("unwarmed private upload shard borrowed from built-in pool: %s", c.Kind)
 	}
-	h.apps.apps[appA].Background = domain.Background{}
+	unlockSlots()
+	waitFull()
+
+	lockSlots()
 	if c := h.issueFor(t, "slide", clean(), false); c.Kind != domain.KindSlider {
-		t.Fatalf("default background not served from the pool: %+v", c.Kind)
+		unlockSlots()
+		t.Fatalf("warmed private upload micro-ring shard failed under saturation: %s", c.Kind)
 	}
+	// Bumping Background.Version invalidates the v1 shard immediately.
+	h.apps.apps[appA].Background = domain.Background{Mode: domain.BackgroundPhoto, Uploads: 3, Version: 2}
+	if c := h.issueFor(t, "slide", clean(), false); c.Kind != domain.KindInvisible {
+		unlockSlots()
+		t.Fatalf("stale private upload version v1 served after bump to v2: %s", c.Kind)
+	}
+	unlockSlots()
 }

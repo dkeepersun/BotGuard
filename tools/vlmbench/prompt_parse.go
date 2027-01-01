@@ -30,6 +30,11 @@ func BuildUserPrompt(s Sample) string {
 			s.PieceSz, s.PieceSz, s.PieceY, s.Width, s.Height)
 		b.WriteString(`Return ONLY JSON: {"x": <number>}`)
 
+	case s.Kind == domain.KindSliderOrbit:
+		fmt.Fprintf(&b, "Task: As slider drag x moves in [0, %d] (u = x / %d in [0, 1]), the %dx%d piece center follows quadratic Bezier P(u) with P0=[%.1f, %.1f], P1=[%.1f, %.1f], P2=[%.1f, %.1f] while rotating clockwise by Theta(u) = %.1f + (%.1f)*u degrees. Find the slider x in [0, %d] where the piece aligns in both position and orientation with the true cutout.\n",
+			s.Track, s.Track, s.PieceSz, s.PieceSz, s.OrbitP0[0], s.OrbitP0[1], s.OrbitP1[0], s.OrbitP1[1], s.OrbitP2[0], s.OrbitP2[1], s.Theta0, s.Omega, s.Track)
+		b.WriteString(`Return ONLY JSON: {"x": <number>}`)
+
 	case s.Kind == domain.KindRotate:
 		fmt.Fprintf(&b, "Task: The circular disc centered at (cx=%d, cy=%d, radius=%d) has been rotated away from alignment with the surrounding image. Determine the clockwise rotation angle in degrees in [0, 360) required to restore continuous alignment across the disc boundary (or equivalent slider drag x on track=%d where x = degrees / 360 * %d).\n",
 			s.CX, s.CY, s.Radius, s.Track, s.Track)
@@ -45,7 +50,11 @@ func BuildUserPrompt(s Sample) string {
 		if s.PromptImageDataURL != "" {
 			b.WriteString("A second reference image is attached showing the target icons in left-to-right click order.\n")
 		}
-		fmt.Fprintf(&b, "Task: Locate the %d required targets in the exact requested order and provide each click center [x, y] in pixel coordinates of the first (%dx%d) image.\n",
+		if s.Kind == domain.KindMotion && s.MotionMode == "multi" && s.Frames > 1 {
+			fmt.Fprintf(&b, "Note: The attached vertical sprite sheet stacks %d animation frames (%dx%d each, top-to-bottom at %d FPS). Report target coordinates [x, y] within a single %dx%d frame.\n",
+				s.Frames, s.Width, s.Height, s.FPS, s.Width, s.Height)
+		}
+		fmt.Fprintf(&b, "Task: Locate the %d required targets in the exact requested order and provide each click center [x, y] in pixel coordinates of the %dx%d stage.\n",
 			s.Targets, s.Width, s.Height)
 		b.WriteString(`Return ONLY JSON: {"clicks": [[<x>, <y>], ...]}`)
 
@@ -157,7 +166,7 @@ func ParsePrediction(kind, raw string) (Prediction, error) {
 	pred := Prediction{Raw: raw}
 
 	switch {
-	case kind == domain.KindSlider:
+	case kind == domain.KindSlider || kind == domain.KindSliderOrbit:
 		rawX, ok := m["x"]
 		if !ok {
 			return pred, errors.New("missing required field \"x\"")

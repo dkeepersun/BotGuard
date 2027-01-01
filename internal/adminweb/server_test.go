@@ -625,23 +625,94 @@ func TestMustChangePasswordBlocksWriteActions(t *testing.T) {
 
 func TestReasonTextLabels(t *testing.T) {
 	for code, want := range map[string]string{
-		"WORKER_MISMATCH":       "Worker 环境不一致",
-		"MEDIA_MISMATCH":        "媒体与屏幕特征矛盾",
-		"CANVAS_TAMPERED":       "Canvas 读数被篡改",
-		"CANVAS_NO_WEBDRIVER":   "Canvas 被改写但无 WebDriver",
-		"CLIENT_HINTS_MISMATCH": "请求头特征矛盾",
-		"TLS_UA_MISMATCH":       "TLS 指纹与浏览器不符",
-		"UNSEALED_SIGNALS":      "信号未封装",
-		"VERIFY_IP_CHANGED":     "核验网段变化",
-		"IP_ALLOWLISTED":        "IP 白名单放行",
-		"IP_FORBIDDEN":          "IP 已被封禁",
-		"CLICK_PATH_SUSPICIOUS": "点击轨迹异常",
-		"INTENT_MISMATCH":       "业务意图不符",
-		"INTENT_REQUIRED":       "缺少业务意图凭证",
-		"INTENT_INVALID":        "业务意图凭证无效",
+		"WORKER_MISMATCH":        "Worker 环境不一致",
+		"MEDIA_MISMATCH":         "媒体与屏幕特征矛盾",
+		"CANVAS_TAMPERED":        "Canvas 读数被篡改",
+		"CANVAS_NO_WEBDRIVER":    "Canvas 被改写但无 WebDriver",
+		"CLIENT_HINTS_MISMATCH":  "请求头特征矛盾",
+		"TLS_UA_MISMATCH":        "TLS 指纹与浏览器不符",
+		"UNSEALED_SIGNALS":       "信号未封装",
+		"VERIFY_IP_CHANGED":      "核验网段变化",
+		"IP_ALLOWLISTED":         "IP 白名单放行",
+		"IP_FORBIDDEN":           "IP 已被封禁",
+		"CLICK_PATH_SUSPICIOUS":  "点击轨迹异常",
+		"INTENT_MISMATCH":        "业务意图不符",
+		"INTENT_REQUIRED":        "缺少业务意图凭证",
+		"INTENT_INVALID":         "业务意图凭证无效",
+		"CHALLENGE_GRINDING":     "高频放弃重抽（挑题）",
+		"SESSION_MISMATCH":       "签发与提交会话特征不符",
+		"INTENT_HIGH_RATE":       "同一业务意图请求频繁",
+		"INTENT_RECENT_FAILURES": "同一业务意图近期多次失败",
+		"AGENT_REASONING_PAUSE":  "多模态 Agent 推理停顿",
+		"DWELL_SUSPICIOUS":       "触屏按压驻留时间异常",
+		"EXACT_IP_CHANGED":       "同网段内精确出口 IP 变化",
+		"CRITICAL_RISK":          "极高风险（L4 临界标记）",
 	} {
 		if got := reasonText(code); got != want {
 			t.Errorf("reasonText(%q) = %q, want %q", code, got, want)
+		}
+	}
+}
+
+func TestL4FortressPolicyAndPreviewAPI(t *testing.T) {
+	e := newEnv(t)
+	b := e.owner()
+	ctx := repository.WithActor(context.Background(), "cli:test", "")
+	key, err := e.web.Apps.CreateApp(ctx, "堡垒应用", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := b.csrf("/apps/" + key + "?tab=actions")
+	resp, _ := b.post("/apps/"+key+"/actions/save", url.Values{
+		"_csrf":                  {token},
+		"action":                 {"transfer"},
+		"enabled":                {"1"},
+		"mode":                   {"adaptive"},
+		"security_level":         {"fortress"},
+		"kinds":                  {"slider_orbit", "trace_end", "gestalt", "motion", "spatial_3d"},
+		"require_intent":         {"1"},
+		"durable_consume":        {"1"},
+		"reject_exact_ip_change": {"1"},
+		"puzzles":                {"12"},
+		"difficulty":             {"6000"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("save fortress action: %d", resp.StatusCode)
+	}
+	_, body := b.get("/apps/" + key + "?tab=actions")
+	for _, want := range []string{
+		"堡垒模式（L4 双轮异构）",
+		"精确 IP 锁定",
+		`data-fill-security-level="fortress"`,
+		`data-fill-reject-exact-ip-change="1"`,
+		"曲线轨道滑块",
+		"穿插丝带追踪",
+		"格式塔与拓扑选格",
+		"动态随机点选",
+		"三维空间推理",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("actions tab missing %q", want)
+		}
+	}
+	_, auditBody := b.get("/audit?op=action.")
+	for _, want := range []string{"安全等级", "堡垒（L4 双轮异构）", "精确 IP 锁定"} {
+		if !strings.Contains(auditBody, want) {
+			t.Fatalf("audit detail missing %q", want)
+		}
+	}
+
+	// Verify /api/preview for all 5 new L4 challenge kinds.
+	for kind, expectSub := range map[string]string{
+		"slider_orbit": `"orbit":{`,
+		"trace_end":    `"click":{`,
+		"gestalt":      `"grid":{`,
+		"motion":       `"frames":8`,
+		"spatial_3d":   `"click":{`,
+	} {
+		pr, pbody := b.get("/api/preview?kind=" + kind)
+		if pr.StatusCode != 200 || !strings.Contains(pbody, expectSub) {
+			t.Fatalf("preview %s: status=%d body=%.200s", kind, pr.StatusCode, pbody)
 		}
 	}
 }

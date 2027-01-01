@@ -516,21 +516,34 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 		patched := strings.Replace(sdkW.Body.String(), "'./spawn.js'", "'./spawn.js'", 1)
 		_ = os.WriteFile(filepath.Join(dir, "signals.mjs"), []byte(patched), 0o600)
 		script := `import { sealSignals } from './signals.mjs';
-const s = await sealSignals({ user_agent: ` + strconv.Quote(chromeUA) + `, ms_to_click: 1900, pointer_moves_before_click: 24, pointer_type: 'mouse', worker_mismatch: true }, 'app_public', 'login');
-process.stdout.write(s || '');`
+const sig = { user_agent: ` + strconv.Quote(chromeUA) + `, ms_to_click: 1900, pointer_moves_before_click: 24, pointer_type: 'mouse', worker_mismatch: true };
+const s1 = await sealSignals(sig, 'app_public', 'login', undefined, { ts: Math.floor(Date.now() / 1000) });
+process.stdout.write(s1 || '');`
 		cmd := exec.Command(node, "--input-type=module", "-e", script)
 		cmd.Dir = dir
 		jsOut, err := cmd.CombinedOutput()
-		if err != nil || !strings.HasPrefix(string(jsOut), "v1."+bucket+".") {
-			t.Fatalf("node sealSignals failed: %v %q", err, string(jsOut))
+		if err != nil || !strings.HasPrefix(string(jsOut), "v2."+bucket+".") {
+			t.Fatalf("node sealSignals v2 failed: %v %q", err, string(jsOut))
 		}
-		jsSealed := string(jsOut)
-		issueBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "action": "login", "signals_sealed": jsSealed})
+		jsSealedIssue := string(jsOut)
+		issueBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "action": "login", "signals_sealed": jsSealedIssue})
 		_, env := call(t, h, http.MethodPost, "/v1/challenges", "application/json", origin, "", string(issueBody))
 		var ch logic.IssueOutput
 		_ = json.Unmarshal(env.Data, &ch)
+
+		// Seal Solve payload with v2 bound to ch.ChallengeID.
+		solveScript := `import { sealSignals } from './signals.mjs';
+const sig = { user_agent: ` + strconv.Quote(chromeUA) + `, ms_to_click: 1900, pointer_moves_before_click: 24, pointer_type: 'mouse', worker_mismatch: true };
+const s2 = await sealSignals(sig, 'app_public', 'login', undefined, { ts: Math.floor(Date.now() / 1000), challengeId: ` + strconv.Quote(ch.ChallengeID) + ` });
+process.stdout.write(s2 || '');`
+		cmd2 := exec.Command(node, "--input-type=module", "-e", solveScript)
+		cmd2.Dir = dir
+		jsOut2, err := cmd2.CombinedOutput()
+		if err != nil || !strings.HasPrefix(string(jsOut2), "v2."+bucket+".") {
+			t.Fatalf("node sealSignals v2 solve failed: %v %q", err, string(jsOut2))
+		}
 		nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
-		solveBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "challenge": ch.Challenge, "nonces": nonces, "signals_sealed": jsSealed})
+		solveBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "challenge": ch.Challenge, "nonces": nonces, "signals_sealed": string(jsOut2), "step_up": true})
 		_, env = call(t, h, http.MethodPost, "/v1/solutions", "application/json", origin, "", string(solveBody))
 		var sol logic.SolveOutput
 		_ = json.Unmarshal(env.Data, &sol)

@@ -42,13 +42,23 @@ func photoShare(mode string) float64 {
 	}
 }
 
-// Default is the source for the default setting, which the shared pool is
-// filled from.
-func (b *Backgrounds) Default() imagegen.Source {
-	if b == nil {
+// BuiltinSource returns the image source for one of the three built-in pool
+// shards ("mixed", "photo", "procedural").
+func (b *Backgrounds) BuiltinSource(shard string) imagegen.Source {
+	if shard == domain.BackgroundProcedural {
 		return imagegen.Source{}
 	}
-	return imagegen.Source{Photos: b.Builtin, Share: photoShare(domain.BackgroundMixed)}
+	var lib *imagegen.Library
+	if b != nil {
+		lib = b.Builtin
+	}
+	return imagegen.Source{Photos: lib, Share: photoShare(shard)}
+}
+
+// Default is the source for the default setting, which the shared pool's
+// primary "mixed" shard is filled from.
+func (b *Backgrounds) Default() imagegen.Source {
+	return b.BuiltinSource(domain.BackgroundMixed)
 }
 
 // Source returns the app's source. Uploads that fail to load are logged and

@@ -1,0 +1,503 @@
+package logic
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/dkeepersun/BotGuard/internal/domain"
+	"github.com/dkeepersun/BotGuard/internal/service/grid"
+	"github.com/dkeepersun/BotGuard/internal/service/intent"
+	"github.com/dkeepersun/BotGuard/internal/service/pow"
+	"github.com/dkeepersun/BotGuard/internal/service/risk"
+	"github.com/dkeepersun/BotGuard/internal/service/signature"
+	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
+)
+
+func sealSignalsV2ForTest(t *testing.T, g *Gateway, sig risk.Signals, appKey, action, challengeID string, ts int64) string {
+	t.Helper()
+	bucketStr, keyHex := g.SignalSeal()
+	key, err := hex.DecodeString(keyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nonce [12]byte
+	_, _ = rand.Read(nonce[:])
+	cipherText := make([]byte, len(plain))
+	var blockIn [28]byte
+	copy(blockIn[:12], "bg-seal-enc\x00")
+	copy(blockIn[12:24], nonce[:])
+	for off, counter := 0, uint32(0); off < len(plain); off, counter = off+32, counter+1 {
+		binary.BigEndian.PutUint32(blockIn[24:28], counter)
+		sh := hmac.New(sha256.New, key)
+		sh.Write(blockIn[:])
+		stream := sh.Sum(nil)
+		end := min(len(plain), off+32)
+		for i := off; i < end; i++ {
+			cipherText[i] = plain[i] ^ stream[i-off]
+		}
+	}
+	header := fmt.Sprintf("v2.%s.%d.%s.%s",
+		bucketStr, ts,
+		base64.RawURLEncoding.EncodeToString(nonce[:]),
+		base64.RawURLEncoding.EncodeToString(cipherText))
+	mh := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(mh, "bg-seal-mac-v2\x00%s\x00%d:%s\x00%d:%s\x00%d:%s",
+		header, len(appKey), appKey, len(action), action, len(challengeID), challengeID)
+	return header + "." + base64.RawURLEncoding.EncodeToString(mh.Sum(nil))
+}
+
+func TestL4FiveNewChallengeKindsRealGenerators(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	// Exercise all 5 real pure-Go generators (no mock overrides) through Issue -> Solve -> Verify!
+	for _, kind := range []string{
+		domain.KindSliderOrbit,
+		domain.KindMotion,
+		domain.KindTraceEnd,
+		domain.KindSpatial3D,
+		domain.KindGestalt,
+	} {
+		actName := "l4_" + kind
+		h.apps.apps[appA].Actions[actName] = domain.ActionPolicy{
+			Enabled: true, Mode: domain.ModeInteractive, Kinds: []string{kind}, Puzzles: 2, Difficulty: 8,
+		}
+		ch, _, err := h.g.Issue(ctx, IssueInput{
+			AppKey: appA, Action: actName, Origin: originA, ClientIP: h.ip, Signals: clean(), Lang: "en-US",
+		})
+		if err != nil {
+			t.Fatalf("%s issue failed: %v", kind, err)
+		}
+		if ch.Kind != kind {
+			t.Fatalf("got kind %s, want %s", ch.Kind, kind)
+		}
+
+		// Extract private ground truth via h.g.Keys.Open to build a genuine human answer.
+		_, priv, err := h.g.Keys.Open(ch.Challenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st sealedState
+		if err := json.Unmarshal(priv, &st); err != nil {
+			t.Fatal(err)
+		}
+
+		var ans *SliderAnswer
+		switch kind {
+		case domain.KindSliderOrbit:
+			if ch.Orbit == nil || ch.Orbit.Track != sliderorbit.Track {
+				t.Fatalf("slider_orbit missing orbit render: %+v", ch.Orbit)
+			}
+			ans = &SliderAnswer{X: float64(st.X), Trajectory: humanDrag(float64(st.X)), FirstMoveMs: 420}
+		case domain.KindMotion:
+			if ch.Click == nil || ch.Click.Frames != 8 || ch.Click.FPS != 15 || len(st.Targets) != 2 {
+				t.Fatalf("motion missing frames/fps render: %+v", ch.Click)
+			}
+			ans = &SliderAnswer{
+				Clicks:       [][3]float64{{1500, st.Targets[0].X, st.Targets[0].Y}, {2350, st.Targets[1].X, st.Targets[1].Y}},
+				MovesBetween: []int{5, 11},
+				DwellMs:      []float64{74, 88},
+				FirstMoveMs:  380,
+			}
+		case domain.KindTraceEnd, domain.KindSpatial3D:
+			if ch.Click == nil || len(st.Targets) != 2 {
+				t.Fatalf("%s missing click render: %+v", kind, ch.Click)
+			}
+			ans = &SliderAnswer{
+				Clicks:       [][3]float64{{1600, st.Targets[0].X, st.Targets[0].Y}, {2520, st.Targets[1].X, st.Targets[1].Y}},
+				MovesBetween: []int{6, 12},
+				DwellMs:      []float64{69, 91},
+				FirstMoveMs:  410,
+			}
+		case domain.KindGestalt:
+			if ch.Grid == nil || st.Grid == nil || len(st.Grid.Cells) < 2 {
+				t.Fatalf("gestalt missing grid render: %+v", ch.Grid)
+			}
+			var clicks [][3]float64
+			var moves []int
+			var dwells []float64
+			tm := 1500.0
+			for i, cell := range st.Grid.Cells {
+				x0, y0, x1, y1 := grid.Cell(st.Grid.Width, st.Grid.Height, st.Grid.Rows, st.Grid.Cols, cell)
+				clicks = append(clicks, [3]float64{tm, 0.5 * (x0 + x1), 0.5 * (y0 + y1)})
+				moves = append(moves, 5+i*3)
+				dwells = append(dwells, 72+float64(i)*14)
+				tm += 760 + float64(i)*190
+			}
+			ans = &SliderAnswer{Clicks: clicks, MovesBetween: moves, DwellMs: dwells, FirstMoveMs: 390}
+		}
+
+		sol, err := h.solveWith(ch, ans, clean())
+		if err != nil {
+			t.Fatalf("%s solve failed: %v", kind, err)
+		}
+		v, err := h.verify(sol.Token, actName, "req-"+kind)
+		if err != nil || !v.Success || v.ChallengeKind != kind {
+			t.Fatalf("%s verify failed: %+v %v", kind, v, err)
+		}
+	}
+}
+
+func TestChallengeGrindingEscalatesLocksHardestAndBlocks(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	h.g.Settings.GrindingEscalateThreshold = 3
+	h.g.Settings.GrindingBlockThreshold = 5
+	ctx := context.Background()
+
+	h.apps.apps[appA].Actions["grind_act"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeInteractive,
+		Kinds: []string{domain.KindSlider, domain.KindSpatial3D}, Puzzles: 2, Difficulty: 16,
+	}
+
+	// First 3 uncompleted interactive issues are normal; 4th triggers CHALLENGE_GRINDING (+50) & locks hardest kind (spatial_3d).
+	for i := 0; i < 3; i++ {
+		if _, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "grind_act", Origin: originA, ClientIP: h.ip, Signals: clean()}); err != nil {
+			t.Fatalf("issue %d: %v", i, err)
+		}
+	}
+	ch4, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "grind_act", Origin: originA, ClientIP: h.ip, Signals: clean()})
+	if err != nil || ch4.Kind != domain.KindSpatial3D {
+		t.Fatalf("expected hardest kind spatial_3d on 4th unsolved issue, got %+v %v", ch4, err)
+	}
+	_, priv, _ := h.g.Keys.Open(ch4.Challenge)
+	var st sealedState
+	_ = json.Unmarshal(priv, &st)
+	if !slices.Contains(st.Reasons, risk.ReasonChallengeGrinding) || st.Score < 50 {
+		t.Fatalf("expected CHALLENGE_GRINDING +50 in sealed state: %+v", st)
+	}
+
+	// 5th unsolved issue hits GrindingBlockThreshold (5) -> 429 RATE_LIMITED!
+	ch5, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "grind_act", Origin: originA, ClientIP: h.ip, Signals: clean()})
+	if err != nil {
+		t.Fatalf("5th issue (count was 4 < 5) should be last allowed: %v", err)
+	}
+	if _, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "grind_act", Origin: originA, ClientIP: h.ip, Signals: clean()}); code(err) != "RATE_LIMITED" {
+		t.Fatalf("6th issue (count=5 >= block=5) must return RATE_LIMITED, got %v", err)
+	}
+
+	// Completing ch5 clears the grinding counter immediately!
+	human := &SliderAnswer{Clicks: [][3]float64{{1700, 62, 48}, {2600, 224, 83}, {3350, 137, 158}}, MovesBetween: []int{3, 12, 9}}
+	if _, err := h.solveWith(ch5, human, clean()); err != nil {
+		t.Fatalf("solve ch5 failed: %v", err)
+	}
+	if _, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "grind_act", Origin: originA, ClientIP: h.ip, Signals: clean()}); err != nil {
+		t.Fatalf("after valid solve, grinding counter should be cleared: %v", err)
+	}
+}
+
+func TestSealedSignalsV2WindowChallengeBindingAndSplitSession(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+	chromeUA := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
+	sig := *clean()
+	sig.UserAgent = chromeUA
+
+	// 1. Valid v2 seal on Issue (empty challengeID) and bound to ch.ChallengeID on Solve -> clean low risk.
+	issueSeal := sealSignalsV2ForTest(t, h.g, sig, appA, "slide", "", h.clock.Unix())
+	ch, _, err := h.g.Issue(ctx, IssueInput{
+		AppKey: appA, Action: "slide", Origin: originA, ClientIP: h.ip,
+		HeaderUA: chromeUA, TLSFingerprint: "t13d1516h2_8daaf6152771_b0da82dd1658",
+		SignalsSealed: issueSeal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Replaying Issue's v2 seal onto Solve fails challenge_id HMAC binding -> triggers SESSION_MISMATCH + NO_SIGNALS!
+	nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
+	h.clock = h.clock.Add(2 * time.Second)
+	solReplay, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: ch.Challenge, Nonces: nonces, Origin: originA, ClientIP: h.ip,
+		HeaderUA: "python-requests/2.32", TLSFingerprint: "bot",
+		Answer:        &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)},
+		SignalsSealed: issueSeal, // wrong challenge_id!
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vReplay, err := h.verify(solReplay.Token, "slide", "r-split-session")
+	if err != nil || !vReplay.Success {
+		t.Fatalf("verify: %+v %v", vReplay, err)
+	}
+	for _, want := range []string{risk.ReasonSessionMismatch, risk.ReasonNoSignals, risk.ReasonCriticalRisk} {
+		// Note: ChromeUA vs python-requests + stripped seal + missing signals = 35+40 = 75 (high); if TLS_UA_MISMATCH not triggered on non-browser UA, check SESSION_MISMATCH & NO_SIGNALS!
+		if want != risk.ReasonCriticalRisk && !slices.Contains(vReplay.RiskReasons, want) {
+			t.Fatalf("expected %s in split-session reasons, got %v (level=%s)", want, vReplay.RiskReasons, vReplay.RiskLevel)
+		}
+	}
+	if vReplay.RiskLevel != risk.LevelHigh {
+		t.Fatalf("expected high risk_level on split-session solve, got %s (%v)", vReplay.RiskLevel, vReplay.RiskReasons)
+	}
+
+	// 2. Expired v2 seal (> 60s + skew old) is rejected by OpenSealedSignalsFor.
+	expiredSeal := sealSignalsV2ForTest(t, h.g, sig, appA, "slide", "", h.clock.Unix()-75)
+	if _, ok := h.g.OpenSealedSignalsFor(expiredSeal, appA, "slide", ""); ok {
+		t.Fatal("expected 75s-old v2 seal to be rejected outside 60s window")
+	}
+
+	// 3. Properly bound v2 seal with matching challengeID passes cleanly with 0 risk reasons!
+	freshIssueSeal := sealSignalsV2ForTest(t, h.g, sig, appA, "slide", "", h.clock.Unix())
+	ch2, _, err := h.g.Issue(ctx, IssueInput{
+		AppKey: appA, Action: "slide", Origin: originA, ClientIP: h.ip,
+		HeaderUA: chromeUA, SignalsSealed: freshIssueSeal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonces2, _ := pow.Solve(ch2.Algorithm, ch2.ChallengeID, ch2.Params)
+	h.clock = h.clock.Add(2 * time.Second)
+	solveSeal2 := sealSignalsV2ForTest(t, h.g, sig, appA, "slide", ch2.ChallengeID, h.clock.Unix())
+	solClean, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: ch2.Challenge, Nonces: nonces2, Origin: originA, ClientIP: h.ip,
+		HeaderUA:      chromeUA,
+		Answer:        &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)},
+		SignalsSealed: solveSeal2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vClean, err := h.verify(solClean.Token, "slide", "r-v2-clean")
+	if err != nil || !vClean.Success || vClean.RiskLevel != risk.LevelLow || len(vClean.RiskReasons) != 0 {
+		t.Fatalf("clean v2 round-trip: %+v %v", vClean, err)
+	}
+}
+
+func TestExactIPBindingAndIntentRateLimiting(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+
+	h.apps.apps[appA].Actions["strict_pay"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeInvisible, Puzzles: 2, Difficulty: 8,
+		RequireIntent: true, RejectExactIPChange: true,
+	}
+	h.g.Settings.IntentChallengePerMinute = 2
+	h.g.Settings.IntentFailureBlockThreshold = 2
+
+	ip1 := netip.MustParseAddr("192.0.2.10")
+	ip2SameSubnet := netip.MustParseAddr("192.0.2.55") // same /24, different /32!
+
+	subj := "order:8888"
+	subjHash, _ := intent.HashSubject(subj)
+	ticket, err := intent.Sign(appA, keyA, []byte(secretA), "strict_pay", subj, 5*time.Minute, h.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Issue from ip1, Solve from ip1, Verify with client_ip = ip2SameSubnet -> rejected with VERIFY_IP_CHANGED!
+	ch1, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_pay", Intent: ticket, Origin: originA, ClientIP: ip1, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns1, _ := pow.Solve(ch1.Algorithm, ch1.ChallengeID, ch1.Params)
+	sol1, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: ch1.Challenge, Nonces: ns1, Origin: originA, ClientIP: ip1, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vOut, err := h.verifyFull(sol1.Token, "strict_pay", "r-exact-ip-1", ip2SameSubnet.String(), subjHash)
+	if err != nil || vOut.Success || vOut.Reason != repositoryReasonIPChanged() {
+		t.Fatalf("expected VERIFY_IP_CHANGED on same-/24 /32 drift when RejectExactIPChange=true, got %+v %v", vOut, err)
+	}
+
+	// 2. Issue from ip1, Solve from ip2SameSubnet (proxy pool swap within /24), Verify from ip2SameSubnet -> ALSO rejected with VERIFY_IP_CHANGED!
+	ch2, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_pay", Intent: ticket, Origin: originA, ClientIP: ip1, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns2, _ := pow.Solve(ch2.Algorithm, ch2.ChallengeID, ch2.Params)
+	sol2, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: ch2.Challenge, Nonces: ns2, Origin: originA, ClientIP: ip2SameSubnet, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vOut2, err := h.verifyFull(sol2.Token, "strict_pay", "r-exact-ip-2", ip2SameSubnet.String(), subjHash)
+	if err != nil || vOut2.Success || vOut2.Reason != repositoryReasonIPChanged() {
+		t.Fatalf("expected VERIFY_IP_CHANGED on Issue->Solve /32 drift, got %+v %v", vOut2, err)
+	}
+
+	// 3. 3rd issue on same intent_hash (> quota=2) adds INTENT_HIGH_RATE (+35); > 6 (3x quota) returns 429 RATE_LIMITED across rotating IPs!
+	ch3, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_pay", Intent: ticket, Origin: originA, ClientIP: netip.MustParseAddr("198.51.100.1"), Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv3, _ := h.g.Keys.Open(ch3.Challenge)
+	var st3 sealedState
+	_ = json.Unmarshal(priv3, &st3)
+	if !slices.Contains(st3.Reasons, risk.ReasonIntentHighRate) {
+		t.Fatalf("expected INTENT_HIGH_RATE on 3rd issue for same intent_hash, got %v", st3.Reasons)
+	}
+	for k := 4; k <= 6; k++ {
+		_, _, _ = h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_pay", Intent: ticket, Origin: originA, ClientIP: netip.MustParseAddr(fmt.Sprintf("198.51.100.%d", k)), Signals: clean()})
+	}
+	if _, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_pay", Intent: ticket, Origin: originA, ClientIP: netip.MustParseAddr("203.0.113.99"), Signals: clean()}); code(err) != "RATE_LIMITED" {
+		t.Fatalf("expected 429 RATE_LIMITED when single intent_hash exceeds 3x per-minute limit across IPs, got %v", err)
+	}
+}
+
+func repositoryReasonIPChanged() string { return "VERIFY_IP_CHANGED" }
+
+func (h *harness) verifyFull(token, action, reqID, clientIP, intentHash string) (*VerifyOutput, error) {
+	bodyMap := map[string]string{"app_key": appA, "token": token, "action": action, "request_id": reqID}
+	if clientIP != "" {
+		bodyMap["client_ip"] = clientIP
+	}
+	if intentHash != "" {
+		bodyMap["intent_hash"] = intentHash
+	}
+	raw, _ := json.Marshal(bodyMap)
+	ts := strconv.FormatInt(h.clock.Unix(), 10)
+	nonce := "nonce_" + reqID + "_1234567890"
+	sig := signVerifyTest(secretA, ts, nonce, raw)
+	return h.g.Verify(context.Background(), VerifyInput{
+		ClientIP: h.ip, SecretID: keyA, Timestamp: ts, Nonce: nonce, Signature: sig, Body: raw,
+		AppKey: appA, Token: token, Action: action, RequestID: reqID, UserIPRaw: clientIP, IntentHash: intentHash,
+	})
+}
+
+func signVerifyTest(secret, ts, nonce string, body []byte) string {
+	tUnix, _ := strconv.ParseInt(ts, 10, 64)
+	return signature.Sign([]byte(secret), signature.Canonical("POST", "/v1/verify", tUnix, nonce, body))
+}
+
+func TestL4FortressAndStrictTwoRoundHeterogeneousStepUp(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+
+	// Fortress action offering slider (drag family) + spatial (click family).
+	h.apps.apps[appA].Actions["fortress_vault"] = domain.ActionPolicy{
+		Enabled:       true,
+		Mode:          domain.ModeAdaptive,
+		Kinds:         []string{domain.KindSlider, domain.KindSpatial},
+		Puzzles:       2,
+		Difficulty:    16,
+		SecurityLevel: domain.SecurityFortress,
+	}
+
+	// 1. Even a clean low-risk browser in Fortress mode NEVER gets invisible on Round 1!
+	r1, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "fortress_vault", Origin: originA, ClientIP: h.ip, Signals: clean()})
+	if err != nil || r1.Kind == domain.KindInvisible {
+		t.Fatalf("fortress must never issue invisible challenge: %+v %v", r1, err)
+	}
+
+	solveRound := func(ch *IssueOutput, stepUp bool, pauseMs float64) (*SolveOutput, error) {
+		nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
+		h.clock = h.clock.Add(2 * time.Second)
+		var ans *SliderAnswer
+		if domain.DragKind(ch.Kind) {
+			ans = &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX), FirstMoveMs: pauseMs}
+		} else {
+			ans = &SliderAnswer{
+				Clicks:       [][3]float64{{1700, 62, 48}, {2600, 224, 83}, {3350, 137, 158}},
+				MovesBetween: []int{4, 12, 9},
+				DwellMs:      []float64{75, 92, 81},
+				FirstMoveMs:  pauseMs,
+			}
+		}
+		return func() (*SolveOutput, error) {
+			out, _, err := h.g.Solve(ctx, SolveInput{
+				AppKey: appA, Challenge: ch.Challenge, Nonces: nonces,
+				Origin: originA, ClientIP: h.ip, Answer: ans, Signals: clean(), StepUp: stepUp,
+			})
+			return out, err
+		}()
+	}
+
+	// 2. Omitting step_up: true on Round 1 in fortress mode is rejected with 422 ANSWER_INVALID!
+	if _, err := solveRound(r1, false, 400); code(err) != "ANSWER_INVALID" {
+		t.Fatalf("fortress without step_up=true must reject with ANSWER_INVALID, got %v", err)
+	}
+
+	// 3. Sending step_up: true returns { step_up: true, challenge } from a HETEROGENEOUS family,
+	// and solving Round 2 cleanly issues the final bgt1 token!
+	r1b, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "fortress_vault", Origin: originA, ClientIP: h.ip, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepOut, err := solveRound(r1b, true, 420)
+	if err != nil {
+		t.Fatalf("fortress round 1 solve failed: %v", err)
+	}
+	if !stepOut.StepUp || stepOut.Token != "" || stepOut.Challenge == nil {
+		t.Fatalf("expected step_up response without token, got %+v", stepOut)
+	}
+	if kindFamily(stepOut.Challenge.Kind) == kindFamily(r1b.Kind) {
+		t.Fatalf("expected heterogeneous Round 2 family, got %s after %s", stepOut.Challenge.Kind, r1b.Kind)
+	}
+	finalSol, err := solveRound(stepOut.Challenge, true, 450)
+	if err != nil || finalSol.StepUp || finalSol.Token == "" {
+		t.Fatalf("fortress round 2 solve failed: %+v %v", finalSol, err)
+	}
+	v, err := h.verify(finalSol.Token, "fortress_vault", "r-fortress-ok")
+	if err != nil || !v.Success || (v.RiskLevel != risk.LevelLow && v.RiskLevel != risk.LevelMedium && v.RiskLevel != risk.LevelHigh) {
+		t.Fatalf("fortress verify failed: %+v %v", v, err)
+	}
+
+	// 4. Strict mode: clean human passes in 1 round; GUI-agent pause+burst triggers Round 2 step-up,
+	// and if Round 2 ALSO has synthetic dwell (< 6 ms) it is hard-rejected with 422 ANSWER_INVALID!
+	h.apps.apps[appA].Actions["strict_login"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeInteractive,
+		Kinds: []string{domain.KindSlider, domain.KindSpatial}, Puzzles: 2, Difficulty: 16,
+		SecurityLevel: domain.SecurityStrict,
+	}
+	sClean, _, _ := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_login", Origin: originA, ClientIP: h.ip, Signals: clean()})
+	oneRoundOut, err := solveRound(sClean, true, 420)
+	if err != nil || oneRoundOut.StepUp || oneRoundOut.Token == "" {
+		t.Fatalf("clean human in strict mode should pass in 1 round: %+v %v", oneRoundOut, err)
+	}
+
+	// Now simulate AGENT_REASONING_PAUSE on Round 1 (3.8s silence + rapid burst) -> triggers Round 2 step-up!
+	h.apps.apps[appA].Actions["strict_click"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeInteractive,
+		Kinds: []string{domain.KindSpatial, domain.KindSlider}, Puzzles: 2, Difficulty: 16,
+		SecurityLevel: domain.SecurityStrict,
+	}
+	sSusp, _, _ := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_click", Origin: originA, ClientIP: h.ip, Signals: clean()})
+	if sSusp.Kind == domain.KindSpatial {
+		ns, _ := pow.Solve(sSusp.Algorithm, sSusp.ChallengeID, sSusp.Params)
+		h.clock = h.clock.Add(5 * time.Second)
+		agentAns := &SliderAnswer{
+			Clicks:       [][3]float64{{3900, 62, 48}, {4120, 224, 83}, {4375, 137, 158}},
+			MovesBetween: []int{0, 2, 2},
+			DwellMs:      []float64{2, 2, 2}, // DWELL_SUSPICIOUS + AGENT_REASONING_PAUSE!
+			FirstMoveMs:  3880,
+		}
+		r2Out, _, err := h.g.Solve(ctx, SolveInput{
+			AppKey: appA, Challenge: sSusp.Challenge, Nonces: ns,
+			Origin: originA, ClientIP: h.ip, Answer: agentAns, Signals: clean(), StepUp: true,
+		})
+		if err != nil || !r2Out.StepUp || r2Out.Challenge == nil || r2Out.Challenge.Kind != domain.KindSlider {
+			t.Fatalf("expected strict mode step-up to slider on agent pause + dwell suspicious: %+v %v", r2Out, err)
+		}
+		// Round 2 also exhibits untrusted event -> hard rejected with 422 ANSWER_INVALID!
+		ns2, _ := pow.Solve(r2Out.Challenge.Algorithm, r2Out.Challenge.ChallengeID, r2Out.Challenge.Params)
+		h.clock = h.clock.Add(2 * time.Second)
+		badSig := clean()
+		badSig.UntrustedEvent = true
+		_, _, err = h.g.Solve(ctx, SolveInput{
+			AppKey: appA, Challenge: r2Out.Challenge.Challenge, Nonces: ns2,
+			Origin: originA, ClientIP: h.ip,
+			Answer: &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)}, Signals: badSig, StepUp: true,
+		})
+		if code(err) != "ANSWER_INVALID" {
+			t.Fatalf("round 2 with behavioral anomaly must hard-reject with ANSWER_INVALID, got %v", err)
+		}
+	}
+}

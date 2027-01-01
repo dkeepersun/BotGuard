@@ -326,3 +326,19 @@ func TestSmooth(t *testing.T) {
 		t.Error("sinusoidal ease-in-out + timing jitter bot must be flagged Smooth")
 	}
 }
+
+func TestAgentReasoningPause(t *testing.T) {
+	human := humanDrag(180)
+	if AgentReasoningPause(human, 480, "mouse") {
+		t.Error("normal human drag flagged AgentReasoningPause")
+	}
+	// GUI Agent waits 3.8s in dead pointer silence for VLM coordinates, then executes a 320ms ballistic drag without fine alignment.
+	var agentPts []Point
+	for i := 0; i <= 18; i++ {
+		u := float64(i) / 18
+		agentPts = append(agentPts, Point{T: u * 320, X: u * 180, Y: math.Sin(u*3) * 2})
+	}
+	if !AgentReasoningPause(agentPts, 3800, "mouse") {
+		t.Error("VLM GUI agent 3.8s dead silence + rapid ballistic drag not flagged AgentReasoningPause")
+	}
+}

@@ -251,7 +251,7 @@ func TestChooseKind(t *testing.T) {
 	}
 	adaptive := all
 	adaptive.Mode = domain.ModeAdaptive
-	if kind, f := g.chooseKind(adaptive, risk.LevelHigh, false, nil, func(int) int { return 0 }); kind != domain.KindSpatial || f != 4 {
+	if kind, f := g.chooseKind(adaptive, risk.LevelHigh, false, nil, func(int) int { return 0 }); kind != domain.KindSpatial3D || f != 4 {
 		t.Fatalf("high risk: %s ×%d", kind, f)
 	}
 	if kind, _ := g.chooseKind(adaptive, risk.LevelLow, false, nil, nil); kind != domain.KindInvisible {
@@ -265,8 +265,15 @@ func TestChooseKind(t *testing.T) {
 		t.Fatalf("fallback: %s ×%d", kind, f)
 	}
 	// High risk gets no fallback: asking for it still gets the hardest kind.
-	if kind, f := g.chooseKind(adaptive, risk.LevelHigh, true, nil, nil); kind != domain.KindSpatial || f != 4 {
+	if kind, f := g.chooseKind(adaptive, risk.LevelHigh, true, nil, nil); kind != domain.KindSpatial3D || f != 4 {
 		t.Fatalf("high-risk fallback: %s ×%d", kind, f)
+	}
+	// Adaptive medium risk reserves spatial_3d for high risk / fortress when other kinds exist.
+	for i := 0; i < len(adaptive.Kinds)-1; i++ {
+		idx := i
+		if kind, _ := g.chooseKind(adaptive, risk.LevelMedium, false, nil, func(n int) int { return idx % n }); kind == domain.KindSpatial3D {
+			t.Fatalf("adaptive medium risk should not auto-pick spatial_3d when alternatives exist")
+		}
 	}
 }
 

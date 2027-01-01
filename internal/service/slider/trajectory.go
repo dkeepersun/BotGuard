@@ -262,3 +262,54 @@ func Smooth(points []Point) bool {
 		(vExcess < 0.045 && d2VelNorm < 0.18) ||
 		(symNorm < 0.16 && velTurnRate <= 0.28 && vExcess < 0.08)
 }
+
+// AgentReasoningPause detects the multimodal GUI Agent signature on drag/swap
+// challenges: >= 1.5 s of pre-action pointer silence after challenge display,
+// followed by a fast one-shot ballistic drag (< 480 ms) with zero reversals and
+// no late visual alignment slowdown.
+func AgentReasoningPause(points []Point, firstMoveMs float64, input string) bool {
+	if input == "keyboard" || len(points) < 8 || math.IsNaN(firstMoveMs) || math.IsInf(firstMoveMs, 0) {
+		return false
+	}
+	if firstMoveMs < 1500 || firstMoveMs > 15000 {
+		return false
+	}
+	dur := points[len(points)-1].T - points[0].T
+	if dur <= 0 || dur >= 480 {
+		return false
+	}
+	dxTotal := points[len(points)-1].X - points[0].X
+	dyTotal := points[len(points)-1].Y - points[0].Y
+	chord := math.Hypot(dxTotal, dyTotal)
+	if chord <= 60 {
+		return false
+	}
+	ux, uy := dxTotal/chord, dyTotal/chord
+	var steps, dts []float64
+	var sum float64
+	for i := 1; i < len(points); i++ {
+		dt := points[i].T - points[i-1].T
+		if dt <= 0 {
+			continue
+		}
+		dx, dy := points[i].X-points[i-1].X, points[i].Y-points[i-1].Y
+		if dx*ux+dy*uy < -0.35 {
+			return false
+		}
+		d := math.Hypot(dx, dy)
+		steps = append(steps, d)
+		dts = append(dts, dt)
+		sum += d
+	}
+	if sum <= 0 {
+		return false
+	}
+	var lateTime, cum float64
+	for i, d := range steps {
+		if cum >= 0.80*sum {
+			lateTime += dts[i]
+		}
+		cum += d
+	}
+	return lateTime/dur < 0.22
+}

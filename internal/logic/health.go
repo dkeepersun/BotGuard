@@ -235,19 +235,19 @@ func (g *Gateway) Argon2idLoad() (inFlight, memoryKiB int64) {
 	return l.InFlight(), l.MemoryInUseKiB()
 }
 
-// PoolLevels reports the pooled puzzles ready per kind, for the Monitor;
-// nil maps and zero size when the pool is off.
+// PoolLevels reports the pooled puzzles ready per kind in the primary built-in
+// shard, for the Monitor; nil maps and zero size when the pool is off.
 func (g *Gateway) PoolLevels() (map[string]int, int) {
 	p := g.pool
 	if p == nil {
 		return nil, 0
 	}
-	ready := make(map[string]int, len(p.queues))
-	size := 0
+	qm := p.builtin[domain.BackgroundMixed]
+	ready := make(map[string]int, len(qm))
+	size := p.perKind
 	for _, k := range domain.InteractiveKinds {
-		q := p.queues[k]
+		q := qm[k]
 		ready[k] = len(q)
-		size = cap(q)
 	}
 	return ready, size
 }

@@ -487,14 +487,16 @@ func (s *Server) actionSave(w http.ResponseWriter, r *http.Request, p *logic.Pri
 	}
 	action := strings.TrimSpace(r.PostFormValue("action"))
 	policy := domain.ActionPolicy{
-		Enabled:        r.PostFormValue("enabled") == "1",
-		Mode:           r.PostFormValue("mode"),
-		Kinds:          r.PostForm["kinds"],
-		ClientSelect:   r.PostFormValue("client_select") == "1",
-		RequireIntent:  r.PostFormValue("require_intent") == "1",
-		DurableConsume: r.PostFormValue("durable_consume") == "1",
-		Puzzles:        puzzles,
-		Difficulty:     difficulty,
+		Enabled:             r.PostFormValue("enabled") == "1",
+		Mode:                r.PostFormValue("mode"),
+		SecurityLevel:       domain.NormalizeSecurityLevel(r.PostFormValue("security_level")),
+		Kinds:               r.PostForm["kinds"],
+		ClientSelect:        r.PostFormValue("client_select") == "1",
+		RequireIntent:       r.PostFormValue("require_intent") == "1",
+		DurableConsume:      r.PostFormValue("durable_consume") == "1",
+		RejectExactIPChange: r.PostFormValue("reject_exact_ip_change") == "1",
+		Puzzles:             puzzles,
+		Difficulty:          difficulty,
 	}
 	if err := s.Apps.SetAction(s.actor(r, p), key, action, policy); err != nil {
 		return "", err

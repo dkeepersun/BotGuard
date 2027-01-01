@@ -10,12 +10,16 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/clickshape"
 	"github.com/dkeepersun/BotGuard/internal/service/clicktext"
 	"github.com/dkeepersun/BotGuard/internal/service/clock"
+	"github.com/dkeepersun/BotGuard/internal/service/gestalt"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/gridcount"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/mirror"
+	"github.com/dkeepersun/BotGuard/internal/service/motion"
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"github.com/dkeepersun/BotGuard/internal/service/spatial"
+	"github.com/dkeepersun/BotGuard/internal/service/spatial3d"
+	"github.com/dkeepersun/BotGuard/internal/service/traceend"
 )
 
 // Every prompted kind writes every language, and its English prompt has no
@@ -25,8 +29,11 @@ func TestEveryKindHasEveryLanguage(t *testing.T) {
 	clicks := map[string]func(*rand.Rand, imagegen.Source) (click.Puzzle, error){
 		"click_text": clicktext.Generate, "click_icon": clickicon.Generate, "click_shape": clickshape.Generate,
 		"clock": clock.Generate, "spatial": spatial.Generate,
+		"motion": motion.Generate, "trace_end": traceend.Generate, "spatial_3d": spatial3d.Generate,
 	}
-	grids := map[string]func(*rand.Rand, imagegen.Source) (grid.Puzzle, error){"grid_count": gridcount.Generate, "mirror": mirror.Generate}
+	grids := map[string]func(*rand.Rand, imagegen.Source) (grid.Puzzle, error){
+		"grid_count": gridcount.Generate, "mirror": mirror.Generate, "gestalt": gestalt.Generate,
+	}
 	check := func(kind string, zh string, text prompt.Text) {
 		if text[prompt.ZhCN] != zh {
 			t.Errorf("%s: Prompt %q is not Prompts[zh-CN] %q", kind, zh, text[prompt.ZhCN])

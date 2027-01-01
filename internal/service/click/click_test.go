@@ -165,3 +165,49 @@ func TestFittsSuspicious(t *testing.T) {
 		})
 	}
 }
+
+func TestStrictTouchAndKinematics(t *testing.T) {
+	targs := []Target{{X: 50, Y: 50, R: 15}, {X: 200, Y: 120, R: 15}, {X: 90, Y: 165, R: 15}}
+	// 7 px outside R: passes default touch slack (9 px) but fails StrictTouchTolerance (5 px).
+	clicks := [][3]float64{{1200, 50 + 15 + 7, 50}, {1950, 200, 120}, {2600, 90, 165}}
+	if r := Check(targs, clicks, nil, "touch"); r != "" {
+		t.Fatalf("default touch slack rejected 7px: %q", r)
+	}
+	if r := CheckWithSlack(targs, clicks, nil, "touch", true); r != ReasonPosition {
+		t.Fatalf("strict touch slack accepted 7px: %q", r)
+	}
+	strictOK := [][3]float64{{1200, 50 + 15 + 4.5, 50}, {1950, 200, 120}, {2600, 90, 165}}
+	if r := CheckWithSlack(targs, strictOK, nil, "touch", true); r != "" {
+		t.Fatalf("strict touch slack rejected 4.5px: %q", r)
+	}
+
+	// TouchFittsSuspicious flags superhuman multi-hop touch taps while allowing human taps.
+	if TouchFittsSuspicious(strictOK, "touch") {
+		t.Error("normal human touch taps flagged TouchFittsSuspicious")
+	}
+	fastTouch := [][3]float64{{1200, 25, 35}, {1352, 285, 45}, {1505, 40, 175}}
+	if !TouchFittsSuspicious(fastTouch, "touch") {
+		t.Error("superhuman multi-hop touch taps not flagged TouchFittsSuspicious")
+	}
+
+	// DwellSuspicious flags zero/sub-6ms synthetic press or identical fixed sleep dwell.
+	if DwellSuspicious([]float64{68, 94, 81}) {
+		t.Error("natural press durations flagged DwellSuspicious")
+	}
+	if !DwellSuspicious([]float64{0, 2}) {
+		t.Error("sub-6ms synthetic pointerdown/up not flagged DwellSuspicious")
+	}
+	if !DwellSuspicious([]float64{50.0, 50.4, 50.2}) {
+		t.Error("fixed-sleep press dwell across 3 taps not flagged DwellSuspicious")
+	}
+
+	// AgentReasoningPause flags 1.5-15s dead pointer silence followed by rapid uniform burst.
+	humanPath := buildCurvedHumanPath(strictOK, 10, true)
+	if AgentReasoningPause(strictOK, []int{6, 12, 11}, humanPath, 420, "mouse") {
+		t.Error("normal human click sequence flagged AgentReasoningPause")
+	}
+	agentClicks := [][3]float64{{4200, 50, 50}, {4430, 200, 120}, {4670, 90, 165}}
+	if !AgentReasoningPause(agentClicks, []int{0, 2, 2}, nil, 4180, "mouse") {
+		t.Error("cloud VLM GUI agent pause + rapid burst not flagged AgentReasoningPause")
+	}
+}

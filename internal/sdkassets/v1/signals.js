@@ -327,12 +327,12 @@ function importSealKey(subtle, hex) {
 }
 
 /**
- * Seals signals into v1.<bucket>.<nonce_b64url>.<cipher_b64url>.<mac_b64url>
- * bound to (bucket, appKey, action) when served from /sdk/v1/signals.js with
- * an injected SEAL_CONFIG; returns null when SEAL_CONFIG is null or WebCrypto
- * is unavailable so the widget falls back to plain JSON signals.
+ * Seals signals into v1.<bucket>.<nonce>.<cipher>.<mac> (default) or, when
+ * opts ({ ts, challengeId }) is supplied, v2.<bucket>.<ts>.<nonce>.<cipher>.<mac>
+ * bound to (bucket, ts, appKey, action, challengeId) with a 60 s server replay
+ * window. Returns null when SEAL_CONFIG is null or WebCrypto is unavailable.
  */
-export async function sealSignals(signals, appKey = '', action = '', config = SEAL_CONFIG) {
+export async function sealSignals(signals, appKey = '', action = '', config = SEAL_CONFIG, opts = null) {
   try {
     if (!config || !config.bucket || !config.key || !signals || typeof signals !== 'object') return null;
     const cryptoObj = globalThis.crypto;
@@ -360,9 +360,29 @@ export async function sealSignals(signals, appKey = '', action = '', config = SE
       for (let i = off; i < end; i++) cipher[i] = plain[i] ^ stream[i - off];
     }
 
-    const header = `v1.${bucket}.${toBase64Url(nonce)}.${toBase64Url(cipher)}`;
     const appBytes = enc.encode(String(appKey || ''));
     const actBytes = enc.encode(String(action || ''));
+    if (opts && typeof opts === 'object') {
+      const ts = Math.floor(Number(opts.ts ?? Date.now() / 1000));
+      if (!Number.isFinite(ts) || ts <= 0) return null;
+      const cidBytes = enc.encode(String(opts.challengeId || ''));
+      const header = `v2.${bucket}.${ts}.${toBase64Url(nonce)}.${toBase64Url(cipher)}`;
+      const headPart = enc.encode(`bg-seal-mac-v2\0${header}\0${appBytes.length}:`);
+      const midPart = enc.encode(`\0${actBytes.length}:`);
+      const cidPart = enc.encode(`\0${cidBytes.length}:`);
+      const macIn = new Uint8Array(headPart.length + appBytes.length + midPart.length + actBytes.length + cidPart.length + cidBytes.length);
+      let p = 0;
+      macIn.set(headPart, p); p += headPart.length;
+      macIn.set(appBytes, p); p += appBytes.length;
+      macIn.set(midPart, p); p += midPart.length;
+      macIn.set(actBytes, p); p += actBytes.length;
+      macIn.set(cidPart, p); p += cidPart.length;
+      macIn.set(cidBytes, p);
+      const mac = new Uint8Array(await subtle.sign('HMAC', hmacKey, macIn));
+      return `${header}.${toBase64Url(mac)}`;
+    }
+
+    const header = `v1.${bucket}.${toBase64Url(nonce)}.${toBase64Url(cipher)}`;
     const headPart = enc.encode(`bg-seal-mac\0${header}\0${appBytes.length}:`);
     const midPart = enc.encode(`\0${actBytes.length}:`);
     const macIn = new Uint8Array(headPart.length + appBytes.length + midPart.length + actBytes.length);

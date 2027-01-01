@@ -8,6 +8,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/domain"
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
+	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
 )
 
 const (
@@ -57,13 +58,17 @@ func ScorePrediction(s Sample, pred Prediction, cfg ScoreConfig) (bool, string) 
 	}
 
 	switch {
-	case s.Kind == domain.KindSlider:
+	case s.Kind == domain.KindSlider || s.Kind == domain.KindSliderOrbit:
 		if !pred.HasX || math.IsNaN(pred.X) || math.IsInf(pred.X, 0) {
 			return false, "missing x"
 		}
+		tol := float64(cfg.SliderTolerance)
+		if s.Kind == domain.KindSliderOrbit && tol < sliderorbit.Tolerance {
+			tol = sliderorbit.Tolerance
+		}
 		errPx := math.Abs(pred.X - float64(s.Truth.TargetX))
-		ok := errPx <= float64(cfg.SliderTolerance)
-		return ok, fmt.Sprintf("|%.1f - %d| = %.1f px (tol %d px)", pred.X, s.Truth.TargetX, errPx, cfg.SliderTolerance)
+		ok := errPx <= tol
+		return ok, fmt.Sprintf("|%.1f - %d| = %.1f px (tol %.0f px)", pred.X, s.Truth.TargetX, errPx, tol)
 
 	case s.Kind == domain.KindRotate:
 		var predDeg float64

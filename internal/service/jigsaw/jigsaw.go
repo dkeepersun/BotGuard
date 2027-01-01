@@ -47,22 +47,22 @@ func picture(r *rand.Rand, src imagegen.Source) (*image.RGBA, bool) {
 			imagegen.Blend(img, x, y, white, 0.2)
 		}
 	}
-	for n := 4 + r.IntN(3); n > 0; n-- {
+	for n := 5 + r.IntN(3); n > 0; n-- {
 		ang := r.Float64() * math.Pi
 		cx, cy := r.Float64()*Width, r.Float64()*Height
 		nx, ny := -math.Sin(ang), math.Cos(ang)
-		w := 6 + r.Float64()*8
+		w := 10 + r.Float64()*10
 		c := imagegen.RandomColor(r)
-		imagegen.FillShape(img, 0, 0, Width, Height, c, 0.85, func(x, y float64) bool {
+		imagegen.FillShape(img, 0, 0, Width, Height, c, 0.88, func(x, y float64) bool {
 			return math.Abs((x-cx)*nx+(y-cy)*ny) <= w/2
 		})
 	}
 	for n := 2 + r.IntN(2); n > 0; n-- {
 		cx, cy := r.Float64()*Width, r.Float64()*Height
-		rad := 40 + r.Float64()*70
-		w := 5 + r.Float64()*6
+		rad := 44 + r.Float64()*72
+		w := 8 + r.Float64()*7
 		c := imagegen.RandomColor(r)
-		imagegen.FillShape(img, 0, 0, Width, Height, c, 0.8, func(x, y float64) bool {
+		imagegen.FillShape(img, 0, 0, Width, Height, c, 0.84, func(x, y float64) bool {
 			return math.Abs(math.Hypot(x-cx, y-cy)-rad) <= w/2
 		})
 	}
@@ -82,46 +82,94 @@ func swapTiles(img *image.RGBA, a, b int) {
 	}
 }
 
-// hardenTiles applies subtle independent per-tile brightness/colour jitter
-// (gain in [0.94, 1.06], offset in [-7, +7]) and a 2 px soft inner-border
-// feathering to every tile after swapTiles, blunting 1 px border-gradient seam
-// solvers across the 28 tile pairs while keeping swapped tiles obvious.
+// FrameWidth is each tile's 3 px beveled frame; adjacent tiles therefore have
+// a 6 px physical kerf excised between their interiors.
+const FrameWidth = 3
+
+// hardenTiles excises a 3 px beveled frame around every tile (creating a 6 px
+// physical kerf across every internal tile seam), applies an independent 2D
+// nonlinear luminance and warm/cool chroma ramp across each tile's interior,
+// and softens the 2 px inner margin next to the frame. This breaks L1 and
+// gradient seam-correlation solvers while keeping macro shapes collinear.
 func hardenTiles(r *rand.Rand, img *image.RGBA) {
 	clamp := func(v float64) uint8 { return uint8(math.Max(0, math.Min(255, math.Round(v)))) }
 	for ty := range Rows {
 		for tx := range Cols {
 			ox, oy := tx*TileW, ty*TileH
-			var gain, offset [3]float64
+			var gain, offset, chroma [3]float64
+			baseGain := 0.74 + r.Float64()*0.44
+			baseOff := r.Float64()*64 - 32
 			for c := range gain {
-				gain[c] = 0.94 + r.Float64()*0.12
-				offset[c] = r.Float64()*14 - 7
+				gain[c] = baseGain * (0.90 + r.Float64()*0.20)
+				offset[c] = baseOff + (r.Float64()*36 - 18)
 			}
+			// Warm/cool opposite-sign chroma slope across the tile.
+			tilt := (r.Float64()*2 - 1) * 26.0
+			chroma[0], chroma[1], chroma[2] = tilt, (r.Float64()*2-1)*14.0, -tilt
+			sx := (r.Float64()*2 - 1) * 0.32
+			sy := (r.Float64()*2 - 1) * 0.32
+			quad := (r.Float64()*2 - 1) * 0.16
+			rimBias := (r.Float64()*2 - 1) * 26.0
+			phi := r.Float64() * 2 * math.Pi
+			cosP, sinP := math.Cos(phi), math.Sin(phi)
+
 			for y := range TileH {
+				v := (float64(y)+0.5)/float64(TileH)*2 - 1
 				for x := range TileW {
+					u := (float64(x)+0.5)/float64(TileW)*2 - 1
+					ramp := 1.0 + sx*u + sy*v + quad*(u*u-v*v)
+					edgeProx := math.Max(math.Abs(u), math.Abs(v))
+					rim := 0.0
+					if edgeProx > 0.68 {
+						t := (edgeProx - 0.68) / 0.32
+						rim = rimBias * t * t
+					}
+					axis := u*cosP + v*sinP
 					i := img.PixOffset(ox+x, oy+y)
 					for c := range 3 {
-						img.Pix[i+c] = clamp(float64(img.Pix[i+c])*gain[c] + offset[c])
+						val := float64(img.Pix[i+c])*gain[c]*ramp + offset[c] + chroma[c]*axis + rim
+						img.Pix[i+c] = clamp(val)
 					}
 				}
 			}
 		}
 	}
+
 	snap := make([]uint8, len(img.Pix))
 	copy(snap, img.Pix)
 	for ty := range Rows {
 		for tx := range Cols {
 			ox, oy := tx*TileW, ty*TileH
-			mean := imagegen.MeanLuma(img, image.Rect(ox, oy, ox+TileW, oy+TileH))
+			mean := imagegen.MeanLuma(img, image.Rect(ox+FrameWidth, oy+FrameWidth, ox+TileW-FrameWidth, oy+TileH-FrameWidth))
 			for y := range TileH {
 				for x := range TileW {
 					d := min(min(x, TileW-1-x), min(y, TileH-1-y))
-					if d >= 2 {
+					i := img.PixOffset(ox+x, oy+y)
+					if d < FrameWidth {
+						// Excised 3 px physical bevel mullion (6 px total kerf across seams).
+						// Top/left bevel highlight vs bottom/right bevel shadow.
+						base := 148.0
+						if x < FrameWidth || y < FrameWidth {
+							base = 186.0 - float64(d)*10.0
+						}
+						if x >= TileW-FrameWidth || y >= TileH-FrameWidth {
+							base = 108.0 + float64(d)*10.0
+						}
+						jit := float64(r.IntN(7) - 3)
+						img.Pix[i] = clamp(base - 2 + jit)
+						img.Pix[i+1] = clamp(base + jit)
+						img.Pix[i+2] = clamp(base + 4 + jit)
+						img.Pix[i+3] = 255
 						continue
 					}
+					if d >= FrameWidth+2 {
+						continue
+					}
+					// Soften 2 px inner margin adjacent to the physical frame.
 					var sum [3]int
 					n := 0
-					for ky := max(0, y-3); ky <= min(TileH-1, y+3); ky++ {
-						for kx := max(0, x-3); kx <= min(TileW-1, x+3); kx++ {
+					for ky := max(FrameWidth, y-3); ky <= min(TileH-FrameWidth-1, y+3); ky++ {
+						for kx := max(FrameWidth, x-3); kx <= min(TileW-FrameWidth-1, x+3); kx++ {
 							j := img.PixOffset(ox+kx, oy+ky)
 							sum[0] += int(snap[j])
 							sum[1] += int(snap[j+1])
@@ -129,16 +177,18 @@ func hardenTiles(r *rand.Rand, img *image.RGBA) {
 							n++
 						}
 					}
-					mix, sheen, jit := 0.68, 0.08, 4
-					if d == 1 {
-						mix, sheen, jit = 0.36, 0.04, 2
+					if n == 0 {
+						continue
 					}
-					i := img.PixOffset(ox+x, oy+y)
+					mix, sheen, jit := 0.65, 0.10, 5
+					if d == FrameWidth+1 {
+						mix, sheen, jit = 0.35, 0.05, 3
+					}
 					for c := range 3 {
 						avg := float64(sum[c]) / float64(n)
-						v := float64(snap[i+c])*(1-mix) + avg*mix
-						v = v*(1-sheen) + mean*sheen + float64(r.IntN(2*jit+1)-jit)
-						img.Pix[i+c] = clamp(v)
+						val := float64(snap[i+c])*(1-mix) + avg*mix
+						val = val*(1-sheen) + mean*sheen + float64(r.IntN(2*jit+1)-jit)
+						img.Pix[i+c] = clamp(val)
 					}
 				}
 			}

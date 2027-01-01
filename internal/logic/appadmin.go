@@ -157,9 +157,16 @@ func (a *AppAdmin) SetAction(ctx context.Context, appKey, action string, p domai
 	if p.Difficulty < 1 || p.Difficulty > MaxDifficulty {
 		return invalid("difficulty 须在 1–%d 之间", MaxDifficulty)
 	}
+	if p.SecurityLevel == "" {
+		p.SecurityLevel = domain.SecurityStandard
+	}
+	if !domain.ValidSecurityLevel(p.SecurityLevel) {
+		return invalid("security_level 只能是 standard、strict 或 fortress")
+	}
 	ctx = repository.Audited(ctx, "action.set", appKey, map[string]any{"action": action, "enabled": p.Enabled, "mode": p.Mode,
 		"kinds": p.Kinds, "client_select": p.ClientSelect, "puzzles": p.Puzzles, "difficulty": p.Difficulty,
-		"require_intent": p.RequireIntent, "durable_consume": p.DurableConsume})
+		"require_intent": p.RequireIntent, "durable_consume": p.DurableConsume,
+		"security_level": p.SecurityLevel, "reject_exact_ip_change": p.RejectExactIPChange})
 	return a.Repo.UpsertAction(ctx, appKey, action, p)
 }
 

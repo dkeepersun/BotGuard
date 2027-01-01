@@ -39,6 +39,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		outCostPer1M    = fs.Float64("output-cost-per-1m", 0, "USD cost per 1,000,000 output tokens")
 		sliderTolerance = fs.Int("slider-tolerance", DefaultSliderTolerance, "slider pixel tolerance")
 		rotateTolerance = fs.Float64("rotate-tolerance", DefaultRotateToleranceDeg, "rotate angular tolerance in degrees")
+		motionMode      = fs.String("motion-mode", "single", "motion capture mode: single (1-frame screenshot) or multi (full 8-frame sprite sheet)")
 		exportDir       = fs.String("export-dir", "", "optional directory to export puzzle PNG/JPEG files + manifest.json")
 		outMD           = fs.String("out-md", "", "optional file path to write Markdown report")
 		outJSON         = fs.String("out-json", "", "optional file path to write JSON report")
@@ -57,6 +58,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 	if *inCostPer1M < 0 || *outCostPer1M < 0 {
 		fmt.Fprintln(stderr, "vlmbench: token costs must be >= 0")
+		return 2
+	}
+	mm := strings.ToLower(strings.TrimSpace(*motionMode))
+	if mm != "single" && mm != "multi" {
+		fmt.Fprintf(stderr, "vlmbench: invalid -motion-mode %q (valid: single, multi)\n", *motionMode)
 		return 2
 	}
 
@@ -83,6 +89,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		BgMode:         *bgMode,
 		Lang:           normLang,
 		Seed:           *seed,
+		MotionMode:     mm,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "vlmbench: %v\n", err)

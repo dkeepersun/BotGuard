@@ -31,6 +31,14 @@ var reasonNames = map[string]string{
 	"CLIENT_HINTS_MISMATCH": "请求头特征矛盾",
 	"TLS_UA_MISMATCH":       "TLS 指纹与浏览器不符", "UNSEALED_SIGNALS": "信号未封装",
 	"VERIFY_IP_CHANGED": "核验网段变化", "IP_ALLOWLISTED": "IP 白名单放行",
+	"CHALLENGE_GRINDING":     "高频放弃重抽（挑题）",
+	"SESSION_MISMATCH":       "签发与提交会话特征不符",
+	"INTENT_HIGH_RATE":       "同一业务意图请求频繁",
+	"INTENT_RECENT_FAILURES": "同一业务意图近期多次失败",
+	"AGENT_REASONING_PAUSE":  "多模态 Agent 推理停顿",
+	"DWELL_SUSPICIOUS":       "触屏按压驻留时间异常",
+	"EXACT_IP_CHANGED":       "同网段内精确出口 IP 变化",
+	"CRITICAL_RISK":          "极高风险（L4 临界标记）",
 	// Verify rejections.
 	"TOKEN_INVALID": "token 无效", "TOKEN_EXPIRED": "token 过期", "TOKEN_CONSUMED": "token 已被使用",
 	"ACTION_MISMATCH": "action 不符", "ORIGIN_NOT_ALLOWED": "来源不允许", "APP_MISMATCH": "应用不符", "INTENT_MISMATCH": "业务意图不符",
@@ -69,6 +77,16 @@ func (c Counts) WidgetOutdated() string {
 func UsesNewWidget(kinds []string) bool {
 	for _, k := range kinds {
 		if domain.NeedsNewWidget(k) {
+			return true
+		}
+	}
+	return false
+}
+
+// UsesL4Widget reports whether kinds include one of domain.L4WidgetKinds (0.7.0+).
+func UsesL4Widget(kinds []string) bool {
+	for _, k := range kinds {
+		if domain.NeedsL4Widget(k) {
 			return true
 		}
 	}
@@ -254,7 +272,7 @@ var kindOrder = append([]string{domain.KindInvisible}, append(append([]string{},
 type DetailItem struct{ Label, Value string }
 
 var detailLabels = map[string]string{
-	"action": "action", "enabled": "状态", "mode": "出题方式", "kinds": "题型", "client_select": "页面指定题型", "require_intent": "业务意图绑定", "durable_consume": "持久化防双花账本", "puzzles": "PoW 子题数", "difficulty": "每题难度",
+	"action": "action", "enabled": "状态", "mode": "出题方式", "security_level": "安全等级", "kinds": "题型", "client_select": "页面指定题型", "require_intent": "业务意图绑定", "durable_consume": "持久化防双花账本", "reject_exact_ip_change": "精确 IP 锁定", "puzzles": "PoW 子题数", "difficulty": "每题难度",
 	"origin": "来源", "cidr": "IP / 网段", "effect": "动作", "risk_medium": "中风险阈值", "risk_high": "高风险阈值",
 	"snapshot_id": "快照编号", "pre_snapshot_id": "回滚前快照", "policy_version": "策略版本", "target_version": "目标策略版本", "note": "备注", "request_id": "请求 ID",
 	"name": "名称", "remark": "备注", "role": "角色", "username": "用户名", "new_secret_id": "新密钥对",
@@ -262,7 +280,7 @@ var detailLabels = map[string]string{
 	"kind": "渠道类型", "host": "发送到", "address_changed": "更换地址",
 }
 
-var detailOrder = []string{"username", "name", "action", "origin", "cidr", "effect", "risk_medium", "risk_high", "snapshot_id", "target_version", "pre_snapshot_id", "policy_version", "note", "enabled", "mode", "kinds", "client_select", "require_intent", "durable_consume", "puzzles", "difficulty", "role",
+var detailOrder = []string{"username", "name", "action", "origin", "cidr", "effect", "risk_medium", "risk_high", "snapshot_id", "target_version", "pre_snapshot_id", "policy_version", "note", "enabled", "mode", "security_level", "kinds", "client_select", "require_intent", "durable_consume", "reject_exact_ip_change", "puzzles", "difficulty", "role",
 	"display_name", "remark", "app_key", "new_secret_id", "grace", "expires_at", "totp", "mfa", "reason", "request_id"}
 
 var detailReasons = map[string]string{"unknown_user": "用户不存在", "bad_password": "密码错误", "disabled": "账号已停用",
@@ -348,6 +366,10 @@ func auditDetail(raw string) []DetailItem {
 				}
 			case "mode":
 				if n, ok := modeNames[val]; ok {
+					val = n
+				}
+			case "security_level":
+				if n, ok := securityNames[val]; ok {
 					val = n
 				}
 			case "role":

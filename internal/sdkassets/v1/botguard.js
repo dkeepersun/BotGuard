@@ -51,15 +51,35 @@ const MAX_TTL_S = 600;
 const MAX_FAILURES = 3;
 // VERSION travels with every challenge request so the console can count
 // widgets too old for the newest kinds; keep it equal to package.json.
-export const VERSION = '0.6.0';
+export const VERSION = '0.7.0';
 const COOLDOWN_MS = 10_000;
 const MAX_POINTS = 400; // the gateway's slider.MaxPoints
 const MAX_GRID_CLICKS = 24; // the gateway's grid.MaxClicks
 const MAX_CLICK_PATH = 120; // downsampled pointer path cap for click and grid puzzles
 // Kinds answered with ordered clicks on the picture.
-const CLICK_KINDS = ['click_text', 'click_order', 'click_icon', 'click_shape', 'clock', 'spatial'];
+const CLICK_KINDS = ['click_text', 'click_order', 'click_icon', 'click_shape', 'clock', 'spatial', 'trace_end', 'spatial_3d', 'motion'];
 // Kinds answered by selecting cells of a grid, then confirming.
-const GRID_KINDS = ['grid_count', 'mirror'];
+const GRID_KINDS = ['grid_count', 'mirror', 'gestalt'];
+
+// Classifies a gateway challenge into its interaction UI family, falling back
+// to response payload shape when a future gateway introduces new kind names.
+export function classifyChallenge(ch) {
+  if (!ch || typeof ch !== 'object') return 'none';
+  if (ch.kind === 'invisible' || ch.kind === 'fallback') return 'none';
+  if (ch.kind === 'slider') return 'slider';
+  if (ch.kind === 'rotate') return 'rotate';
+  if (ch.kind === 'slider_orbit') return 'orbit';
+  if (ch.kind === 'jigsaw') return 'jigsaw';
+  if (CLICK_KINDS.includes(ch.kind)) return 'click';
+  if (GRID_KINDS.includes(ch.kind)) return 'grid';
+  if (ch.orbit) return 'orbit';
+  if (ch.rotate) return 'rotate';
+  if (ch.slider) return 'slider';
+  if (ch.jigsaw) return 'jigsaw';
+  if (ch.grid) return 'grid';
+  if (ch.click) return 'click';
+  return 'none';
+}
 const SAMPLE_MS = 8; // minimum spacing of trajectory samples
 const CLICK_PATH_MS = 16; // minimum spacing of click/grid pointer path samples
 const PROGRESS_MS = 100; // minimum spacing of progress repaints
@@ -75,12 +95,15 @@ export const MESSAGES = {
     idle: '点击进行人机验证', idleSub: '大多数情况下无需操作，必要时会出现拼图或点选题', expired: '验证已过期，点击重新验证',
     loading: '正在获取验证…', loadingFallback: '正在准备无障碍验证…', checking: '正在校验…', fallbackSolving: '正在进行无障碍验证，需要几秒…',
     progress: '正在验证 {done}/{total}', verified: '验证通过', verifiedSub: '{how}，用时 {s} 秒',
-    doneRotate: '旋转对齐完成', doneJigsaw: '拼图复原完成', doneSlider: '拼图完成', doneClick: '点选完成', doneGrid: '选择完成',
+    doneRotate: '旋转对齐完成', doneOrbit: '轨道对齐完成', doneJigsaw: '拼图复原完成', doneSlider: '拼图完成', doneClick: '点选完成', doneGrid: '选择完成',
     doneFallback: '无障碍验证完成', doneWork: '本机计算 {n} 次',
     sliderTitle: '请完成下方拼图', sliderSub: '拖动滑块，使拼图块与缺口对齐', sliderHint: '向右拖动，补全拼图',
     sliderAria: '拖动滑块完成拼图，也可以用左右方向键移动、回车确认',
-    rotateTitle: '请转正中间的圆盘', rotateSub: '拖动滑块，让圆盘里的线条和外圈接上', rotateHint: '向右拖动，转正圆盘',
+    orbitTitle: '请沿轨道旋转对齐拼图', orbitSub: '拖动滑块，使拼图块沿曲线移入缺口并转正', orbitHint: '向右拖动，沿轨道对齐',
+    orbitAria: '拖动滑块沿曲线旋转对齐拼图，也可以用左右方向键移动、回车确认',
+    rotateTitle: '请转正中间的立像圆盘', rotateSub: '拖动滑块，按重力与光影将立像旋转至竖直向上', rotateHint: '向右拖动，转正圆盘',
     rotateAria: '拖动滑块转动圆盘，也可以用左右方向键转动、回车确认', degrees: '{n} 度',
+    stepUpNotice: '请继续完成第二轮安全验证',
     clickTitle: '请按提示依次点击', clickSub: '共 {n} 处', gridTitle: '请按提示选出所有符合的格子', gridSub: '选好后点“确认”',
     jigsawTitle: '请把错位的两块交换回来', jigsawSub: '拖动其中一块，放到另一块上', jigsawDrop: '请把这一块拖到另一块上',
     dragBroken: '拖动被打断，请重新拖动滑块', jigsawBroken: '拖动被打断，请重新拖动',
@@ -96,12 +119,15 @@ export const MESSAGES = {
     idle: '點擊進行人機驗證', idleSub: '大多數情況下無需操作，必要時會出現拼圖或點選題', expired: '驗證已過期，點擊重新驗證',
     loading: '正在取得驗證…', loadingFallback: '正在準備無障礙驗證…', checking: '正在校驗…', fallbackSolving: '正在進行無障礙驗證，需要幾秒…',
     progress: '正在驗證 {done}/{total}', verified: '驗證通過', verifiedSub: '{how}，用時 {s} 秒',
-    doneRotate: '旋轉對齊完成', doneJigsaw: '拼圖復原完成', doneSlider: '拼圖完成', doneClick: '點選完成', doneGrid: '選擇完成',
+    doneRotate: '旋轉對齊完成', doneOrbit: '軌道對齊完成', doneJigsaw: '拼圖復原完成', doneSlider: '拼圖完成', doneClick: '點選完成', doneGrid: '選擇完成',
     doneFallback: '無障礙驗證完成', doneWork: '本機計算 {n} 次',
     sliderTitle: '請完成下方拼圖', sliderSub: '拖動滑塊，使拼圖塊與缺口對齊', sliderHint: '向右拖動，補全拼圖',
     sliderAria: '拖動滑塊完成拼圖，也可以用左右方向鍵移動、Enter 確認',
-    rotateTitle: '請轉正中間的圓盤', rotateSub: '拖動滑塊，讓圓盤裡的線條和外圈接上', rotateHint: '向右拖動，轉正圓盤',
+    orbitTitle: '請沿軌道旋轉對齊拼圖', orbitSub: '拖動滑塊，使拼圖塊沿曲線移入缺口並轉正', orbitHint: '向右拖動，沿軌道對齊',
+    orbitAria: '拖動滑塊沿曲線旋轉對齊拼圖，也可以用左右方向鍵移動、Enter 確認',
+    rotateTitle: '請轉正中間的立像圓盤', rotateSub: '拖動滑塊，按重力與光影將立像旋轉至豎直向上', rotateHint: '向右拖動，轉正圓盤',
     rotateAria: '拖動滑塊轉動圓盤，也可以用左右方向鍵轉動、Enter 確認', degrees: '{n} 度',
+    stepUpNotice: '請繼續完成第二輪安全驗證',
     clickTitle: '請按提示依次點擊', clickSub: '共 {n} 處', gridTitle: '請按提示選出所有符合的格子', gridSub: '選好後點「確認」',
     jigsawTitle: '請把錯位的兩塊交換回來', jigsawSub: '拖動其中一塊，放到另一塊上', jigsawDrop: '請把這一塊拖到另一塊上',
     dragBroken: '拖動被打斷，請重新拖動滑塊', jigsawBroken: '拖動被打斷，請重新拖動',
@@ -121,12 +147,15 @@ export const MESSAGES = {
     idle: 'Click to verify you are human', idleSub: 'Usually nothing to do; a puzzle appears only when needed', expired: 'Verification expired, click to verify again',
     loading: 'Loading…', loadingFallback: 'Preparing the accessible check…', checking: 'Checking…', fallbackSolving: 'Running the accessible check, a few seconds…',
     progress: 'Verifying {done}/{total}', verified: 'Verified', verifiedSub: '{how} in {s} s',
-    doneRotate: 'Disc turned', doneJigsaw: 'Picture restored', doneSlider: 'Puzzle solved', doneClick: 'Clicks done', doneGrid: 'Selection done',
+    doneRotate: 'Disc turned', doneOrbit: 'Orbit aligned', doneJigsaw: 'Picture restored', doneSlider: 'Puzzle solved', doneClick: 'Clicks done', doneGrid: 'Selection done',
     doneFallback: 'Accessible check done', doneWork: '{n} hashes computed',
     sliderTitle: 'Complete the puzzle', sliderSub: 'Drag the slider so the piece fills the gap', sliderHint: 'Drag right to fill the gap',
     sliderAria: 'Drag to complete the puzzle; or use the arrow keys and press Enter',
-    rotateTitle: 'Turn the disc upright', rotateSub: 'Drag the slider until the lines in the disc meet the ones outside', rotateHint: 'Drag right to turn',
+    orbitTitle: 'Align the orbiting piece', orbitSub: 'Drag the slider to guide and spin the piece into the matching slot', orbitHint: 'Drag right along the orbit',
+    orbitAria: 'Drag to move and rotate the piece along the curve; or use the arrow keys and press Enter',
+    rotateTitle: 'Turn the 3D figure upright', rotateSub: 'Drag the slider until the object stands upright under gravity', rotateHint: 'Drag right to turn',
     rotateAria: 'Drag to turn the disc; or use the arrow keys and press Enter', degrees: '{n} degrees',
+    stepUpNotice: 'Please complete step 2 of 2',
     clickTitle: 'Click as the prompt says', clickSub: '{n} to click', gridTitle: 'Select every matching cell', gridSub: 'Then press Confirm',
     jigsawTitle: 'Swap the two misplaced tiles back', jigsawSub: 'Drag one onto the other', jigsawDrop: 'Drop this tile onto another one',
     dragBroken: 'The drag was interrupted, please drag again', jigsawBroken: 'The drag was interrupted, please drag again',
@@ -231,11 +260,12 @@ const STYLE = `
 .foot button { border: 0; background: none; color: var(--bg-accent); cursor: pointer; padding: 3px 0; font: inherit; }
 /* No reserved line: an error appears with a shake, so the shift is expected. */
 .msg { font-size: 12px; line-height: 1.4; color: var(--bg-bad); margin-top: 4px; }
+.msg[data-tone="info"] { color: var(--bg-accent); }
 .msg:empty { display: none; }
 .prompt { font-size: 14px; color: var(--bg-text); margin-bottom: 8px; font-weight: 600; }
 .cstage { position: relative; width: min(100%, calc(var(--bg-img-h) * 1.6)); margin: 0 auto; aspect-ratio: 8 / 5; overflow: hidden;
   border-radius: calc(var(--bg-radius) / 2); background: var(--bg-track); cursor: crosshair; touch-action: manipulation; }
-.cstage img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+.cstage img, .cstage canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; pointer-events: none; }
 .cstage .mark-dot { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; background: var(--bg-accent);
   color: #fff; font: 600 13px/24px sans-serif; text-align: center; box-shadow: 0 0 0 2px #fff; pointer-events: none; }
 .foot .left button { margin-right: 12px; }
@@ -336,7 +366,7 @@ const TEMPLATE = `
       <div class="click-ui" hidden>
         <div class="prompt" aria-live="polite"></div>
         <img class="prompt-img" data-t-alt="iconsAlt" hidden>
-        <div class="cstage"><img class="cimg" data-t-alt="clickAlt"><div class="marks"></div><div class="cells" hidden></div></div>
+        <div class="cstage"><img class="cimg" data-t-alt="clickAlt"><canvas class="ccanvas" hidden></canvas><div class="marks"></div><div class="cells" hidden></div></div>
         <button type="button" class="confirm" data-t="confirm" hidden disabled></button>
       </div>
       <div class="jigsaw-ui" hidden>
@@ -930,91 +960,115 @@ export class BotGuardWidget extends ElementBase {
       // An automatic start has no click to judge; the gateway skips its click
       // rules but never lets such a start pass invisibly.
       const signals = { ...(env || {}), ...(interaction ? interaction.snapshot(trigger) : {}), ...(auto ? { activation: 'auto' } : {}) };
-      const sealedIssue = await sealSignals(signals, appKey, action);
+      const sealedIssue = await sealSignals(signals, appKey, action, undefined, { ts: Math.floor(Date.now() / 1000) });
       if (!round.live) return;
       const issueSignals = sealedIssue ? { signals_sealed: sealedIssue } : { signals };
       const intent = this.getAttribute('intent') || '';
       const intentField = intent ? { intent } : {};
       const t0 = performance.now();
-      const ch = await postJSON(`${endpoint}/v1/challenges`, { app_key: appKey, action, ...intentField, ...issueSignals, fallback, widget: VERSION, lang: this.#lang(), ...selection(this) }, this.transport);
+      let currentCh = await postJSON(`${endpoint}/v1/challenges`, { app_key: appKey, action, ...intentField, ...issueSignals, fallback, widget: VERSION, lang: this.#lang(), ...selection(this) }, this.transport);
       if (!round.live) return;
-      const perPuzzle = expectedAttempts(ch.params.target);
-      this.#emit('botguard:challenge', { kind: ch.kind });
-      this.#trace('challenge', { ms: Math.round(performance.now() - t0), kind: ch.kind, challenge_id: ch.challenge_id, algorithm: ch.algorithm,
-        puzzles: ch.params.puzzles, target: ch.params.target, expected_attempts: ch.params.puzzles * perPuzzle, expires_at: ch.expires_at });
 
-      // Proof of work always runs; for a puzzle it runs while the user works on it.
       const t1 = performance.now();
-      // Rotate is answered like the slider: a drag distance plus its path.
-      const slider = ch.kind === 'slider' || ch.kind === 'rotate';
-      const clicking = CLICK_KINDS.includes(ch.kind);
-      const swapping = ch.kind === 'jigsaw';
-      const selecting = GRID_KINDS.includes(ch.kind);
-      const interactive = slider || clicking || swapping || selecting;
-      if (!interactive) this.#view = null;
-      const work = this.#solve(round, ch, perPuzzle, interactive);
-      work.catch(() => {});
-      // Inline and float modes load a puzzle the user may not get to for a
-      // while: swap in a fresh one shortly before this one expires.
-      if (interactive && (this.#mode() === 'inline' || this.#mode() === 'float')) {
-        const left = Math.min(ch.expires_at * 1000 - Date.now(), MAX_TTL_S * 1000) - 10_000;
-        round.after(Math.max(left, 10_000), () => this.#box.dataset.state === 'puzzle' && this.#begin({ auto: true }));
-      }
-      let answer;
-      let drag = {};
-      if (slider) {
-        const result = await this.#puzzle(round, ch.kind, ch.kind === 'rotate' ? ch.rotate : ch.slider);
-        if (!result || !round.live) return;
-        ({ answer, drag } = result);
-        this.#trace('drag', { points: answer.trajectory.length, ms: Math.round(answer.trajectory.at(-1)[0]), x: answer.x, pointer_type: drag.pointer_type });
-        this.#show('loading', this.#t('checking'), '');
-      } else if (swapping) {
-        const result = await this.#jigsaw(round, ch.jigsaw);
-        if (!result || !round.live) return;
-        ({ answer, drag } = result);
-        this.#trace('drag', { points: answer.trajectory.length, ms: Math.round(answer.trajectory.at(-1)[0]), swap: answer.swap, pointer_type: drag.pointer_type });
-        this.#show('loading', this.#t('checking'), '');
-      } else if (clicking) {
-        const result = await this.#clicks(round, ch.click);
-        if (!result || !round.live) return;
-        ({ answer, drag } = result);
-        this.#trace('clicks', { count: answer.clicks.length, ms: Math.round(answer.clicks.at(-1)[0]), moves_between: answer.moves_between, pointer_type: drag.pointer_type });
-        this.#show('loading', this.#t('checking'), '');
-      } else if (selecting) {
-        const result = await this.#grid(round, ch.grid);
-        if (!result || !round.live) return;
-        ({ answer, drag } = result);
-        this.#trace('cells', { clicks: answer.clicks.length, ms: Math.round(answer.clicks.at(-1)[0]), moves_between: answer.moves_between, pointer_type: drag.pointer_type });
-        this.#show('loading', this.#t('checking'), '');
-      } else if (ch.kind === 'fallback') {
-        this.#show('solving', this.#t('fallbackSolving'), '');
-      }
-      const { nonces, attempts, workers, ms: solveMs } = await work;
-      if (!round.live) return;
-      this.#trace('solve', { ms: solveMs, attempts, workers, nonces });
+      let totalAttempts = 0;
+      let totalSolveMs = 0;
+      let finalUIKind = 'none';
+      let sol = null;
 
-      const solveRaw = { ...signals, ...drag };
-      const sealedSolve = await sealSignals(solveRaw, appKey, action);
-      if (!round.live) return;
-      const solveSignals = sealedSolve ? { signals_sealed: sealedSolve } : { signals: solveRaw };
-      const t2 = performance.now();
-      const sol = await postJSON(`${endpoint}/v1/solutions`, {
-        app_key: appKey, challenge: ch.challenge, nonces, answer, ...solveSignals,
-      }, this.transport);
-      if (!round.live) return;
-      this.#trace('solution', { ms: Math.round(performance.now() - t2), token: sol.token, expires_at: sol.expires_at, expires_in: sol.expires_in });
+      for (let stepIdx = 0; stepIdx < 2; stepIdx++) {
+        const ch = currentCh;
+        const perPuzzle = expectedAttempts(ch.params.target);
+        this.#emit('botguard:challenge', { kind: ch.kind, ...(stepIdx > 0 ? { stepUp: true } : {}) });
+        this.#trace('challenge', { ms: stepIdx === 0 ? Math.round(performance.now() - t0) : 0, kind: ch.kind, challenge_id: ch.challenge_id, algorithm: ch.algorithm,
+          puzzles: ch.params.puzzles, target: ch.params.target, expected_attempts: ch.params.puzzles * perPuzzle, expires_at: ch.expires_at, round: stepIdx + 1 });
+
+        const uiKind = classifyChallenge(ch);
+        finalUIKind = uiKind;
+        const slider = uiKind === 'slider' || uiKind === 'rotate' || uiKind === 'orbit';
+        const clicking = uiKind === 'click';
+        const swapping = uiKind === 'jigsaw';
+        const selecting = uiKind === 'grid';
+        const interactive = slider || clicking || swapping || selecting;
+        if (!interactive) this.#view = null;
+        const work = this.#solve(round, ch, perPuzzle, interactive);
+        work.catch(() => {});
+        // Inline and float modes load a puzzle the user may not get to for a
+        // while: swap in a fresh one shortly before this one expires.
+        if (interactive && stepIdx === 0 && (this.#mode() === 'inline' || this.#mode() === 'float')) {
+          const left = Math.min(ch.expires_at * 1000 - Date.now(), MAX_TTL_S * 1000) - 10_000;
+          round.after(Math.max(left, 10_000), () => this.#box.dataset.state === 'puzzle' && this.#begin({ auto: true }));
+        }
+        let answer;
+        let drag = {};
+        const stepNote = stepIdx > 0 ? this.#t('stepUpNotice') : '';
+        if (slider) {
+          const renderData = uiKind === 'rotate' ? ch.rotate : uiKind === 'orbit' ? ch.orbit : ch.slider;
+          const result = await this.#puzzle(round, uiKind, renderData, stepNote);
+          if (!result || !round.live) return;
+          ({ answer, drag } = result);
+          this.#trace('drag', { points: answer.trajectory.length, ms: Math.round(answer.trajectory.at(-1)[0]), x: answer.x, pointer_type: drag.pointer_type });
+          this.#show('loading', this.#t('checking'), '');
+        } else if (swapping) {
+          const result = await this.#jigsaw(round, ch.jigsaw, stepNote);
+          if (!result || !round.live) return;
+          ({ answer, drag } = result);
+          this.#trace('drag', { points: answer.trajectory.length, ms: Math.round(answer.trajectory.at(-1)[0]), swap: answer.swap, pointer_type: drag.pointer_type });
+          this.#show('loading', this.#t('checking'), '');
+        } else if (clicking) {
+          const result = await this.#clicks(round, ch.click, stepNote);
+          if (!result || !round.live) return;
+          ({ answer, drag } = result);
+          this.#trace('clicks', { count: answer.clicks.length, ms: Math.round(answer.clicks.at(-1)[0]), moves_between: answer.moves_between, pointer_type: drag.pointer_type });
+          this.#show('loading', this.#t('checking'), '');
+        } else if (selecting) {
+          const result = await this.#grid(round, ch.grid, stepNote);
+          if (!result || !round.live) return;
+          ({ answer, drag } = result);
+          this.#trace('cells', { clicks: answer.clicks.length, ms: Math.round(answer.clicks.at(-1)[0]), moves_between: answer.moves_between, pointer_type: drag.pointer_type });
+          this.#show('loading', this.#t('checking'), '');
+        } else if (ch.kind === 'fallback') {
+          this.#show('solving', this.#t('fallbackSolving'), '');
+        }
+        const { nonces, attempts, workers, ms: solveMs } = await work;
+        if (!round.live) return;
+        totalAttempts += attempts;
+        totalSolveMs += solveMs;
+        this.#trace('solve', { ms: solveMs, attempts, workers, nonces, round: stepIdx + 1 });
+
+        const solveRaw = { ...signals, ...drag };
+        const sealedSolve = await sealSignals(solveRaw, appKey, action, undefined, {
+          ts: Math.floor(Date.now() / 1000),
+          challengeId: ch.challenge_id,
+        });
+        if (!round.live) return;
+        const solveSignals = sealedSolve ? { signals_sealed: sealedSolve } : { signals: solveRaw };
+        const t2 = performance.now();
+        sol = await postJSON(`${endpoint}/v1/solutions`, {
+          app_key: appKey, challenge: ch.challenge, nonces, answer, ...solveSignals, step_up: true,
+        }, this.transport);
+        if (!round.live) return;
+        if (sol && sol.step_up && sol.challenge && stepIdx === 0) {
+          this.#trace('step_up', { ms: Math.round(performance.now() - t2), next_kind: sol.challenge.kind, challenge_id: sol.challenge.challenge_id });
+          currentCh = sol.challenge;
+          continue;
+        }
+        this.#trace('solution', { ms: Math.round(performance.now() - t2), token: sol.token, expires_at: sol.expires_at, expires_in: sol.expires_in });
+        break;
+      }
 
       round.end();
       this.#failures = 0;
       this.#view = null;
       this.#dialogOpen = false;
       this.#setToken(sol.token, tokenTTL(sol));
-      const how = ch.kind === 'rotate' ? this.#t('doneRotate') : swapping ? this.#t('doneJigsaw') : slider ? this.#t('doneSlider')
-        : clicking ? this.#t('doneClick') : selecting ? this.#t('doneGrid') : ch.kind === 'fallback' ? this.#t('doneFallback')
-          : this.#t('doneWork', { n: attempts.toLocaleString() });
-      const took = interactive ? performance.now() - t1 : solveMs;
+      const interactiveDone = finalUIKind !== 'none';
+      const how = finalUIKind === 'rotate' ? this.#t('doneRotate') : finalUIKind === 'orbit' ? this.#t('doneOrbit')
+        : finalUIKind === 'jigsaw' ? this.#t('doneJigsaw') : finalUIKind === 'slider' ? this.#t('doneSlider')
+          : finalUIKind === 'click' ? this.#t('doneClick') : finalUIKind === 'grid' ? this.#t('doneGrid')
+            : currentCh.kind === 'fallback' ? this.#t('doneFallback') : this.#t('doneWork', { n: totalAttempts.toLocaleString() });
+      const took = interactiveDone ? performance.now() - t1 : totalSolveMs;
       this.#show('verified', this.#t('verified'), this.#t('verifiedSub', { how, s: (took / 1000).toFixed(2) }));
-      this.#emit('botguard:verified', { token: sol.token, expiresAt: sol.expires_at, expiresIn: sol.expires_in, kind: ch.kind, attempts, solveMs });
+      this.#emit('botguard:verified', { token: sol.token, expiresAt: sol.expires_at, expiresIn: sol.expires_in, kind: currentCh.kind, attempts: totalAttempts, solveMs: totalSolveMs });
       this.#settle(null, sol.token);
     } catch (err) {
       if (!round.live) return;
@@ -1030,17 +1084,19 @@ export class BotGuardWidget extends ElementBase {
     this.#panel.classList.remove('shake');
     void this.#panel.offsetWidth;
     this.#panel.classList.add('shake');
+    const msgEl = this.#root.querySelector('.msg');
+    delete msgEl.dataset.tone;
     if (this.#failures >= MAX_FAILURES) {
       round.end();
       this.#view = null;
-      this.#root.querySelector('.msg').textContent = '';
+      msgEl.textContent = '';
       this.#startCooldown(COOLDOWN_MS);
       const tooMany = this.#tooMany();
       this.#emit('botguard:error', { code: tooMany.code, message: tooMany.message });
       this.#settle(tooMany);
       return;
     }
-    this.#root.querySelector('.msg').textContent = this.#t(!this.#root.querySelector('.jigsaw-ui').hidden ? 'wrongJigsaw'
+    msgEl.textContent = this.#t(!this.#root.querySelector('.jigsaw-ui').hidden ? 'wrongJigsaw'
       : this.#root.querySelector('.click-ui').hidden ? 'wrongSlider'
         : !this.#root.querySelector('.cells').hidden ? 'wrongGrid' : 'wrongClick');
     // The next puzzle replaces this one in place; the panel stays up meanwhile.
@@ -1065,10 +1121,10 @@ export class BotGuardWidget extends ElementBase {
     return errorWith(this.#t('tooMany', { s }), 'TOO_MANY_FAILURES');
   }
 
-  // Shows a drag puzzle (the jigsaw slider, or the rotate disc) and resolves
-  // with the answer when the user lets go (or presses Enter); resolves null
-  // if the round ends first. Both answer with the drag distance x.
-  #puzzle(round, kind, s) {
+  // Shows a drag puzzle (the jigsaw slider, curved orbit slider, or rotate disc)
+  // and resolves with the answer when the user lets go (or presses Enter);
+  // resolves null if the round ends first. All three answer with drag distance x.
+  #puzzle(round, uiKind, s, stepNote = '') {
     const stage = this.#root.querySelector('.stage');
     const track = this.#root.querySelector('.track');
     const bg = this.#root.querySelector('.bg');
@@ -1077,19 +1133,28 @@ export class BotGuardWidget extends ElementBase {
     const handle = this.#root.querySelector('.handle');
     const fill = this.#root.querySelector('.fill');
     const msg = this.#root.querySelector('.msg');
-    const turning = kind === 'rotate';
-    stage.dataset.kind = track.dataset.kind = kind;
+    const turning = uiKind === 'rotate';
+    const orbiting = uiKind === 'orbit';
+    stage.dataset.kind = track.dataset.kind = turning ? 'rotate' : 'slider';
     bg.src = s.background;
     piece.hidden = turning;
     disc.hidden = !turning;
     if (turning) disc.src = s.disc;
     else piece.src = s.piece;
-    msg.textContent = '';
+    piece.style.transform = '';
+    piece.style.transformOrigin = '50% 50%';
+    if (stepNote) {
+      msg.dataset.tone = 'info';
+      msg.textContent = stepNote;
+    } else {
+      delete msg.dataset.tone;
+      msg.textContent = '';
+    }
     // Short enough for a 190 px track in compact mode on a phone.
     const hint = this.#root.querySelector('.hint');
-    hint.dataset.t = turning ? 'rotateHint' : 'sliderHint';
+    hint.dataset.t = turning ? 'rotateHint' : orbiting ? 'orbitHint' : 'sliderHint';
     hint.textContent = this.#t(hint.dataset.t);
-    handle.dataset.tAria = turning ? 'rotateAria' : 'sliderAria';
+    handle.dataset.tAria = turning ? 'rotateAria' : orbiting ? 'orbitAria' : 'sliderAria';
     handle.setAttribute('aria-label', this.#t(handle.dataset.tAria));
     this.#root.querySelector('.slider-ui').hidden = false;
     this.#root.querySelector('.click-ui').hidden = true;
@@ -1097,13 +1162,16 @@ export class BotGuardWidget extends ElementBase {
     this.#root.querySelector('.clear').hidden = true;
     this.#view = 'puzzle';
     if (turning) this.#show('puzzle', this.#t('rotateTitle'), this.#t('rotateSub'));
+    else if (orbiting) this.#show('puzzle', this.#t('orbitTitle'), this.#t('orbitSub'));
     else this.#show('puzzle', this.#t('sliderTitle'), this.#t('sliderSub'));
 
     // The handle is as wide as the piece (slider) or the rest of the image
-    // beyond the track (rotate), so it reaches the end exactly at maxX.
-    const maxX = turning ? s.track : s.width - s.piece_size;
+    // beyond the track (rotate / orbit), so it reaches the end exactly at maxX.
+    const maxX = turning || orbiting ? s.track : s.width - s.piece_size;
     const handleW = s.width - maxX;
     let scale = 0;
+    const shownAt = performance.now();
+    let firstMoveAt = null;
     // Measured again at every grab and key press: the panel may have been
     // hidden (width 0) or resized (rotation, a popup on a small screen) since.
     const measure = () => {
@@ -1113,13 +1181,17 @@ export class BotGuardWidget extends ElementBase {
         disc.style.width = disc.style.height = `${2 * s.radius * scale}px`;
         disc.style.left = `${(s.cx - s.radius) * scale}px`;
         disc.style.top = `${(s.cy - s.radius) * scale}px`;
+      } else if (orbiting) {
+        piece.style.width = piece.style.height = `${s.piece_size * scale}px`;
+        piece.style.left = '0px';
+        piece.style.top = '0px';
       } else {
         piece.style.width = piece.style.height = `${s.piece_size * scale}px`;
         piece.style.top = `${s.piece_y * scale}px`;
       }
     };
     handle.setAttribute('aria-valuemax', String(maxX));
-    if (!turning) handle.removeAttribute('aria-valuetext');
+    if (!turning && !orbiting) handle.removeAttribute('aria-valuetext');
 
     return new Promise((resolve) => {
       let points = [];
@@ -1129,11 +1201,27 @@ export class BotGuardWidget extends ElementBase {
       let keys = null;
       let untrusted = false;
       const clamp = (v) => Math.max(0, Math.min(maxX, v));
+      const noteFirst = (e) => {
+        if (firstMoveAt === null && e && typeof e.timeStamp === 'number' && e.timeStamp > shownAt) {
+          firstMoveAt = round1(e.timeStamp - shownAt);
+        }
+      };
       const place = () => {
         handle.style.left = `${x * scale}px`;
         if (turning) {
           const deg = (x / maxX) * 360;
           disc.style.transform = `rotate(${deg.toFixed(2)}deg)`;
+          handle.setAttribute('aria-valuetext', this.#t('degrees', { n: Math.round(deg) }));
+        } else if (orbiting) {
+          const u = maxX > 0 ? x / maxX : 0;
+          const om = 1 - u;
+          const cx = om * om * s.p0[0] + 2 * om * u * s.p1[0] + u * u * s.p2[0];
+          const cy = om * om * s.p0[1] + 2 * om * u * s.p1[1] + u * u * s.p2[1];
+          const deg = s.theta0 + s.omega * u;
+          const half = (s.piece_size * scale) / 2;
+          piece.style.left = '0px';
+          piece.style.top = '0px';
+          piece.style.transform = `translate(${(cx * scale - half).toFixed(2)}px, ${(cy * scale - half).toFixed(2)}px) rotate(${deg.toFixed(2)}deg)`;
           handle.setAttribute('aria-valuetext', this.#t('degrees', { n: Math.round(deg) }));
         } else {
           piece.style.left = `${x * scale}px`;
@@ -1170,10 +1258,13 @@ export class BotGuardWidget extends ElementBase {
       const finish = (pointerType) => {
         cleanup();
         if (!Number.isFinite(x)) x = 0;
-        resolve({ answer: { x: round1(x), trajectory: points }, drag: { pointer_type: pointerType, untrusted_event: untrusted } });
+        const firstField = firstMoveAt !== null && firstMoveAt > 0 ? { first_move_ms: firstMoveAt } : {};
+        resolve({ answer: { x: round1(x), trajectory: points, ...firstField }, drag: { pointer_type: pointerType, untrusted_event: untrusted } });
       };
+      const preMove = (e) => noteFirst(e);
       const down = (e) => {
         if (drag || e.button > 0 || e.isPrimary === false) return;
+        noteFirst(e);
         measure();
         if (!(scale > 0)) return; // not laid out: nothing sensible to drag
         e.preventDefault();
@@ -1184,11 +1275,13 @@ export class BotGuardWidget extends ElementBase {
         // wants every trajectory to start at x = 0.
         keys = null;
         startOver();
+        delete msg.dataset.tone;
         msg.textContent = '';
         drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, type: e.pointerType || 'mouse' };
         record(0, 0);
       };
       const move = (e) => {
+        noteFirst(e);
         if (!drag || e.pointerId !== drag.id) return;
         untrusted ||= !e.isTrusted;
         const samples = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
@@ -1214,6 +1307,7 @@ export class BotGuardWidget extends ElementBase {
         drag = null;
         handle.classList.remove('dragging');
         startOver();
+        delete msg.dataset.tone;
         msg.textContent = this.#t('dragBroken');
       };
       const key = (e) => {
@@ -1237,6 +1331,7 @@ export class BotGuardWidget extends ElementBase {
         }
       };
       const cleanup = () => {
+        this.#panel.removeEventListener('pointermove', preMove);
         handle.removeEventListener('pointerdown', down);
         handle.removeEventListener('pointermove', move);
         handle.removeEventListener('pointerup', up);
@@ -1246,6 +1341,7 @@ export class BotGuardWidget extends ElementBase {
       };
       measure();
       place();
+      this.#panel.addEventListener('pointermove', preMove);
       handle.addEventListener('pointerdown', down);
       handle.addEventListener('pointermove', move);
       handle.addEventListener('pointerup', up);
@@ -1258,27 +1354,42 @@ export class BotGuardWidget extends ElementBase {
     });
   }
 
-  // Shows the click puzzle and resolves once the user has clicked as many
-  // points as there are targets; resolves null if the round ends first.
-  #clicks(round, c) {
+  // Shows the click puzzle (static picture or multi-frame motion sprite sheet)
+  // and resolves once the user has clicked as many points as there are targets;
+  // resolves null if the round ends first.
+  #clicks(round, c, stepNote = '') {
     const stage = this.#root.querySelector('.cstage');
     const img = this.#root.querySelector('.cimg');
+    const canvas = this.#root.querySelector('.ccanvas');
     const marks = this.#root.querySelector('.marks');
     const clear = this.#root.querySelector('.clear');
+    const msg = this.#root.querySelector('.msg');
     this.#root.querySelector('.slider-ui').hidden = true;
     this.#root.querySelector('.jigsaw-ui').hidden = true;
     this.#root.querySelector('.click-ui').hidden = false;
     this.#root.querySelector('.cells').hidden = true;
     this.#root.querySelector('.confirm').hidden = true;
     this.#root.querySelector('.prompt').textContent = c.prompt;
+    stage.style.aspectRatio = `${c.width} / ${c.height}`;
     const promptImg = this.#root.querySelector('.prompt-img');
     promptImg.classList.remove('ref');
     promptImg.alt = this.#t('iconsAlt');
     promptImg.hidden = !c.prompt_image;
     if (c.prompt_image) promptImg.src = c.prompt_image;
-    this.#root.querySelector('.msg').textContent = '';
+    if (stepNote) {
+      msg.dataset.tone = 'info';
+      msg.textContent = stepNote;
+    } else {
+      delete msg.dataset.tone;
+      msg.textContent = '';
+    }
     clear.hidden = false;
+    img.style.height = '100%';
+    img.style.top = '0';
+    img.hidden = false;
+    canvas.hidden = true;
     img.src = c.image;
+    const stopAnim = this.#startSpriteAnimation(round, img, canvas, c);
     marks.replaceChildren();
     this.#view = 'puzzle';
     this.#show('puzzle', this.#t('clickTitle'), this.#t('clickSub', { n: c.targets }));
@@ -1287,26 +1398,38 @@ export class BotGuardWidget extends ElementBase {
     return new Promise((resolve) => {
       let clicks = [];
       let movesBetween = [];
+      let dwells = [];
+      let activePress = null;
+      let firstMoveAt = null;
       let moves = 0;
       let pointerType = '';
       let untrusted = false;
       let done = false;
       const path = clickPathTracker(stage, c.width, c.height, shownAt);
+      const noteFirst = (e) => {
+        if (firstMoveAt === null && e && typeof e.timeStamp === 'number' && e.timeStamp > shownAt) {
+          firstMoveAt = round1(e.timeStamp - shownAt);
+        }
+      };
       const reset = () => {
         clicks = [];
         movesBetween = [];
+        dwells = [];
+        activePress = null;
         moves = 0;
         path.clear();
         marks.replaceChildren();
       };
       const move = (e) => {
         if (done) return;
+        noteFirst(e);
         untrusted ||= !e.isTrusted;
         moves++;
         path.record(e);
       };
       const down = (e) => {
         if (done || clicks.length >= c.targets) return;
+        noteFirst(e);
         const rect = stage.getBoundingClientRect();
         const scale = rect.width / c.width;
         if (!(scale > 0)) return;
@@ -1317,6 +1440,7 @@ export class BotGuardWidget extends ElementBase {
         const y = (e.clientY - rect.top) / scale;
         clicks.push([round1(e.timeStamp - shownAt), round1(x), round1(y)]);
         movesBetween.push(moves);
+        activePress = { id: e.pointerId, t0: e.timeStamp, idx: clicks.length - 1 };
         moves = 0;
         const dot = document.createElement('div');
         dot.className = 'mark-dot';
@@ -1329,17 +1453,31 @@ export class BotGuardWidget extends ElementBase {
           // Let the last mark show before the panel turns into "checking".
           round.after(250, () => {
             cleanup();
-            resolve({ answer: { clicks, moves_between: movesBetween, path: path.points() }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
+            const dwellField = dwells.length === clicks.length && dwells.every((d) => typeof d === 'number') ? { dwell_ms: dwells } : {};
+            const firstField = firstMoveAt !== null && firstMoveAt > 0 ? { first_move_ms: firstMoveAt } : {};
+            resolve({
+              answer: { clicks, moves_between: movesBetween, path: path.points(), ...dwellField, ...firstField },
+              drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted },
+            });
           });
         }
       };
+      const up = (e) => {
+        if (!activePress || (e.pointerId !== undefined && activePress.id !== undefined && e.pointerId !== activePress.id)) return;
+        untrusted ||= !e.isTrusted;
+        dwells[activePress.idx] = round1(Math.max(0, e.timeStamp - activePress.t0));
+        activePress = null;
+      };
       const cleanup = () => {
+        stopAnim();
         stage.removeEventListener('pointermove', move);
         stage.removeEventListener('pointerdown', down);
+        stage.removeEventListener('pointerup', up);
         clear.removeEventListener('click', reset);
       };
       stage.addEventListener('pointermove', move);
       stage.addEventListener('pointerdown', down);
+      stage.addEventListener('pointerup', up);
       clear.addEventListener('click', reset);
       round.defer(() => {
         cleanup();
@@ -1348,27 +1486,125 @@ export class BotGuardWidget extends ElementBase {
     });
   }
 
+  #startSpriteAnimation(round, img, canvas, c) {
+    const frames = Number(c && c.frames) || 1;
+    if (frames <= 1) return () => {};
+    const fps = Math.max(1, Math.min(30, Number(c.fps) || 15));
+    const frameInterval = 1000 / fps;
+    let ctx = null;
+    try {
+      ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    } catch {
+      ctx = null;
+    }
+    if (ctx) {
+      canvas.width = c.width;
+      canvas.height = c.height;
+      canvas.hidden = false;
+      img.hidden = true;
+    } else {
+      img.style.height = `${frames * 100}%`;
+      img.hidden = false;
+      canvas.hidden = true;
+    }
+
+    let frame = 0;
+    let rafId = 0;
+    let lastStep = performance.now();
+    let stopped = false;
+
+    const drawFrame = (f) => {
+      if (ctx) {
+        if (img.complete && img.naturalWidth > 0) {
+          try {
+            ctx.clearRect(0, 0, c.width, c.height);
+            ctx.drawImage(img, 0, f * c.height, c.width, c.height, 0, 0, c.width, c.height);
+          } catch { /* image still decoding */ }
+        }
+      } else {
+        img.style.top = `${-f * 100}%`;
+      }
+    };
+
+    const raf = globalThis.requestAnimationFrame;
+    const caf = globalThis.cancelAnimationFrame;
+    const loop = (now) => {
+      if (stopped || !round.live || document.visibilityState === 'hidden') {
+        rafId = 0;
+        return;
+      }
+      if (now - lastStep >= frameInterval) {
+        frame = (frame + 1) % frames;
+        lastStep = now;
+        drawFrame(frame);
+      }
+      if (typeof raf === 'function') rafId = raf(loop);
+    };
+    const onLoad = () => drawFrame(frame);
+    const onVis = () => {
+      if (stopped || !round.live) return;
+      if (document.visibilityState !== 'hidden' && !rafId && typeof raf === 'function') {
+        lastStep = performance.now();
+        rafId = raf(loop);
+      }
+    };
+    img.addEventListener('load', onLoad);
+    document.addEventListener('visibilitychange', onVis);
+    drawFrame(0);
+    if (typeof raf === 'function' && document.visibilityState !== 'hidden') {
+      rafId = raf(loop);
+    }
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (rafId && typeof caf === 'function') caf(rafId);
+      rafId = 0;
+      img.removeEventListener('load', onLoad);
+      document.removeEventListener('visibilitychange', onVis);
+      img.style.height = '100%';
+      img.style.top = '0';
+      img.hidden = false;
+      canvas.hidden = true;
+    };
+    round.defer(stop);
+    return stop;
+  }
+
   // Shows a select-the-cells puzzle and resolves when the user confirms a
   // selection; resolves null if the round ends first. The answer is every
   // toggle as a click ([ms since shown, x, y] in image coordinates) plus the
   // pointer moves before each: the gateway replays the toggles.
-  #grid(round, g) {
+  #grid(round, g, stepNote = '') {
     const stage = this.#root.querySelector('.cstage');
+    const img = this.#root.querySelector('.cimg');
+    const canvas = this.#root.querySelector('.ccanvas');
     const cellsEl = this.#root.querySelector('.cells');
     const confirm = this.#root.querySelector('.confirm');
     const clear = this.#root.querySelector('.clear');
+    const msg = this.#root.querySelector('.msg');
     this.#root.querySelector('.slider-ui').hidden = true;
     this.#root.querySelector('.jigsaw-ui').hidden = true;
     this.#root.querySelector('.click-ui').hidden = false;
     this.#root.querySelector('.marks').replaceChildren();
     this.#root.querySelector('.prompt').textContent = g.prompt;
+    stage.style.aspectRatio = `${g.width} / ${g.height}`;
     const promptImg = this.#root.querySelector('.prompt-img');
     promptImg.classList.add('ref');
     promptImg.alt = this.#t('refAlt');
     promptImg.hidden = !g.prompt_image;
     if (g.prompt_image) promptImg.src = g.prompt_image;
-    this.#root.querySelector('.cimg').src = g.image;
-    this.#root.querySelector('.msg').textContent = '';
+    canvas.hidden = true;
+    img.hidden = false;
+    img.style.height = '100%';
+    img.style.top = '0';
+    img.src = g.image;
+    if (stepNote) {
+      msg.dataset.tone = 'info';
+      msg.textContent = stepNote;
+    } else {
+      delete msg.dataset.tone;
+      msg.textContent = '';
+    }
     clear.hidden = false;
     cellsEl.hidden = false;
     confirm.hidden = false;
@@ -1390,26 +1626,38 @@ export class BotGuardWidget extends ElementBase {
     return new Promise((resolve) => {
       let clicks = [];
       let movesBetween = [];
+      let dwells = [];
+      let activePress = null;
+      let firstMoveAt = null;
       let moves = 0;
       let pointerType = '';
       let untrusted = false;
       const path = clickPathTracker(stage, g.width, g.height, shownAt);
       const selected = () => cells.filter((el) => el.classList.contains('on')).length;
+      const noteFirst = (e) => {
+        if (firstMoveAt === null && e && typeof e.timeStamp === 'number' && e.timeStamp > shownAt) {
+          firstMoveAt = round1(e.timeStamp - shownAt);
+        }
+      };
       const reset = () => {
         clicks = [];
         movesBetween = [];
+        dwells = [];
+        activePress = null;
         moves = 0;
         path.clear();
         cells.forEach((el) => el.classList.remove('on'));
         confirm.disabled = true;
       };
       const move = (e) => {
+        noteFirst(e);
         untrusted ||= !e.isTrusted;
         moves++;
         path.record(e);
       };
       const down = (e) => {
         if (e.button > 0 || e.isPrimary === false || clicks.length >= MAX_GRID_CLICKS) return;
+        noteFirst(e);
         const rect = stage.getBoundingClientRect();
         const scale = rect.width / g.width;
         if (!(scale > 0)) return;
@@ -1420,25 +1668,39 @@ export class BotGuardWidget extends ElementBase {
         pointerType ||= e.pointerType || 'mouse';
         clicks.push([round1(e.timeStamp - shownAt), round1(x), round1(y)]);
         movesBetween.push(moves);
+        activePress = { id: e.pointerId, t0: e.timeStamp, idx: clicks.length - 1 };
         moves = 0;
         const i = Math.floor((y * g.rows) / g.height) * g.cols + Math.floor((x * g.cols) / g.width);
         cells[i].classList.toggle('on');
         confirm.disabled = selected() === 0;
       };
+      const up = (e) => {
+        if (!activePress || (e.pointerId !== undefined && activePress.id !== undefined && e.pointerId !== activePress.id)) return;
+        untrusted ||= !e.isTrusted;
+        dwells[activePress.idx] = round1(Math.max(0, e.timeStamp - activePress.t0));
+        activePress = null;
+      };
       const submit = () => {
         if (!selected()) return;
         cleanup();
-        resolve({ answer: { clicks, moves_between: movesBetween, path: path.points() }, drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted } });
+        const dwellField = dwells.length === clicks.length && dwells.every((d) => typeof d === 'number') ? { dwell_ms: dwells } : {};
+        const firstField = firstMoveAt !== null && firstMoveAt > 0 ? { first_move_ms: firstMoveAt } : {};
+        resolve({
+          answer: { clicks, moves_between: movesBetween, path: path.points(), ...dwellField, ...firstField },
+          drag: { pointer_type: pointerType || 'mouse', untrusted_event: untrusted },
+        });
       };
       const cleanup = () => {
         stage.removeEventListener('pointermove', move);
         stage.removeEventListener('pointerdown', down);
+        stage.removeEventListener('pointerup', up);
         clear.removeEventListener('click', reset);
         confirm.removeEventListener('click', submit);
         confirm.disabled = true;
       };
       stage.addEventListener('pointermove', move);
       stage.addEventListener('pointerdown', down);
+      stage.addEventListener('pointerup', up);
       clear.addEventListener('click', reset);
       confirm.addEventListener('click', submit);
       round.defer(() => {
@@ -1451,16 +1713,24 @@ export class BotGuardWidget extends ElementBase {
   // Shows the jigsaw and resolves when one tile is dropped on another: the
   // two tiles swap on screen and the answer is the pair plus the drag path
   // in image coordinates. Resolves null if the round ends first.
-  #jigsaw(round, s) {
+  #jigsaw(round, s, stepNote = '') {
     const stage = this.#root.querySelector('.jstage');
     const msg = this.#root.querySelector('.msg');
     this.#root.querySelector('.slider-ui').hidden = true;
     this.#root.querySelector('.click-ui').hidden = true;
     this.#root.querySelector('.jigsaw-ui').hidden = false;
     this.#root.querySelector('.clear').hidden = true;
-    msg.textContent = '';
+    if (stepNote) {
+      msg.dataset.tone = 'info';
+      msg.textContent = stepNote;
+    } else {
+      delete msg.dataset.tone;
+      msg.textContent = '';
+    }
     this.#view = 'puzzle';
     this.#show('puzzle', this.#t('jigsawTitle'), this.#t('jigsawSub'));
+    const shownAt = performance.now();
+    let firstMoveAt = null;
     stage.style.gridTemplateColumns = `repeat(${s.cols}, 1fr)`;
     stage.style.gridTemplateRows = `repeat(${s.rows}, 1fr)`;
     const tiles = [];
@@ -1526,13 +1796,20 @@ export class BotGuardWidget extends ElementBase {
         hover(-1);
         drag = null;
       };
+      const noteFirst = (e) => {
+        if (firstMoveAt === null && e && typeof e.timeStamp === 'number' && e.timeStamp > shownAt) {
+          firstMoveAt = round1(e.timeStamp - shownAt);
+        }
+      };
       const down = (e) => {
         if (drag || e.button > 0 || e.isPrimary === false) return;
+        noteFirst(e);
         const p = locate(e);
         if (!p || p.tile < 0) return;
         e.preventDefault();
         try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
         untrusted ||= !e.isTrusted;
+        delete msg.dataset.tone;
         msg.textContent = '';
         points = [];
         gap = SAMPLE_MS;
@@ -1541,6 +1818,7 @@ export class BotGuardWidget extends ElementBase {
         record(0, p);
       };
       const move = (e) => {
+        noteFirst(e);
         if (!drag || e.pointerId !== drag.id) return;
         untrusted ||= !e.isTrusted;
         const samples = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
@@ -1567,7 +1845,8 @@ export class BotGuardWidget extends ElementBase {
         paint(tiles[from], p.tile);
         paint(tiles[p.tile], from);
         cleanup();
-        resolve({ answer: { swap: [from, p.tile], trajectory: points }, drag: { pointer_type: type, untrusted_event: untrusted } });
+        const firstField = firstMoveAt !== null && firstMoveAt > 0 ? { first_move_ms: firstMoveAt } : {};
+        resolve({ answer: { swap: [from, p.tile], trajectory: points, ...firstField }, drag: { pointer_type: type, untrusted_event: untrusted } });
       };
       const cancel = (e) => {
         if (!drag || e.pointerId !== drag.id) return;

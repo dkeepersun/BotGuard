@@ -35,14 +35,19 @@ const KIND = {
   slider: '滑块',
   rotate: '旋转对齐',
   jigsaw: '推理拼图',
+  slider_orbit: '曲线轨道滑块',
   click_text: '文字点选',
   click_order: '语序点选',
   click_icon: '图标点选',
+  trace_end: '穿插丝带追踪',
   mirror: '镜像辨别',
   click_shape: '图形点选',
   clock: '时钟读数',
   grid_count: '九宫格计数',
   spatial: '空间推理',
+  gestalt: '格式塔与拓扑选格',
+  motion: '动态随机点选',
+  spatial_3d: '三维空间推理',
   fallback: '无障碍备用',
 };
 
@@ -56,8 +61,9 @@ const TRACE = {
     : `用户拖动滑块/转盘：${d.points} 个采样点，用时 ${d.ms} ms，停在 x=${d.x}（${d.pointer_type}）`,
   clicks: (d) => `用户点选 ${d.count} 处，用时 ${d.ms} ms，点击间的指针移动次数 ${d.moves_between.join(' / ')}（${d.pointer_type}）`,
   cells: (d) => `用户勾选网格 ${d.clicks} 次，用时 ${d.ms} ms，点击间的指针移动次数 ${d.moves_between.join(' / ')}（${d.pointer_type}）`,
-  solve: (d) => `浏览器完成 PoW：${d.workers} 个 Worker 并行，实际 ${d.attempts.toLocaleString()} 次哈希，用时 ${d.ms} ms`,
-  solution: (d) => `提交答案换取 token（${d.ms} ms）：${short(d.token)}，${Math.max(0, d.expires_at - Math.floor(Date.now() / 1000))} 秒内有效、只能用一次`,
+  solve: (d) => `浏览器完成 PoW${d.round > 1 ? `（第 ${d.round} 轮）` : ''}：${d.workers} 个 Worker 并行，实际 ${d.attempts.toLocaleString()} 次哈希，用时 ${d.ms} ms`,
+  step_up: (d) => `第 1 轮通过（${d.ms} ms）：命中 L4 异构追问策略，原地进入第 2 轮「${KIND[d.next_kind] || d.next_kind}」验证`,
+  solution: (d) => `提交答案换取 token（${d.ms} ms）：${short(d.token)}，${Math.max(0, (d.expires_in ?? (d.expires_at - Math.floor(Date.now() / 1000))))} 秒内有效、只能用一次`,
   error: (d) => d.code === 'ANSWER_INVALID'
     ? `服务端拒绝了这次答案（ANSWER_INVALID，第 ${d.failures} 次）：位置、顺序或操作轨迹不对，具体原因不告诉浏览器`
     : `组件出错：${d.code} ${d.message}`,
@@ -164,18 +170,24 @@ document.getElementById('clear').addEventListener('click', () => timeline.replac
 // actions are separate server handlers with fixed actions; the widget follows
 // the selected tab.
 const HINTS = {
-  login: '登录用 adaptive 模式（已启用全部 11 种交互题型）：正常浏览器通常无感通过；风险中等时从 11 种题型里随机抽题，风险高时出最难的空间推理并切换为内存困难的 Argon2id PoW。演示站不校验密码。',
+  login: '登录用 adaptive 模式（已启用全部 16 种交互题型）：正常浏览器通常无感通过；风险中等时从题池随机抽题，风险高时出最难的三维空间推理并切换为内存困难的 Argon2id PoW。演示站不校验密码。',
   register: '注册固定出滑块拼图，也可以 Tab 到滑块用方向键操作。面板下方的「无法完成验证？」是无障碍备用路径。',
   post: '发帖固定出文字点选：按提示的顺序点击图中的汉字，点错了可以「重置」。',
   pay: '支付固定出图形点选：要数清骰子的点数、多边形的边数，再按顺序点击。这类题对通用多模态大模型很难。',
-  comment: '评论固定出旋转对齐：拖动滑块转动中间的圆盘，让圆盘里的线条和外圈接上再松手。',
-  share: '分享固定出推理拼图：图中有两块位置被交换了，把其中一块拖到另一块上换回来。',
+  comment: '评论固定出旋转对齐（无接缝三维重力地标）：拖动滑块将圆盘内的三维拱门/灯塔/松树转正，内外圈不再有连续切缝。',
+  share: '分享固定出推理拼图（物理切缝 + 独立曝光）：图中有两块位置被交换了，把其中一块拖到另一块上换回来。',
+  orbit: '解锁固定出曲线轨道滑块（slider_orbit）：拖动滑块时拼块沿二次贝塞尔曲线轨迹移动并同步等角速度旋转，对齐正确姿态后松手。',
   checkin: '签到固定出语序点选：图中有一个四字成语被打乱了，按成语的正确顺序依次点击。',
   coupon: '领券固定出图标点选：按提示条里图标的顺序，点击大图中对应的图标（大图里的图标会旋转、变色）。',
+  ribbon: '领奖固定出穿插丝带追踪（trace_end）：顺着左侧指定字母的立体穿插丝带，穿过中央磨砂遮挡条找到右侧终点圆盘并依次点击。',
   vote: '投票固定出空间推理：读懂提示，点击被描述图形旁边紧挨着的那个图形，而不是被描述的图形本身。',
   booking: '预约固定出时钟读数：按提示的两个时刻，依次点击对应指针读数的表盘（干扰项含时针分针互换或镜像表盘）。',
   redeem: '兑换固定出九宫格计数，并开启了 bgi1 业务意图绑定（-require-intent）与 SQL 防双花持久化账本（-durable-consume）：服务端预签发券码 DEMO-2027-GIFT 的 bgi1 票据写入组件 intent 属性；若解题后篡改下方兑换券码再提交，核验将返回 INTENT_MISMATCH（且不消耗原 token）。',
   invite: '邀请固定出镜像辨别：对照提示里的原图形，在 2×4 网格中选出所有被镜像翻转（而非仅旋转）的格子，再点击确认。',
+  topology: '提现固定出格式塔与拓扑选格（gestalt）：在 2×4 网格中辨认 Kanizsa 错觉轮廓或三维互相套连（Hopf 链环）的绳圈并点击确认。',
+  radar: '秒杀固定出动态随机点选（motion）：单帧画面全为同分布随机斑点噪声，只有通过 15fps 连续帧的相干运动（顺/逆时针旋转、扩张脉冲等）才能看出目标并点击。',
+  scene3d: '鉴定固定出三维空间推理（spatial_3d）：纯服务端光线投射渲染立体几何桌面，按重力支撑关系、圆锥尖端指向或景深前后顺序依次点击。',
+  transfer: '转账开启 L4 堡垒模式（-security fortress -reject-exact-ip-change -durable-consume）：第 1 轮先考核运动学轨迹（如曲线轨道滑块），通过后服务端返回 step_up: true 原地无缝追问第 2 轮异构高认知视觉/动态题，两轮均通过才签发一次性 token。',
 };
 const voucherField = document.getElementById('voucher-field');
 const voucherInput = document.getElementById('voucher-input');

@@ -1,9 +1,11 @@
 package jigsaw
 
 import (
+	"bytes"
 	"encoding/base64"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"image"
+	"image/jpeg"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -147,5 +149,73 @@ func TestSmooth(t *testing.T) {
 	}
 	if !Smooth(ghostBot) {
 		t.Error("ghost-cursor 2D cubic-bezier + timing jitter bot must be flagged Smooth")
+	}
+}
+
+func TestBorderSeamSolverDefeated(t *testing.T) {
+	hits := 0
+	const trials = 30
+	for seed := uint64(1); seed <= trials; seed++ {
+		p, err := Generate(rand.New(rand.NewPCG(seed, 77)), imagegen.Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(p.Image, "data:image/jpeg;base64,"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Classic L1 border-seam solver sampling just inside the beveled frame.
+		const inset = FrameWidth + 1
+		tileAt := func(perm [8]int, idx int) (int, int) {
+			src := perm[idx]
+			return (src % Cols) * TileW, (src / Cols) * TileH
+		}
+		pxDiff := func(x1, y1, x2, y2 int) float64 {
+			r1, g1, b1, _ := img.At(x1, y1).RGBA()
+			r2, g2, b2, _ := img.At(x2, y2).RGBA()
+			return math.Abs(float64(r1>>8)-float64(r2>>8)) +
+				math.Abs(float64(g1>>8)-float64(g2>>8)) +
+				math.Abs(float64(b1>>8)-float64(b2>>8))
+		}
+		bestA, bestB := 0, 1
+		bestScore := math.MaxFloat64
+		for a := 0; a < Rows*Cols; a++ {
+			for b := a + 1; b < Rows*Cols; b++ {
+				perm := [8]int{0, 1, 2, 3, 4, 5, 6, 7}
+				perm[a], perm[b] = perm[b], perm[a]
+				score := 0.0
+				for row := range Rows {
+					for col := 0; col < Cols-1; col++ {
+						lx, ly := tileAt(perm, row*Cols+col)
+						rx, ry := tileAt(perm, row*Cols+col+1)
+						for dy := inset; dy < TileH-inset; dy += 2 {
+							score += pxDiff(lx+TileW-1-inset, ly+dy, rx+inset, ry+dy)
+						}
+					}
+				}
+				for col := range Cols {
+					tx, ty := tileAt(perm, col)
+					bx, by := tileAt(perm, Cols+col)
+					for dx := inset; dx < TileW-inset; dx += 2 {
+						score += pxDiff(tx+dx, ty+TileH-1-inset, bx+dx, by+inset)
+					}
+				}
+				if score < bestScore {
+					bestScore = score
+					bestA, bestB = a, b
+				}
+			}
+		}
+		if bestA == p.A && bestB == p.B {
+			hits++
+		}
+	}
+	if hits > 12 {
+		t.Fatalf("border seam solver succeeded %d/%d times despite 6px kerf and nonlinear 2D ramp", hits, trials)
 	}
 }

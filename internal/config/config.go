@@ -217,6 +217,9 @@ type GatewayConfig struct {
 		// Challenges per client network (IPv4 /24, IPv6 /48) across apps;
 		// rotating addresses within one network does not reset it. 0 disables.
 		ChallengePerPrefixPerMinute int `json:",default=1200"`
+		// Challenges per bgi1 intent_hash per minute before INTENT_HIGH_RATE
+		// (+35) and hard 429 at 3x this threshold. 0 disables.
+		IntentChallengePerMinute int `json:",default=6"`
 	}
 	Risk struct {
 		MediumThreshold          int `json:",default=30"`
@@ -231,6 +234,14 @@ type GatewayConfig struct {
 		// Failed solves from one IP within the window before new challenges
 		// answer 429 until they age out. 0 disables.
 		FailureBlockThreshold int `json:",default=20"`
+		// Failed solves from one network prefix (/24 or /48) before 429. 0 disables.
+		PrefixFailureBlockThreshold int `json:",default=60"`
+		// Failed solves targeting one bgi1 intent_hash before 429. 0 disables.
+		IntentFailureBlockThreshold int `json:",default=10"`
+		// Unsolved interactive challenge requests from one IP before adding
+		// CHALLENGE_GRINDING (+50) and locking hardest kind, and before 429. 0 disables.
+		GrindingEscalateThreshold int `json:",default=3"`
+		GrindingBlockThreshold    int `json:",default=12"`
 		// Kind ladder (the page's levels): passes in a row per step down,
 		// and how long a client's rung lasts after its last solve.
 		LadderDowngradePasses int `json:",default=3"`
@@ -369,7 +380,12 @@ func (c GatewayConfig) Validate() error {
 		inRange("Risk.DegradedMinDifficulty", c.Risk.DegradedMinDifficulty, 1, 1<<32),
 		inRange("RateLimit.InteractivePerPrefixPerMinute", c.RateLimit.InteractivePerPrefixPerMinute, 0, 10_000_000),
 		inRange("RateLimit.ChallengePerPrefixPerMinute", c.RateLimit.ChallengePerPrefixPerMinute, 0, 10_000_000),
+		inRange("RateLimit.IntentChallengePerMinute", c.RateLimit.IntentChallengePerMinute, 0, 100_000),
 		inRange("Risk.FailureBlockThreshold", c.Risk.FailureBlockThreshold, 0, 100_000),
+		inRange("Risk.PrefixFailureBlockThreshold", c.Risk.PrefixFailureBlockThreshold, 0, 1_000_000),
+		inRange("Risk.IntentFailureBlockThreshold", c.Risk.IntentFailureBlockThreshold, 0, 100_000),
+		inRange("Risk.GrindingEscalateThreshold", c.Risk.GrindingEscalateThreshold, 0, 10_000),
+		inRange("Risk.GrindingBlockThreshold", c.Risk.GrindingBlockThreshold, 0, 100_000),
 		inRange("PuzzlePool.PerKind", c.PuzzlePool.PerKind, 0, 1024),
 		inRange("Monitor.RateLimitedPerMinute", c.Monitor.RateLimitedPerMinute, 0, 100_000_000),
 		inRange("PuzzlePool.Workers", c.PuzzlePool.Workers, 0, 256),

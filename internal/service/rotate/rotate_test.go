@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"math"
 	"math/rand/v2"
@@ -132,5 +133,62 @@ func TestGenerateIsFastEnough(t *testing.T) {
 			b, _ := base64.StdEncoding.DecodeString(url[strings.Index(url, ",")+1:])
 			_ = os.WriteFile(dir+"/"+name, b, 0o644)
 		}
+	}
+}
+
+func TestCircularSeamSolverDefeated(t *testing.T) {
+	hits := 0
+	const trials = 20
+	for seed := uint64(1); seed <= trials; seed++ {
+		p, err := Generate(rand.New(rand.NewPCG(seed, 99)), imagegen.Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bgBytes, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(p.Background, "data:image/jpeg;base64,"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bgImg, err := jpeg.Decode(bytes.NewReader(bgBytes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		disc := decodePNG(t, p.Disc)
+		half := float64(disc.Bounds().Dx()) / 2
+		rOut := float64(p.Radius + 7)
+		rIn := float64(p.Radius - 8)
+
+		bestAngle := 0.0
+		bestCost := math.MaxFloat64
+		for deg := 0.0; deg < 360.0; deg += 2.0 {
+			cost := 0.0
+			for phi := 0.0; phi < 2*math.Pi; phi += math.Pi / 36 {
+				cOut, sOut := math.Cos(phi), math.Sin(phi)
+				ox := int(math.Round(float64(p.CX) + rOut*cOut))
+				oy := int(math.Round(float64(p.CY) + rOut*sOut))
+				or, og, ob, _ := bgImg.At(ox, oy).RGBA()
+
+				theta := phi - deg*math.Pi/180
+				ix := int(math.Round(half + rIn*math.Cos(theta)))
+				iy := int(math.Round(half + rIn*math.Sin(theta)))
+				ir, ig, ib, _ := disc.At(ix, iy).RGBA()
+				cost += math.Abs(float64(or>>8)-float64(ir>>8)) +
+					math.Abs(float64(og>>8)-float64(ig>>8)) +
+					math.Abs(float64(ob>>8)-float64(ib>>8))
+			}
+			if cost < bestCost {
+				bestCost = cost
+				bestAngle = deg
+			}
+		}
+		diff := math.Mod(math.Abs(bestAngle-p.Angle), 360)
+		if diff > 180 {
+			diff = 360 - diff
+		}
+		if diff <= 7.0 {
+			hits++
+		}
+	}
+	if hits > 4 {
+		t.Fatalf("circular seam correlation solver hit %d/%d times (expected near random chance <= 4)", hits, trials)
 	}
 }

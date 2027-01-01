@@ -122,8 +122,10 @@
   // the same wherever it appears.
   const codeColors = {
     low: '#16a34a', medium: '#f59e0b', high: '#dc2626',
-    invisible: '#94a3b8', slider: '#2563eb', rotate: '#7c3aed', jigsaw: '#0d9488', click_text: '#0891b2', click_order: '#ca8a04',
-    click_icon: '#ea580c', click_shape: '#db2777', clock: '#65a30d', grid_count: '#0284c7', mirror: '#c026d3', spatial: '#4f46e5', fallback: '#64748b',
+    invisible: '#94a3b8', slider: '#2563eb', rotate: '#7c3aed', jigsaw: '#0d9488', slider_orbit: '#0369a1',
+    click_text: '#0891b2', click_order: '#ca8a04', click_icon: '#ea580c', trace_end: '#d97706',
+    click_shape: '#db2777', clock: '#65a30d', grid_count: '#0284c7', mirror: '#c026d3',
+    spatial: '#4f46e5', gestalt: '#9333ea', motion: '#059669', spatial_3d: '#be123c', fallback: '#64748b',
   };
   const colorOf = (it, i) => codeColors[it.Code] || palette[i % palette.length];
   function donut(box) {
@@ -345,17 +347,20 @@
   // ---------- Challenge preview ----------
   const pv = $('[data-preview]');
   if (pv) {
-    const kinds = [['slider', '滑块拼图'], ['rotate', '旋转对齐'], ['jigsaw', '推理拼图'], ['click_text', '文字点选'],
-      ['click_order', '语序点选'], ['click_icon', '图标点选'], ['mirror', '镜像辨别'], ['click_shape', '图形点选'], ['clock', '时钟读数'],
-      ['grid_count', '九宫格计数'], ['spatial', '空间推理']];
+    const kinds = [['slider', '滑块拼图'], ['rotate', '旋转对齐'], ['jigsaw', '推理拼图'], ['slider_orbit', '曲线轨道滑块'],
+      ['click_text', '文字点选'], ['click_order', '语序点选'], ['click_icon', '图标点选'], ['trace_end', '穿插丝带追踪'],
+      ['mirror', '镜像辨别'], ['click_shape', '图形点选'], ['clock', '时钟读数'], ['grid_count', '九宫格计数'],
+      ['spatial', '空间推理'], ['gestalt', '格式塔与拓扑选格'], ['motion', '动态随机点选'], ['spatial_3d', '三维空间推理']];
     const showAnswer = $('#pv-answer');
-    pv.innerHTML = kinds.map(([k, n]) => `<div class="card"><div class="card-head"><h2>${n}<span class="hint mono">${k}</span></h2>
+    const hasContentVis = 'contentVisibility' in document.documentElement.style;
+    pv.innerHTML = kinds.map(([k, n]) => `<div class="card pv-card"><div class="card-head"><h2>${n}<span class="hint mono">${k}</span></h2>
       <button class="btn sm" data-regen="${k}">换一张</button></div><div class="card-body" id="pv-${k}"><div class="empty">生成中…</div></div></div>`).join('');
     const load = async (kind) => {
       const box = $('#pv-' + kind);
+      if (box._cleanup) { box._cleanup(); box._cleanup = null; }
       box.innerHTML = '<div class="empty">生成中…</div>';
       const t0 = performance.now();
-      const res = await fetch('/api/preview?kind=' + kind, { credentials: 'same-origin' });
+      const res = await fetch('/api/preview?kind=' + kind + (location.search ? '&' + location.search.slice(1) : ''), { credentials: 'same-origin' });
       if (!res.ok) { box.innerHTML = '<div class="empty">生成失败</div>'; return; }
       const d = await res.json();
       const ms = Math.round(performance.now() - t0);
@@ -372,6 +377,36 @@
         place();
         stage.place = place;
         meta.innerHTML = `<span>答案：x = ${s.answer_x}px（容差 ±4px）</span><span>服务端生成 ${ms}ms</span>`;
+      } else if (d.orbit) {
+        const s = d.orbit;
+        stage.style.aspectRatio = `${s.width} / ${s.height}`;
+        stage.innerHTML = `<img class="bg" src="${s.background}" alt=""><img class="piece" src="${s.piece}" alt="" style="width:${(s.piece_size / s.width) * 100}%;transform-origin:50% 50%;transition:left .35s ease,top .35s ease,transform .35s ease">`;
+        const piece = $('.piece', stage);
+        const range = document.createElement('input');
+        range.type = 'range'; range.className = 'range'; range.min = 0; range.max = s.track; range.step = '0.5'; range.value = 0;
+        range.setAttribute('aria-label', '拖动曲线轨道滑块');
+        const move = (x) => {
+          const u = Math.max(0, Math.min(1, Number(x) / s.track));
+          const om = 1 - u;
+          const cx = om * om * s.p0[0] + 2 * om * u * s.p1[0] + u * u * s.p2[0];
+          const cy = om * om * s.p0[1] + 2 * om * u * s.p1[1] + u * u * s.p2[1];
+          const deg = s.theta0 + s.omega * u;
+          piece.style.left = `${((cx - s.piece_size / 2) / s.width) * 100}%`;
+          piece.style.top = `${((cy - s.piece_size / 2) / s.height) * 100}%`;
+          piece.style.transform = `rotate(${deg.toFixed(2)}deg)`;
+        };
+        range.addEventListener('input', () => { piece.style.transition = 'none'; move(range.value); });
+        const place = () => {
+          piece.style.transition = 'left .35s ease,top .35s ease,transform .35s ease';
+          const x = showAnswer.checked ? s.answer_x : 0;
+          range.value = x;
+          move(x);
+        };
+        place();
+        stage.place = place;
+        meta.innerHTML = `<span>答案：拖动 ${s.answer_x.toFixed(1)}px（u = ${s.answer_u.toFixed(3)}，旋转 ${s.answer_deg.toFixed(1)}°，容差 ±5px）</span><span>服务端生成 ${ms}ms</span>`;
+        box.replaceChildren(stage, range, meta);
+        return;
       } else if (d.rotate) {
         const s = d.rotate;
         stage.style.aspectRatio = `${s.width} / ${s.height}`;
@@ -401,8 +436,49 @@
       } else if (d.click) {
         const s = d.click;
         stage.style.aspectRatio = `${s.width} / ${s.height}`;
-        stage.innerHTML = `<img class="bg" src="${s.image}" alt="">` + s.targets.map((t, i) =>
+        const targetsHTML = s.targets.map((t, i) =>
           `<div class="target" style="left:${((t.x - t.r) / s.width) * 100}%;top:${((t.y - t.r) / s.height) * 100}%;width:${((2 * t.r) / s.width) * 100}%;aspect-ratio:1">${i + 1}</div>`).join('');
+        if (s.frames > 1) {
+          stage.innerHTML = `<canvas class="bg" width="${s.width}" height="${s.height}"></canvas>` + targetsHTML;
+          const canvas = $('canvas.bg', stage);
+          const ctx = canvas.getContext('2d');
+          const sprite = new Image();
+          let frame = 0, timer = null, onScreen = true;
+          const card = box.closest('.pv-card') || box;
+          const drawFrame = () => {
+            if (!sprite.complete || !sprite.naturalWidth) return;
+            ctx.clearRect(0, 0, s.width, s.height);
+            ctx.drawImage(sprite, 0, frame * s.height, s.width, s.height, 0, 0, s.width, s.height);
+            frame = (frame + 1) % s.frames;
+          };
+          const syncTimer = () => {
+            const run = onScreen && !document.hidden;
+            if (run && !timer) timer = setInterval(drawFrame, Math.round(1000 / (s.fps || 15)));
+            else if (!run && timer) { clearInterval(timer); timer = null; }
+          };
+          const onVis = () => syncTimer();
+          document.addEventListener('visibilitychange', onVis);
+          let io = null;
+          const onCV = (ev) => { onScreen = !ev.skipped; syncTimer(); };
+          if (hasContentVis) {
+            card.addEventListener('contentvisibilityautostatechange', onCV);
+          } else if (typeof IntersectionObserver !== 'undefined') {
+            io = new IntersectionObserver((entries) => {
+              entries.forEach((entry) => { onScreen = entry.isIntersecting; syncTimer(); });
+            }, { rootMargin: '200px' });
+            io.observe(card);
+          }
+          sprite.onload = () => { drawFrame(); syncTimer(); };
+          sprite.src = s.image;
+          box._cleanup = () => {
+            if (timer) { clearInterval(timer); timer = null; }
+            document.removeEventListener('visibilitychange', onVis);
+            if (hasContentVis) card.removeEventListener('contentvisibilityautostatechange', onCV);
+            if (io) io.disconnect();
+          };
+        } else {
+          stage.innerHTML = `<img class="bg" src="${s.image}" alt="">` + targetsHTML;
+        }
         const prompt = document.createElement('div');
         prompt.className = 'pv-prompt';
         prompt.textContent = s.prompt;
@@ -413,7 +489,7 @@
           strip.style.cssText = 'display:block;height:30px;margin-top:6px;border-radius:6px';
           prompt.appendChild(strip);
         }
-        meta.innerHTML = `<span>答案：按编号依次点击绿色圈内（半径 +4px 容差）</span><span>服务端生成 ${ms}ms</span>`;
+        meta.innerHTML = `<span>答案：按编号依次点击绿色圈内（半径 +4px 容差${s.frames > 1 ? `，${s.frames} 帧 @ ${s.fps || 15}fps` : ''}）</span><span>服务端生成 ${ms}ms</span>`;
         box.replaceChildren(prompt, stage, meta);
         return;
       } else if (d.grid) {
