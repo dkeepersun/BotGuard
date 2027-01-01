@@ -316,7 +316,13 @@ func TestExactIPBindingAndIntentRateLimiting(t *testing.T) {
 	if err != nil || vOut.Success || vOut.Reason != repositoryReasonIPChanged() {
 		t.Fatalf("expected VERIFY_IP_CHANGED on same-/24 /32 drift when RejectExactIPChange=true, got %+v %v", vOut, err)
 	}
-	// Pre-consumption VERIFY_IP_CHANGED rejection must NOT consume the token:
+	// Fail-closed check: omitting client_ip when RejectExactIPChange=true must ALSO reject
+	// with VERIFY_IP_CHANGED and leave the token unconsumed!
+	vOmitted, err := h.verifyFull(sol1.Token, "strict_pay", "r-exact-ip-1-omitted", "", subjHash)
+	if err != nil || vOmitted.Success || vOmitted.Reason != repositoryReasonIPChanged() {
+		t.Fatalf("expected fail-closed VERIFY_IP_CHANGED when client_ip omitted on RejectExactIPChange=true, got %+v %v", vOmitted, err)
+	}
+	// Pre-consumption VERIFY_IP_CHANGED rejections must NOT consume the token:
 	// verifying next with the true solver IP succeeds, and a subsequent retry
 	// with a fresh request_id reports TOKEN_CONSUMED.
 	vRetryOK, err := h.verifyFull(sol1.Token, "strict_pay", "r-exact-ip-1-true-ip", ip1.String(), subjHash)
@@ -326,6 +332,26 @@ func TestExactIPBindingAndIntentRateLimiting(t *testing.T) {
 	vAfterConsume, err := h.verifyFull(sol1.Token, "strict_pay", "r-exact-ip-1-after", ip1.String(), subjHash)
 	if err != nil || vAfterConsume.Success || vAfterConsume.Reason != "TOKEN_CONSUMED" {
 		t.Fatalf("expected TOKEN_CONSUMED after successful consume, got %+v %v", vAfterConsume, err)
+	}
+
+	// Non-blocking action (RejectExactIPChange=false): same-/24 /32 drift on /v1/verify
+	// passes and appends EXACT_IP_CHANGED to risk_reasons; reusing the same request_id
+	// with another /32 in the same /24 raises 409 IDEMPOTENCY_CONFLICT!
+	chObs, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "login", Origin: originA, ClientIP: ip1, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nsObs, _ := pow.Solve(chObs.Algorithm, chObs.ChallengeID, chObs.Params)
+	solObs, _, err := h.g.Solve(ctx, SolveInput{AppKey: appA, Challenge: chObs.Challenge, Nonces: nsObs, Origin: originA, ClientIP: ip1, Signals: clean(), ASNClass: "datacenter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vObs, err := h.verifyFull(solObs.Token, "login", "r-obs-exact-1", ip2SameSubnet.String(), "")
+	if err != nil || !vObs.Success || !slices.Contains(vObs.RiskReasons, risk.ReasonExactIPChanged) || !slices.Contains(vObs.RiskReasons, risk.ReasonIDCNetwork) {
+		t.Fatalf("expected PASS with EXACT_IP_CHANGED and IDC_NETWORK, got %+v %v", vObs, err)
+	}
+	if _, err := h.verifyFull(solObs.Token, "login", "r-obs-exact-1", ip1.String(), ""); code(err) != "IDEMPOTENCY_CONFLICT" {
+		t.Fatalf("expected 409 IDEMPOTENCY_CONFLICT when reusing request_id with different /32 in same /24, got %v", err)
 	}
 
 	// 2. Issue from ip1, Solve from ip2SameSubnet (proxy pool swap within /24), Verify from ip2SameSubnet -> ALSO rejected with VERIFY_IP_CHANGED!
@@ -374,7 +400,9 @@ func (h *harness) verifyFull(token, action, reqID, clientIP, intentHash string) 
 	}
 	raw, _ := json.Marshal(bodyMap)
 	ts := strconv.FormatInt(h.clock.Unix(), 10)
-	nonce := "nonce_" + reqID + "_1234567890"
+	var nb [12]byte
+	_, _ = rand.Read(nb[:])
+	nonce := "nonce_" + hex.EncodeToString(nb[:])
 	sig := signVerifyTest(secretA, ts, nonce, raw)
 	return h.g.Verify(context.Background(), VerifyInput{
 		ClientIP: h.ip, SecretID: keyA, Timestamp: ts, Nonce: nonce, Signature: sig, Body: raw,

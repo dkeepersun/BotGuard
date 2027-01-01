@@ -278,4 +278,65 @@ func TestConsumeVerifyIPChangedAndIPv6SafeFormat(t *testing.T) {
 	if err != nil || outV6 != wantV6 {
 		t.Fatalf("ipv6 changed: got %q, want %q (%v)", outV6, wantV6, err)
 	}
+
+	// Non-blocking mode (RejectExactIP=false): same /24 prefix but changed exact bucket appends EXACT_IP_CHANGED once.
+	if err := s.PutToken(ctx, 7, "exact-obs", TokenRecord{
+		Action: "login", Origin: "https://a.example", ExpiresAt: now + 60,
+		Kind: "slider_orbit", RiskLevel: "low", Prefix: "192.0.2.0/24", ExactBucket: "bucket_10",
+	}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	outExactObs, _, err := s.Consume(ctx, ConsumeInput{
+		AppID: 7, RequestID: "rexact-obs", RequestDigest: "dexact-obs", TokenHash: "exact-obs",
+		Action: "login", UserPrefix: "192.0.2.0/24", UserExactBucket: "bucket_55",
+		AllowedOrigins: []string{"https://a.example"}, Now: now, ResultTTL: time.Minute,
+	})
+	wantExactObs := fmt.Sprintf("PASS:%d:slider_orbit:low:EXACT_IP_CHANGED:https://a.example", now)
+	if err != nil || outExactObs != wantExactObs {
+		t.Fatalf("same /24 exact drift: got %q, want %q (%v)", outExactObs, wantExactObs, err)
+	}
+
+	// When token already carries EXACT_IP_CHANGED from Issue->Solve, Solve->Verify exact drift does not duplicate it.
+	if err := s.PutToken(ctx, 7, "exact-nodup", TokenRecord{
+		Action: "login", Origin: "https://a.example", ExpiresAt: now + 60,
+		Kind: "slider_orbit", RiskLevel: "low", Reasons: []string{"EXACT_IP_CHANGED"},
+		Prefix: "192.0.2.0/24", ExactBucket: "bucket_10",
+	}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	outNoDup, _, err := s.Consume(ctx, ConsumeInput{
+		AppID: 7, RequestID: "rexact-nodup", RequestDigest: "dexact-nodup", TokenHash: "exact-nodup",
+		Action: "login", UserPrefix: "192.0.2.0/24", UserExactBucket: "bucket_99",
+		AllowedOrigins: []string{"https://a.example"}, Now: now, ResultTTL: time.Minute,
+	})
+	if err != nil || outNoDup != wantExactObs {
+		t.Fatalf("no duplicate EXACT_IP_CHANGED: got %q, want %q (%v)", outNoDup, wantExactObs, err)
+	}
+
+	// Blocking mode (RejectExactIP=true): omitting client_ip (empty UserExactBucket) fails closed
+	// with VERIFY_IP_CHANGED without consuming the token.
+	if err := s.PutToken(ctx, 7, "exact-strict", TokenRecord{
+		Action: "transfer", Origin: "https://a.example", ExpiresAt: now + 60,
+		Kind: "motion", RiskLevel: "low", Prefix: "192.0.2.0/24", ExactBucket: "bucket_10",
+	}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	outOmitted, _, err := s.Consume(ctx, ConsumeInput{
+		AppID: 7, RequestID: "rstrict-no-ip", RequestDigest: "dstrict-no-ip", TokenHash: "exact-strict",
+		Action: "transfer", RejectExactIP: true,
+		AllowedOrigins: []string{"https://a.example"}, Now: now, ResultTTL: time.Minute,
+	})
+	if err != nil || outOmitted != ReasonIPChanged {
+		t.Fatalf("expected fail-closed %s when client_ip omitted on RejectExactIP=true, got %q (%v)", ReasonIPChanged, outOmitted, err)
+	}
+	// Token remains unconsumed for a subsequent call supplying the matching exact IP bucket.
+	outStrictOK, _, err := s.Consume(ctx, ConsumeInput{
+		AppID: 7, RequestID: "rstrict-with-ip", RequestDigest: "dstrict-with-ip", TokenHash: "exact-strict",
+		Action: "transfer", UserPrefix: "192.0.2.0/24", UserExactBucket: "bucket_10", RejectExactIP: true,
+		AllowedOrigins: []string{"https://a.example"}, Now: now, ResultTTL: time.Minute,
+	})
+	wantStrictOK := fmt.Sprintf("PASS:%d:motion:low::https://a.example", now)
+	if err != nil || outStrictOK != wantStrictOK {
+		t.Fatalf("expected unconsumed token to pass with matching exact IP: got %q, want %q (%v)", outStrictOK, wantStrictOK, err)
+	}
 }

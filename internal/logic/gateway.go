@@ -434,11 +434,8 @@ func (g *Gateway) Verify(ctx context.Context, in VerifyInput) (out *VerifyOutput
 	digestInput := strconv.FormatInt(app.ID, 10) + "|" + in.Action + "|" + tokenHash
 	if in.UserIP.IsValid() {
 		userPrefix = clientip.Prefix(in.UserIP)
-		digestInput += "|" + userPrefix
-		if rejectExact {
-			userExact = exactBucketDigest(in.UserIP)
-			digestInput += "|exact:" + userExact
-		}
+		userExact = exactBucketDigest(in.UserIP)
+		digestInput += "|" + userPrefix + "|exact:" + userExact
 	}
 	if in.IntentHash != "" {
 		digestInput += "|intent:" + in.IntentHash

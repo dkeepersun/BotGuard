@@ -159,6 +159,11 @@ const HeaderAppOrigin = "X-BotGuard-Origin"
 // unless the immediate peer is in TrustedProxies.
 const HeaderTLSFingerprint = "X-BG-TLS-Fingerprint"
 
+// HeaderASNClass carries the caller's ASN network classification (such as
+// idc, hosting, datacenter, cloud, residential, mobile) injected by a reverse
+// proxy; it is ignored unless the immediate peer is in TrustedProxies.
+const HeaderASNClass = "X-BG-ASN-Class"
+
 func (g *Gateway) tlsFingerprint(r *http.Request) string {
 	if g.IPs == nil || !g.IPs.IsTrustedPeer(r) {
 		return ""
@@ -168,6 +173,17 @@ func (g *Gateway) tlsFingerprint(r *http.Request) string {
 		fp = fp[:256]
 	}
 	return fp
+}
+
+func (g *Gateway) asnClass(r *http.Request) string {
+	if g.IPs == nil || !g.IPs.IsTrustedPeer(r) {
+		return ""
+	}
+	cls := strings.TrimSpace(r.Header.Get(HeaderASNClass))
+	if len(cls) > 64 {
+		cls = cls[:64]
+	}
+	return cls
 }
 
 // requestOrigin is the browser's Origin. Only when there is none, i.e. the
@@ -230,7 +246,7 @@ func (g *Gateway) challenges(w http.ResponseWriter, r *http.Request) {
 	out, origin, err := g.Logic.Issue(r.Context(), logic.IssueInput{
 		AppKey: body.AppKey, Action: body.Action, Intent: body.Intent, Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r),
 		HeaderUA: r.UserAgent(), Signals: body.Signals, SignalsSealed: body.SignalsSealed, Fallback: body.Fallback,
-		TLSFingerprint: g.tlsFingerprint(r), SecCHUA: r.Header.Get("Sec-CH-UA"),
+		TLSFingerprint: g.tlsFingerprint(r), ASNClass: g.asnClass(r), SecCHUA: r.Header.Get("Sec-CH-UA"),
 		SecCHUAPlatform: r.Header.Get("Sec-CH-UA-Platform"), SecCHUAMobile: r.Header.Get("Sec-CH-UA-Mobile"),
 		SecFetchMode: r.Header.Get("Sec-Fetch-Mode"),
 		Select:       logic.Selection{Kinds: body.Kinds, Levels: body.Levels}, Widget: body.Widget, Lang: body.Lang,
@@ -278,6 +294,7 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 		Signals: body.Signals, SignalsSealed: body.SignalsSealed,
 		HeaderUA:        r.UserAgent(),
 		TLSFingerprint:  g.tlsFingerprint(r),
+		ASNClass:        g.asnClass(r),
 		SecCHUA:         r.Header.Get("Sec-CH-UA"),
 		SecCHUAPlatform: r.Header.Get("Sec-CH-UA-Platform"),
 		SecCHUAMobile:   r.Header.Get("Sec-CH-UA-Mobile"),

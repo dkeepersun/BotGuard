@@ -219,7 +219,7 @@ res.ChallengeKind // invisible / slider / click_text / click_shape / fallback ..
 res.RiskLevel     // low / medium / high
 res.RiskReasons   // 例如 [NO_SIGNALS WORKER_MISMATCH CLIENT_HINTS_MISMATCH TLS_UA_MISMATCH UNSEALED_SIGNALS VERIFY_IP_CHANGED]
 res.Origin        // 签发 token 的页面来源，如 https://shop.example.com；应用允许来源用了通配或 * 时，在这里核对自己的域名（旧版 gateway 为空）
-res.IPChanged()   // Passed 且 RiskReasons 含 VERIFY_IP_CHANGED 或 IP_CHANGED 时为 true
+res.IPChanged()   // Passed 且 RiskReasons 含 VERIFY_IP_CHANGED、EXACT_IP_CHANGED 或 IP_CHANGED 时为 true
 ```
 
 这些字段不改变“通过”这一结论，只供业务方二次决策，例如高风险时追加短信验证。

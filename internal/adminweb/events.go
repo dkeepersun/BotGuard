@@ -50,7 +50,7 @@ var historyReasons = []string{risk.ReasonWebdriver, risk.ReasonHeadlessUA, risk.
 	risk.ReasonUntrustedEvent, risk.ReasonSoftwareGL, risk.ReasonZeroOuter, risk.ReasonPermissionMismatch,
 	risk.ReasonUAPlatformMismatch, risk.ReasonNoLanguages, risk.ReasonDesktopNoPlugins, risk.ReasonClickWithoutMove, risk.ReasonFastClick,
 	risk.ReasonNoInteraction, risk.ReasonDesktopTouch, risk.ReasonUAHeaderMismatch, risk.ReasonClientHintsMismatch, risk.ReasonTLSUAMismatch,
-	risk.ReasonUnsealedSignals, risk.ReasonNoSignals, risk.ReasonChallengeGrinding, risk.ReasonSessionMismatch,
+	risk.ReasonIDCNetwork, risk.ReasonUnsealedSignals, risk.ReasonNoSignals, risk.ReasonChallengeGrinding, risk.ReasonSessionMismatch,
 	risk.ReasonIntentHighRate, risk.ReasonIntentFailures, risk.ReasonIPRecentFailures,
 	risk.ReasonPrefixFailures, risk.ReasonIPHighRate, risk.ReasonIPChanged, risk.ReasonExactIPChanged, risk.ReasonVerifyIPChanged,
 	risk.ReasonSolveTooFast, risk.ReasonPointerMismatch, risk.ReasonTrajectorySmooth, risk.ReasonClickPathSuspicious,
@@ -60,7 +60,7 @@ var historyReasons = []string{risk.ReasonWebdriver, risk.ReasonHeadlessUA, risk.
 
 // historyResults are the result codes offered besides pass / fail.
 var historyResults = []string{"ANSWER_INVALID", "PROOF_INVALID", "CHALLENGE_INVALID", "TOKEN_INVALID", "TOKEN_EXPIRED", "TOKEN_CONSUMED",
-	"ACTION_MISMATCH", "APP_MISMATCH", "INTENT_MISMATCH", "UNAVAILABLE"}
+	"ACTION_MISMATCH", "APP_MISMATCH", "INTENT_MISMATCH", "VERIFY_IP_CHANGED", "UNAVAILABLE"}
 
 // oldResults ended a solve before its answer was judged; gateways since
 // v0.8.1 only count those, so just older records carry them.

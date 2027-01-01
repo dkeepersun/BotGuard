@@ -26,6 +26,7 @@ final class VerifyResult
 
     /** Network-change risk reasons, see ipChanged(). */
     public const IP_CHANGED = Reason::IP_CHANGED;
+    public const EXACT_IP_CHANGED = Reason::EXACT_IP_CHANGED;
     public const VERIFY_IP_CHANGED = Reason::VERIFY_IP_CHANGED;
 
     private function __construct(
@@ -89,16 +90,17 @@ final class VerifyResult
     }
 
     /**
-     * Whether a passed token switched network prefixes (IPv4 /24, IPv6 /48)
-     * between issue and solve (IP_CHANGED) or between solve and verify
-     * (VERIFY_IP_CHANGED, when clientIp was sent). Off in stepUp() because
-     * mobile visitors legitimately switch between Wi-Fi and cellular.
+     * Whether a passed token switched network prefixes (IPv4 /24, IPv6 /48) or
+     * exact IP buckets (IPv4 /32, IPv6 /64) between issue, solve, and verify
+     * (IP_CHANGED, EXACT_IP_CHANGED, or VERIFY_IP_CHANGED). Off in stepUp()
+     * because mobile visitors legitimately switch between Wi-Fi and cellular.
      */
     public function ipChanged(): bool
     {
         return $this->ok && (
             in_array(self::VERIFY_IP_CHANGED, $this->riskReasons, true)
             || in_array(self::IP_CHANGED, $this->riskReasons, true)
+            || in_array(self::EXACT_IP_CHANGED, $this->riskReasons, true)
         );
     }
 

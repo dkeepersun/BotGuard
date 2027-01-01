@@ -24,6 +24,7 @@ STEP_UP_DEGRADED = "STEP_UP_DEGRADED"
 STEP_UP_HIGH_RISK = "STEP_UP_HIGH_RISK"
 
 REASON_IP_CHANGED = "IP_CHANGED"
+REASON_EXACT_IP_CHANGED = "EXACT_IP_CHANGED"
 REASON_VERIFY_IP_CHANGED = "VERIFY_IP_CHANGED"
 
 KIND_FALLBACK = "fallback"
@@ -114,6 +115,7 @@ class VerifyResult:
     STEP_UP_HIGH_RISK: ClassVar[str] = STEP_UP_HIGH_RISK
 
     IP_CHANGED: ClassVar[str] = REASON_IP_CHANGED
+    EXACT_IP_CHANGED: ClassVar[str] = REASON_EXACT_IP_CHANGED
     VERIFY_IP_CHANGED: ClassVar[str] = REASON_VERIFY_IP_CHANGED
 
     passed: bool
@@ -206,11 +208,13 @@ class VerifyResult:
         return None
 
     def ip_changed(self) -> bool:
-        """Reports whether a passed token switched network prefixes between
-        issue/solve (IP_CHANGED) or solve/verify (VERIFY_IP_CHANGED)."""
+        """Reports whether a passed token switched network prefixes or exact IP
+        buckets between issue, solve, and verify (IP_CHANGED, EXACT_IP_CHANGED,
+        or VERIFY_IP_CHANGED)."""
         return self.passed and (
             REASON_VERIFY_IP_CHANGED in self.risk_reasons
             or REASON_IP_CHANGED in self.risk_reasons
+            or REASON_EXACT_IP_CHANGED in self.risk_reasons
         )
 
     def to_dict(self) -> dict[str, Any]:

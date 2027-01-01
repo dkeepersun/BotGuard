@@ -52,7 +52,7 @@ sudo botguard restart              # 重启全部；restart gateway 只重启一
 sudo botguard stop / start
 botguard logs gateway -n 300 -f    # 查看日志
 sudo botguard ctl app list         # 执行任意 botguard-ctl 命令，自动加载 botguard.env
-sudo botguard ctl action set -app app_xxx -action transfer -require-intent -durable-consume
+sudo botguard ctl action set -app app_xxx -action transfer -security-level fortress -require-intent -reject-exact-ip -durable-consume
 sudo botguard ctl policy save -app app_xxx -note "上线前基线策略"
 sudo botguard ctl policy list -app app_xxx
 sudo botguard ctl policy rollback -app app_xxx -id 1
@@ -251,6 +251,31 @@ v0.9.0 包含三项向前数据库迁移（`0011`–`0013`）及告警通知、�
    - 新增零第三方运行时依赖的官方服务端 SDK：`@botguard/node`（`0.1.0`）、`botguard`（Python `0.1.0`）与 `io.botguard:botguard-sdk`（Java 17+ `0.1.0`）；同时 `botguard/php-sdk`（`0.2.0`）、`botguard/laravel`（`0.5.0`）及 Go SDK（`packages/go/v0.4.0`、`gin/v0.3.0`、`gozero/v0.3.0`）同步支持 `client_ip` 与 `bgi1` 意图签发/核验（未启用新特性的现有 SDK 接入无需强制跟着升级），管理后台「接入代码」页提供全部语言示例。
    - `botguard upgrade` 支持通过 `/etc/botguard/release-pubkey` 或 `BOTGUARD_RELEASE_PUBKEY`（或脚本内固化的 `DEFAULT_RELEASE_PUBKEY`）调用 `botguard-ctl verify-release` 离线校验绑定版本标签的 `checksums.txt.sig`（设置 `BOTGUARD_REQUIRE_SIGNATURE=1` 可强制要求签名校验）。
 
+### 从 v0.9.0 升级到 v0.10.0
+
+v0.10.0（L4 / Fortress 多轮异构防御、16 种交互题型、双 key 滑动窗口限流与全链路抗多模态 Agent 加固）包含一项向前数据库迁移（`0014`）。所有新增配置项与策略列均带向后兼容默认值，`/etc/botguard/` 下的既有配置文件与存量服务端 SDK 接入无需改动即可直接升级。
+
+1. **数据库迁移 `0014`**：
+   - `botguard_app_action` 新增安全等级列 `security_level`（默认 `'standard'`，可选 `'strict'` / `'fortress'`）与精确出口 IP 锁定列 `reject_exact_ip_change`（默认 `0`）。SQLite 部署在启动时自动备份并迁移；MySQL 部署由 `sudo botguard upgrade`（或 `update`）自动先执行 `migrate up` 再重启服务。
+   - 策略版本快照（`policy save|list|rollback`）同步涵盖每个 action 的 `security_level` 与 `reject_exact_ip_change`（回滚旧快照时自动按默认值 `'standard'` / `false` 兼容恢复）。
+2. **两项既有题型原地抗视觉重构 + 五款新一代高防高效题型（共 16 种）**：
+   - **零前端改动即刻生效**：`rotate` 原地升级为无外圈接缝的三维重力与投射光影地标转正（彻底消除圆周边界像素相关性），`jigsaw` 原地升级为 6px 物理网格切缝加块级独立非线性明暗梯度；所有存量 `0.1.0`–`0.6.0` 前端组件无需升级即可直接受益。
+   - **五款 L4 新题型（需浏览器组件 `0.7.0+`）**：新增曲线轨道等角速度耦合滑块 `slider_orbit`、穿插磨砂遮挡丝带追踪 `trace_end`、格式塔错觉与三维绳圈拓扑选格 `gestalt`、8 帧相干随机点运动图 `motion`、纯服务端光线投射三维空间推理 `spatial_3d`（中风险随机抽题自动避开 `spatial_3d`，锁定于高风险与堡垒档）。引用 gateway 托管 `/sdk/v1/` 脚本的页面随服务端自动升级至 `0.7.0`；使用 npm 静态打包的站点请先升级 `@botguard/browser` 至 `0.7.0` 再为线上 action 勾选这 5 款新题型（管理后台会按 `widget` 版本提示仍在使用 `< 0.7.0` 组件的流量占比）。
+   - **多背景源预生成题库（`PuzzlePool`）**：后台预生成池扩展为同时覆盖内置三种背景模式（`mixed` / `photo` / `procedural`）与活跃自定义背景图应用的环形缓冲池，大幅降低高防应用在突发流量下的 `CAPACITY_DEGRADED` 降级。
+3. **L4 安全等级（`-security-level`）与精确出口 IP 锁定（`-reject-exact-ip`）**：
+   - 可在管理后台应用「验证策略」或命令行按 action 配置：
+     ```bash
+     sudo botguard ctl action set -app app_xxx -action login -security-level strict
+     sudo botguard ctl action set -app app_xxx -action transfer -security-level fortress -require-intent -reject-exact-ip -durable-consume
+     ```
+   - `strict` 档平时保持单轮，当第 1 轮作答命中 GUI Agent 推理死寂（`AGENT_REASONING_PAUSE`）、反复弃答挑题（`CHALLENGE_GRINDING`）、轨迹平滑、Fitts 异常、触屏按压驻留异常（`DWELL_SUSPICIOUS`）、跨会话拆解（`SESSION_MISMATCH`）或高风险时，对 `0.7.0+` 组件在 `/v1/solutions` 原地无缝下发第 2 轮异构题型（`step_up: true`）；`fortress` 档禁用无感与 `fallback` 并强制执行两轮异构挑战。
+   - **注意 `-reject-exact-ip` 的 fail-closed 约束**：一旦为某个 action 开启 `reject_exact_ip_change`，业务服务端调用 `/v1/verify` **必须**传入真实访客 `client_ip`；漏传 `client_ip` 或签发/解题/核验任一环节的精确出口桶（IPv4 `/32`、IPv6 `/64`）变化，均在消费前直接返回 HTTP 200 `Rejected: VERIFY_IP_CHANGED`（不消耗原 token）。未开启该开关时，传入 `client_ip` 且同 `/24`（`/48`）内精确出口变化会在 `PASS` 的 `risk_reasons` 中追加 `EXACT_IP_CHANGED`。
+4. **双 key Lua 滑动窗口限流、反挑题与可信代理 `X-BG-ASN-Class`**：
+   - 网关限流器由单桶固定窗口升级为“上一时间窗剩余权重 + 当前时间窗”双 key Lua 滑动窗口，消除整分边界 `2×` 突发毛刺，且已超限拒绝的 `429` 请求不会膨胀当前窗口计数。
+   - 新增连续弃答反挑题计数（默认连续 3 次未核销命中 `CHALLENGE_GRINDING` +50 分锁定最难题，12 次直接 `429`）、`bgi1` `intent_hash` 维度频控与失败熔断（`INTENT_HIGH_RATE`、`INTENT_RECENT_FAILURES`）、网段失败熔断 `Risk.PrefixFailureBlockThreshold`（默认 60）以及 `v2` 60 秒时间窗 + `challenge_id` 绑定信号封套（向下兼容 `v1`）。
+   - 可信反向代理除 `X-BG-TLS-Fingerprint` 外，现可通过 `X-BG-ASN-Class` 透传客户端网络类型（如 `idc` / `hosting` / `datacenter` / `cloud`，见下文「前置 nginx」），命中机房网络记 `IDC_NETWORK`（+25 分）。
+   - `/v1/verify` 的 `risk_level` 严格保持 `"low" | "medium" | "high"` 三值契约不变（极高危在 `risk_reasons` 中附加 `CRITICAL_RISK`）；全部 6 款服务端 SDK 同步导出 `EXACT_IP_CHANGED` 并在 `IPChanged()` / `RejectIPChange` 中自动识别。
+
 ### 更换 KEK
 
 1. 生成新值：`echo "k1:$(openssl rand -base64 32)"`（`k1` 换成新的编号，例如 `k2`）。
@@ -356,9 +381,11 @@ location / {
     proxy_set_header Connection "";
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $remote_addr;   # 前面还有 CDN 时改用 $proxy_add_x_forwarded_for，并把 CDN 网段加进 TrustedProxies
-    # 若边缘代理/模块支持提取客户端 TLS 指纹（如 JA4），可通过此头传给 gateway 识别伪造浏览器 UA 的脚本（TLS_UA_MISMATCH）；
-    # 没有采集能力时清空该请求头，避免信任链上游残留伪造值（非 TrustedProxies 直连来源发送的此头会被 gateway 自动忽略）：
+    # 若边缘代理/模块支持提取客户端 TLS 指纹（如 JA4）或 GeoIP2 ASN 网络分类（如 idc / hosting / datacenter / cloud / residential），
+    # 可通过以下请求头传给 gateway 识别脚本 TLS 栈（TLS_UA_MISMATCH）与机房代理（IDC_NETWORK）；
+    # 没有采集能力时清空这两个请求头，避免信任链上游残留伪造值（非 TrustedProxies 直连来源发送的这些头会被 gateway 自动忽略）：
     proxy_set_header X-BG-TLS-Fingerprint "";
+    proxy_set_header X-BG-ASN-Class       "";
     proxy_connect_timeout 2s;
     proxy_read_timeout    10s;
 }

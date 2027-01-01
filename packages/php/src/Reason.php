@@ -22,6 +22,7 @@ final class Reason
     public const STEP_UP_HIGH_RISK = 'STEP_UP_HIGH_RISK';
 
     public const IP_CHANGED = 'IP_CHANGED';
+    public const EXACT_IP_CHANGED = 'EXACT_IP_CHANGED';
     public const VERIFY_IP_CHANGED = 'VERIFY_IP_CHANGED';
 
     private function __construct()

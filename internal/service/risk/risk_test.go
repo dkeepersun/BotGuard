@@ -251,3 +251,29 @@ func TestTLSUAMismatch(t *testing.T) {
 		}
 	}
 }
+
+func TestASNClassIDCNetwork(t *testing.T) {
+	chromeUA := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
+	s := human()
+	s.UserAgent = chromeUA
+
+	for _, cleanASN := range []string{"", "residential", "isp", "mobile", "cellular", "business", "education", "type=residential;asn=4134"} {
+		if a := Assess(s, Facts{HeaderUA: chromeUA, ASNClass: cleanASN}); a.Score != 0 || len(a.Reasons) != 0 {
+			t.Errorf("clean ASNClass %q scored: %+v", cleanASN, a)
+		}
+		if hm := HeaderMismatches(s, Facts{HeaderUA: chromeUA, ASNClass: cleanASN}); len(hm) != 0 {
+			t.Errorf("clean ASNClass %q flagged HeaderMismatches: %v", cleanASN, hm)
+		}
+	}
+
+	for _, idcASN := range []string{"idc", "IDC", "hosting", "datacenter", "data_center", "data-center", "cloud", "vps", "colocation", "type=hosting;asn=14061"} {
+		a := Assess(s, Facts{HeaderUA: chromeUA, ASNClass: idcASN})
+		if a.Score != 25 || !reflect.DeepEqual(a.Reasons, []string{ReasonIDCNetwork}) {
+			t.Errorf("IDC ASNClass %q: got %+v, want score=25 [%s]", idcASN, a, ReasonIDCNetwork)
+		}
+		hm := HeaderMismatches(s, Facts{HeaderUA: chromeUA, ASNClass: idcASN})
+		if !reflect.DeepEqual(hm, []string{ReasonIDCNetwork}) {
+			t.Errorf("IDC ASNClass %q HeaderMismatches: got %v", idcASN, hm)
+		}
+	}
+}

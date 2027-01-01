@@ -16,14 +16,21 @@ session_start();
 $cfg = demo_config();
 $scenario = (string) ($_POST['scenario'] ?? '');
 $widgetToken = (string) ($_POST['token'] ?? '');
-$validActions = ['login', 'register', 'post', 'pay', 'comment', 'share', 'checkin', 'coupon', 'vote', 'booking', 'redeem', 'invite'];
+$validActions = ['login', 'register', 'post', 'pay', 'comment', 'share', 'orbit', 'checkin', 'coupon', 'ribbon', 'vote', 'booking', 'redeem', 'invite', 'topology', 'radar', 'scene3d', 'transfer'];
 $widgetAction = in_array($_POST['action'] ?? '', $validActions, true) ? (string) $_POST['action'] : 'login';
 $rec = new RecordingTransport();
 $app1 = fn() => client_for($cfg['BG_SECRET_ID'], $cfg['BG_SECRET_KEY'], $rec, $cfg['BG_APP_KEY']);
 $verify = fn($client, string $appKey, string $token, string $action, ?string $clientIp = null, ?string $intent = null) => run_verify($client, new VerifyRequest($appKey, $token, $action, VerifyRequest::newRequestId(), $clientIp, $intent));
 $needToken = fn() => json_out(['scenario' => $scenario, 'error' => '这个场景需要一个新的 token：请先点击左侧验证组件完成验证（不要点登录）']);
 
-$kinds = ['invisible' => '无感', 'slider' => '滑块', 'rotate' => '旋转对齐', 'jigsaw' => '推理拼图', 'click_order' => '语序点选', 'click_icon' => '图标点选', 'spatial' => '空间推理', 'click_text' => '文字点选', 'click_shape' => '图形点选', 'clock' => '时钟读数', 'grid_count' => '九宫格计数', 'mirror' => '镜像辨别', 'fallback' => '备用'];
+$kinds = [
+    'invisible' => '无感', 'slider' => '滑块', 'rotate' => '旋转对齐', 'jigsaw' => '推理拼图',
+    'slider_orbit' => '曲线轨道滑块', 'click_order' => '语序点选', 'click_icon' => '图标点选',
+    'trace_end' => '穿插丝带追踪', 'spatial' => '空间推理', 'click_text' => '文字点选',
+    'click_shape' => '图形点选', 'clock' => '时钟读数', 'grid_count' => '九宫格计数',
+    'mirror' => '镜像辨别', 'gestalt' => '格式塔与拓扑', 'motion' => '动态随机点选',
+    'spatial_3d' => '三维空间推理', 'fallback' => '备用',
+];
 
 $describePow = function (array $c): string {
     $p = $c['data']['params'];
@@ -239,9 +246,9 @@ switch ($scenario) {
         }
         $r = $scenario === 'no_signals'
             ? ['title' => '脚本直接调签发接口，不带任何浏览器信号', 'expect' => '正常浏览器：无感；脚本：随机一种交互题',
-                'explain' => '没有信号本身就是信号（NO_SIGNALS +40）：真实浏览器里的组件一定会上报。中等风险从 11 种题型里随机出题，攻击者没法只针对一种题优化。风险分不会返回给浏览器。']
-            : ['title' => '无头浏览器特征（webdriver、HeadlessChrome UA、软件渲染 WebGL）', 'expect' => '正常浏览器：无感；无头浏览器：空间推理 + argon2id-target-v1',
-                'explain' => '命中 WEBDRIVER、HEADLESS_UA、SOFTWARE_GL，风险分 100，进入高风险档：出列表中最难的空间推理题，并自动切换为内存困难的 argon2id-target-v1（每题占用 1024 KiB 内存迭代 2 轮）。注意浏览器信号仍可被伪造，所以还要结合 Worker 一致性与服务端请求头信号。'];
+                'explain' => '没有信号本身就是信号（NO_SIGNALS +40）：真实浏览器里的组件一定会上报。中等风险从已启用的交互题池里随机出题，攻击者没法只针对一种题优化。风险分不会返回给浏览器。']
+            : ['title' => '无头浏览器特征（webdriver、HeadlessChrome UA、软件渲染 WebGL）', 'expect' => '正常浏览器：无感；无头浏览器：三维空间推理 + argon2id-target-v1',
+                'explain' => '命中 WEBDRIVER、HEADLESS_UA、SOFTWARE_GL，风险分 100，进入高风险档：出列表中最难的三维空间推理题（spatial_3d），并自动切换为内存困难的 argon2id-target-v1。注意浏览器信号仍可被伪造，所以还要结合 Worker 一致性与服务端请求头信号。'];
         $r['outcome'] = ['category' => 'Rejected', 'label' => '已升级',
             'reason' => "正常浏览器：{$kinds[$a['data']['kind']]}、{$describePow($a)}；本次：{$kinds[$b['data']['kind']]}、{$describePow($b)}"];
         break;
@@ -368,6 +375,100 @@ switch ($scenario) {
             'explain' => 'gateway 按 IP 记录 10 分钟内的失败次数（IP_RECENT_FAILURES，每次 +10，最多 +40），这是攻击者无法伪造的服务端信号。即使浏览器信号完全正常，也会被升级。这里的 IP 是 PHP 容器，不影响你自己的浏览器。',
             'outcome' => ['category' => 'Rejected', 'label' => '已升级', 'reason' => "之前：{$before['data']['kind']}，之后：{$after['data']['kind']}"]];
         $rec->calls = array_merge(array_slice($rec->calls, 0, 1), array_slice($rec->calls, 1, 2), array_slice($rec->calls, -1));
+        break;
+
+    case 'challenge_grinding':
+        // L4 anti-grinding: script cherry-picks puzzles by repeatedly requesting
+        // interactive challenges and abandoning them without submitting /v1/solutions
+        // (0 failed solve records). Runs against BG_APP2_KEY so BG_APP_KEY stays clean.
+        $base = $cfg['internal_endpoint'] . '/v1/challenges';
+        $origin = 'http://localhost:8080';
+        $ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+        $clean = ['user_agent' => $ua, 'ms_to_click' => 2500, 'pointer_moves_before_click' => 36, 'pointer_type' => 'mouse'];
+        $app2Key = $cfg['BG_APP2_KEY'];
+        $drawn = [];
+        for ($i = 0; $i < 3; $i++) {
+            [$st, $abandoned] = $rec->browserCall($base, $origin, ['app_key' => $app2Key, 'action' => 'orbit', 'signals' => $clean], ['User-Agent' => $ua]);
+            if ($st !== 200) {
+                json_out(['scenario' => $scenario, 'error' => "签发失败 HTTP $st（连续弃答已达 12 次封禁上限或触发限流，稍后再试）", 'calls' => $rec->calls]);
+            }
+            $k = (string) ($abandoned['data']['kind'] ?? '-');
+            $drawn[] = $kinds[$k] ?? $k;
+        }
+        [$st4, $after] = $rec->browserCall($base, $origin, ['app_key' => $app2Key, 'action' => 'login', 'signals' => $clean], ['User-Agent' => $ua]);
+        if ($st4 === 429) {
+            $r = [
+                'title' => 'L4 刷题挑软柿子（连续弃答不提交 → CHALLENGE_GRINDING 熔断）',
+                'expect' => '连续弃答 ≥ 12 次直接 429 RATE_LIMITED 并计入被刷指标',
+                'explain' => '脚本反复请求题目却不提交答案以逃避错题统计。gateway 按应用 + IP 桶维护未核销交互题计数，连续弃答 ≥ 3 次命中 CHALLENGE_GRINDING（+50 分）锁死最难题型，累计达 12 次直接返回 HTTP 429 限流。',
+                'outcome' => ['category' => 'Rejected', 'label' => '已触发挑题限流（HTTP 429）', 'reason' => 'RATE_LIMITED'],
+            ];
+            break;
+        }
+        if ($st4 !== 200) {
+            json_out(['scenario' => $scenario, 'error' => "第 4 次签发失败 HTTP $st4", 'calls' => $rec->calls]);
+        }
+        $afterKind = (string) ($after['data']['kind'] ?? '-');
+        $afterName = $kinds[$afterKind] ?? $afterKind;
+        $r = [
+            'title' => 'L4 刷题挑软柿子（连续 3 次弃答不提交 → CHALLENGE_GRINDING）',
+            'expect' => '0 错题记录仍被识破：正常浏览器信号在 adaptive 登录下被直接锁死三维空间推理 + 高难度 PoW',
+            'explain' => '传统脚本或多模态 VLM Agent 常遇到低置信度难题就直接丢弃不提交（0 失败记录），反复重抽直到抽中简单题。gateway 按应用 + IP 维护连续未核销交互题计数：前 3 次弃答（' . implode(' → ', $drawn) . '）后，第 4 次即使携带满分正常浏览器信号请求 adaptive 登录，也立即命中 CHALLENGE_GRINDING（+50 分，强制高风险），直接锁死最高难度题「' . $afterName . '」并升级 PoW（连续弃答达 12 次将直接 429 封禁）。本演示在「演示论坛」应用上执行，不影响左侧「演示商城」表单。',
+            'outcome' => ['category' => 'Rejected', 'label' => '已锁死最高难度题（CHALLENGE_GRINDING）',
+                'reason' => "连续弃答 3 题后出题：{$afterName}、{$describePow($after)}"],
+        ];
+        break;
+
+    case 'session_mismatch':
+        // L4 split-session detection: pure browser fetches /v1/challenges with clean
+        // Chrome headers & signals, then hands the challenge JSON to a bare Python
+        // worker (different User-Agent / stripped Client Hints / omitted signals)
+        // calling /v1/solutions.
+        $base = $cfg['internal_endpoint'];
+        $origin = 'http://localhost:8080';
+        $chromeUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+        $clean = ['user_agent' => $chromeUa, 'ms_to_click' => 2400, 'pointer_moves_before_click' => 38, 'pointer_type' => 'mouse'];
+        $browserHeaders = [
+            'User-Agent' => $chromeUa,
+            'Sec-CH-UA' => '"Chromium";v="140", "Google Chrome";v="140"',
+            'Sec-CH-UA-Platform' => '"macOS"',
+            'Sec-CH-UA-Mobile' => '?0',
+        ];
+        [$s1, $ch] = $rec->browserCall("$base/v1/challenges", $origin, [
+            'app_key' => $cfg['BG_APP_KEY'],
+            'action' => 'login',
+            'signals' => $clean,
+        ], $browserHeaders);
+        if ($s1 === 200 && ($ch['data']['kind'] ?? '') !== 'invisible') {
+            [$s1, $ch] = $rec->browserCall("$base/v1/challenges", $origin, [
+                'app_key' => $cfg['BG_APP_KEY'],
+                'action' => 'login',
+                'fallback' => true,
+                'signals' => $clean,
+            ], $browserHeaders);
+        }
+        if ($s1 !== 200 || !in_array($ch['data']['kind'] ?? '', ['invisible', 'fallback'], true)) {
+            json_out(['scenario' => $scenario, 'error' => "签发失败或当前容器处于高风险状态（HTTP $s1），请稍后再试", 'calls' => $rec->calls]);
+        }
+        $sol = BotSolver::solve($ch['data']['algorithm'], $ch['data']['challenge_id'], $ch['data']['params']);
+        // Bare Python solver submits /v1/solutions without signals and with mismatched UA / Client Hints.
+        [$s2, $solved] = $rec->browserCall("$base/v1/solutions", $origin, [
+            'app_key' => $cfg['BG_APP_KEY'],
+            'challenge' => $ch['data']['challenge'],
+            'nonces' => $sol['nonces'],
+        ], ['User-Agent' => 'python-requests/2.32.3']);
+        if ($s2 !== 200) {
+            json_out(['scenario' => $scenario, 'error' => "提交答案失败 HTTP $s2", 'calls' => $rec->calls]);
+        }
+        $splitToken = (string) ($solved['data']['token'] ?? '');
+        $client = $app1();
+        $outcome = run_verify_call(fn() => $client->verifyToken($splitToken, 'login'));
+        $r = [
+            'title' => 'L4 跨会话拆解打码（真机取题 → 裸 Python 集群交卷 → SESSION_MISMATCH）',
+            'expect' => 'Passed 但升级为 high 高风险（STEP_UP_HIGH_RISK）：risk_reasons 含 SESSION_MISMATCH + NO_SIGNALS',
+            'explain' => '高阶黑产常用一台纯净真机浏览器只负责调用 /v1/challenges 拿低风险题目，再把 JSON 转交给后端 Python/Go 算力集群调 /v1/solutions（裸脚本 TLS/UA 栈且省略 signals）。L4 在 challenge 密文中封印签发时的 UA / TLS / Client-Hints / 信号封套指纹：提交阶段环境变化立即命中 SESSION_MISMATCH（+35）并补计缺失的 NO_SIGNALS（+40），总分 75 升入 high 高风险，触发服务端 SDK 的 STEP_UP_HIGH_RISK 二次验证拦截（在 strict / fortress 档位下更会在提交阶段直接要求二轮异构追问或拒绝）。',
+            'outcome' => $outcome,
+        ];
         break;
 
     case 'random_click':

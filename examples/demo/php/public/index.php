@@ -97,9 +97,11 @@ $redeemIntent = demo_redeem_intent();
       <button data-scenario="bot_solve">脚本自动求解 PoW</button>
     </div>
 
-    <h2>③ 风险信号、抗 AI 检测与滑块</h2>
-    <p class="hint">测试环境伪装检测、Argon2id 内存困难 PoW 升级、异地打码换网段核验、Client Hints 请求头矛盾，以及页面内 canvas 找缺口脚本。</p>
+    <h2>③ 风险信号、L4 抗 AI 检测与滑块</h2>
+    <p class="hint">测试 L4 反挑题（CHALLENGE_GRINDING）、跨会话拆解（SESSION_MISMATCH）、环境伪装检测、Argon2id 内存困难 PoW 升级、异地打码换网段核验、Client Hints 请求头矛盾，以及页面内 canvas 找缺口脚本。</p>
     <div class="attacks">
+      <button data-scenario="challenge_grinding">L4 刷题挑软柿子（连续弃答）</button>
+      <button data-scenario="session_mismatch">L4 跨会话拆解（真机取题脚本交卷）</button>
       <button data-scenario="headless_signals">无头浏览器特征</button>
       <button data-scenario="worker_mismatch">无头 / Worker 环境伪装不一致</button>
       <button data-scenario="client_hints_mismatch">请求头特征矛盾（Sec-CH-UA）</button>

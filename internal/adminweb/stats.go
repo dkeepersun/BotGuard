@@ -29,7 +29,7 @@ var reasonNames = map[string]string{
 	"WORKER_MISMATCH": "Worker 环境不一致", "MEDIA_MISMATCH": "媒体与屏幕特征矛盾", "CANVAS_TAMPERED": "Canvas 读数被篡改",
 	"WORKER_NO_WEBDRIVER": "Worker 环境矛盾但无 WebDriver", "CANVAS_NO_WEBDRIVER": "Canvas 被改写但无 WebDriver",
 	"CLIENT_HINTS_MISMATCH": "请求头特征矛盾",
-	"TLS_UA_MISMATCH":       "TLS 指纹与浏览器不符", "UNSEALED_SIGNALS": "信号未封装",
+	"TLS_UA_MISMATCH":       "TLS 指纹与浏览器不符", "IDC_NETWORK": "机房 / 云服务器网络", "UNSEALED_SIGNALS": "信号未封装",
 	"VERIFY_IP_CHANGED": "核验网段变化", "IP_ALLOWLISTED": "IP 白名单放行",
 	"CHALLENGE_GRINDING":     "高频放弃重抽（挑题）",
 	"SESSION_MISMATCH":       "签发与提交会话特征不符",

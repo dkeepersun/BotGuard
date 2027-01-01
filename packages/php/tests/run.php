@@ -145,6 +145,7 @@ foreach (['IPv4' => '203.0.113.5', 'IPv6' => '2001:db8::1', 'mapped IPv6' => '::
     check($hIp['X-BG-Signature'] === $expectedSig, "client_ip $label: signed");
 }
 check(VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', 'slider', 'low', [VerifyResult::IP_CHANGED])->ipChanged() === true, 'ipChanged: IP_CHANGED');
+check(VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', 'slider_orbit', 'low', [VerifyResult::EXACT_IP_CHANGED])->ipChanged() === true, 'ipChanged: EXACT_IP_CHANGED');
 check(VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', 'slider', 'low', ['NO_SIGNALS'])->ipChanged() === false, 'ipChanged: none');
 check(VerifyResult::ofReject('TOKEN_EXPIRED', 'req-1')->ipChanged() === false, 'ipChanged: rejected');
 

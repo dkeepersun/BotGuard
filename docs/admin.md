@@ -39,9 +39,9 @@
 | 路由 | 说明 | 权限 |
 |---|---|---|
 | `GET /login`、`POST /login`、`POST /logout` | 登录、退出 | 无 / 已登录 |
-| `GET /`、`/console`、`/apps`、`/apps/:key`、`/apps/:key/backgrounds/:id`、`/stats`、`/signals`、`/events`、`/events/history`、`/preview`、`/system` | 查看页面（`backgrounds/:id` 是上传的背景图） | view（所有角色） |
-| `POST /apps/create`、`/apps/:key/update`、`/apps/:key/status`、`/apps/:key/origins/*`、`/apps/:key/actions/*` | 应用、来源、策略 | apps.manage |
-| `POST /apps/:key/risk`、`/apps/:key/lists/add`、`/apps/:key/lists/remove` | 应用自定义风险阈值、IP/网段黑白名单 | apps.manage |
+| `GET /`、`/console`、`/apps`、`/apps/:key`、`/apps/:key/backgrounds/:id`、`/stats`、`/signals`、`/events`、`/events/history`、`/preview`、`/api/preview`、`/system` | 查看页面与题型实时预览接口（`backgrounds/:id` 是上传的背景图） | view（所有角色） |
+| `POST /apps/create`、`/apps/:key/update`、`/apps/:key/status`、`/apps/:key/origins/*`、`/apps/:key/actions/*` | 应用、来源、策略（含 `security_level`、`require_intent`、`reject_exact_ip_change`、`durable_consume`） | apps.manage |
+| `POST /apps/:key/risk`、`/apps/:key/lists/add`、`/apps/:key/lists/remove`、`/apps/:key/policies/save`、`/apps/:key/policies/rollback` | 应用自定义风险阈值、IP/网段黑白名单、策略版本快照与一键回滚 | apps.manage |
 | `POST /apps/:key/backgrounds/mode`、`/upload`、`/delete` | 背景来源、上传和删除背景图 | apps.manage |
 | `POST /apps/:key/ui` | 外观与文案 | apps.manage |
 | `POST /apps/:key/secrets/create`、`/rotate`、`/revoke` | 密钥对 | secrets.manage |
@@ -55,13 +55,13 @@
 | 页面 | 内容 |
 |---|---|
 | 控制台 | 今日与近 24 小时的签发量、通过率、拦截量、verify 通过/拒绝；按题型、风险等级、原因码的分布；按小时的趋势图；各应用排行；gateway 与存储状态 |
-| 应用管理 | 应用列表（搜索、状态）、新建、改名、启用/停用；详情页的标签：概览与接入代码、允许来源、action 策略（模式、题型多选、PoW 难度和预估耗时）、名单与风控（按应用覆盖风险阈值、IP/CIDR 黑白名单）、密钥对（创建时弹窗只显示一次 secret_key、轮换、吊销）、背景图、外观与文案（见下文） |
+| 应用管理 | 应用列表（搜索、状态）、新建、改名、启用/停用；详情页的标签：概览与接入代码、允许来源、action 策略（模式、L4 安全等级 `standard`/`strict`/`fortress`、全部 16 种交互题型多选、强制意图绑定、精确出口 IP 锁定、防双花账本、PoW 难度与预估耗时，以及 `< 0.7.0` 旧版组件流量提醒）、名单与风控（按应用覆盖风险阈值、IP/CIDR 黑白名单、策略版本快照与一键回滚）、密钥对（创建时弹窗只显示一次 secret_key、轮换、吊销）、背景图、外观与文案（见下文） |
 | 数据统计 | 选择应用、时间范围（24 小时 / 7 天 / 30 天），看趋势与分布 |
 | 风险信号 | 浏览器组件上报的各项信号的命中率、一台真实浏览器不该同时出现的“矛盾组合”、作答时发现的信号、输入方式，以及按应用的对比（见下文「风险信号」） |
 | 事件 | 「实时」：最近的 solve 与 verify 事件（每个应用最近 2000 条，在 Redis 中），自动刷新；「检索」：数据库里保存的事件（默认 30 天），按时间、应用、阶段、结果或具体原因码、风险等级、风险原因、题型、action、客户端（IP 哈希）、request_id 查找（见下文「事件检索」）。两者都只有时间、action、题型、结果、原因码、风险等级、IP 摘要，没有 token 和请求内容 |
 | 运行状况 | 各 gateway 每分钟上报的请求数、限流、503、降级、题库余量、协程数和内存（保留 24 小时）；近 60 分钟趋势；失联实例；异常记录。见 [deploy.md](deploy.md)「运行监控」 |
 | 告警通知 | 添加、测试、停用告警渠道（钉钉、飞书、企业微信、通用 Webhook），选择每个渠道接收的内容；当前告警和最近 100 条记录。仅超级管理员，地址保存后不再显示。见 [deploy.md](deploy.md)「告警通知」 |
-| 题型预览 | 直接调用服务端生成器，现场生成各题型的样例图，方便配置前直观比较；`/preview?bg=photo` 只用内置照片，`bg=procedural` 只用程序生成 |
+| 题型预览 | 直接调用服务端生成器（`/api/preview?kind=...`），现场生成全部 16 种交互题型（含无接缝三维旋转 `rotate`、宽切缝拼图 `jigsaw`、曲线轨道滑块 `slider_orbit`、穿插丝带追踪 `trace_end`、格式塔与拓扑选格 `gestalt`、8 帧动态点选 `motion`、三维空间推理 `spatial_3d` 等）的样例与答案标注；`/preview?bg=photo` 只用内置照片，`bg=procedural` 只用程序生成 |
 | 审计日志 | 所有管理操作（含 `botguard-ctl`）：操作人、操作、对象、脱敏后的变更内容、IP、时间；可按人和操作筛选 |
 | 管理员 | 新建、停用、重置密码、修改角色（仅超级管理员） |
 | 个人设置 | 修改密码、绑定或解绑 TOTP |
@@ -78,13 +78,15 @@
   |---|---|---|
   | `CDP_NO_WEBDRIVER` | 调试协议在控制页面，`webdriver` 却为 false | 隐身插件抹掉了 webdriver 标记；开着开发者工具的真人也会出现 |
   | `TAMPERED_NO_WEBDRIVER` | 原生函数被改写，`webdriver` 却为 false | 伪造 webdriver 的常见做法 |
+  | `WORKER_NO_WEBDRIVER` | Worker 环境与主线程矛盾，`webdriver` 却为 false | 反检测脚本只篡改了主线程 `window.navigator`，漏掉了 `WorkerNavigator` |
+  | `CANVAS_NO_WEBDRIVER` | Canvas 像素读回被注入噪声或改写，`webdriver` 却为 false | 指纹防关联浏览器或隐私噪声插件 |
   | `CLEAN_NO_MOVE` | 环境信号全部正常，鼠标点击前却没有移动 | 复制了真实浏览器的环境信号，再用脚本点击 |
   | `CLEAN_UNTRUSTED` | 环境信号全部正常，事件却由脚本派发 | 在真实浏览器里注入脚本模拟点击 |
   | `CLEAN_UA_MISMATCH` | 环境信号全部正常，页面上报的 UA 与请求头不一致 | 只改了 `navigator.userAgent` 或请求头中的一边 |
   | `CLEAN_NO_INTERACTION` | 环境信号全部正常，却没有任何交互记录 | 手工拼出的信号报告 |
 
   矛盾组合只用于统计，不加风险分：组合里的单个信号本来就各自计分。
-- **作答时发现的信号**：通过的提交里，作答阶段新增的原因（拖动轨迹过于平滑 `TRAJECTORY_SMOOTH`、点击轨迹异常 `CLICK_PATH_SUSPICIOUS`、作答过快、换了网段等）占多少。轨迹平滑只对滑块、旋转和推理拼图判断，分母也只算这几种题型；`CLICK_PATH_SUSPICIOUS` 对点选与选格题的鼠标/触控笔轨迹做 Fitts 定律与多段轨迹共线性检查。
+- **作答时发现的信号**：通过或进入二轮追问的提交里，作答阶段新增的原因（拖动轨迹过于平滑 `TRAJECTORY_SMOOTH`、点击轨迹异常 `CLICK_PATH_SUSPICIOUS`、多模态 Agent 推理停顿 `AGENT_REASONING_PAUSE`、触屏按压驻留异常 `DWELL_SUSPICIOUS`、签发与提交会话不符 `SESSION_MISMATCH`、作答过快 `SOLVE_TOO_FAST`、跨网段 `IP_CHANGED` 或同网段换精确出口 `EXACT_IP_CHANGED` 等）占多少。轨迹平滑只对拖动类题型（`slider`、`slider_orbit`、`rotate`、`jigsaw`）判断，分母也只算这几种题型；`CLICK_PATH_SUSPICIOUS` 对点选与选格题的指针轨迹做 Fitts 定律与多段轨迹共线性检查。
 - **按应用**：各应用的环境信号命中率、几个关键信号的占比和矛盾组合，矛盾组合多的在前。
 
 矛盾组合持续上升、又集中在少数客户端（到「事件 → 检索」按风险原因和 IP 哈希查）时，再考虑 sdk-hardening.md §6 第 3 步。矛盾组合、输入方式和作答新增原因从 v0.8.0 开始统计，查询范围包含升级前的时段时占比会偏低。
@@ -125,7 +127,7 @@
 
 **安全提示**：内置照片随源码公开，攻击者可以拿到全部原图，把题目图片和原图比对来定位缺口和文字。每张照片出题时都会随机裁切、扭曲、调色并叠加纹理，能增加比对的难度，但不能消除（实测见 [challenge-catalog.md](challenge-catalog.md) §8）。安全要求高的应用请上传自己的照片并取消勾选内置照片，照片不要公开在网站上。
 
-上传的照片存在数据库里（`botguard_app_background`），gateway 按应用缓存在内存中，上传或删除后自动重新加载。使用自己背景设置的应用不走预生成题库，每题现场生成（约 3–6 ms）。上传、删除和修改设置都记入审计日志（操作分组「背景图」）。
+上传的照片存在数据库里（`botguard_app_background`），gateway 按应用缓存在内存中，上传或删除后自动重新加载。`PuzzlePool` 预生成题库同时覆盖内置三种背景模式（混合、只用照片、只用程序生成）并为近期活跃的自定义背景应用维护有界微型环形池，池空时回退现场生成（约 3–6 ms）。上传、删除和修改设置都记入审计日志（操作分组「背景图」）。
 
 ### 外观与文案
 
@@ -195,6 +197,7 @@ gateway 在签发、solve、verify 时更新 Redis 计数，写入失败不影�
 | 宽限期已结束或已吊销的密钥对 | 30 天 | `Cleanup.RetiredSecretDays` |
 | solve 与 verify 事件 | 30 天 | `Cleanup.EventDays` |
 | 已过期的 IP/网段名单规则 | 过期后 7 天 | 随任意启用清理项自动执行 |
+| 已过期的防双花核验账本记录（`botguard_consumed_token`） | 超过 `expires_at` 即清理 | 随任意启用清理项自动执行 |
 
 - 天数为 0 表示永久保留；`Cleanup.Enabled: false` 关闭清理。
 - 每次最多删除 1000 行，分批进行，不会长时间锁住 SQLite。删除后执行 `PRAGMA incremental_vacuum` 归还空间，并截断 WAL 文件。

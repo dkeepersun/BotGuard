@@ -202,7 +202,14 @@ function handle_form(string $action, callable $onSuccess): never
 /** @param array<string, mixed> $detail */
 function risk_note(array $detail): string
 {
-    $kinds = ['invisible' => '无感验证', 'slider' => '滑块验证', 'rotate' => '旋转对齐验证', 'jigsaw' => '推理拼图验证', 'click_order' => '语序点选', 'click_icon' => '图标点选', 'spatial' => '空间推理', 'click_text' => '文字点选', 'click_shape' => '图形点选', 'clock' => '时钟读数', 'grid_count' => '九宫格计数', 'mirror' => '镜像辨别', 'fallback' => '无障碍备用验证'];
+    $kinds = [
+        'invisible' => '无感验证', 'slider' => '滑块验证', 'rotate' => '旋转对齐验证', 'jigsaw' => '推理拼图验证',
+        'slider_orbit' => '曲线轨道滑块', 'click_order' => '语序点选', 'click_icon' => '图标点选',
+        'trace_end' => '穿插丝带追踪', 'spatial' => '空间推理', 'click_text' => '文字点选',
+        'click_shape' => '图形点选', 'clock' => '时钟读数', 'grid_count' => '九宫格计数',
+        'mirror' => '镜像辨别', 'gestalt' => '格式塔与拓扑选格', 'motion' => '动态随机点选',
+        'spatial_3d' => '三维空间推理', 'fallback' => '无障碍备用验证',
+    ];
     $kind = $kinds[$detail['challenge_kind'] ?? ''] ?? '未知方式';
     $reasons = is_array($detail['risk_reasons'] ?? null) && $detail['risk_reasons'] !== []
         ? '，风险原因：' . implode(', ', $detail['risk_reasons'])

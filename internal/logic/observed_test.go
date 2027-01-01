@@ -697,13 +697,13 @@ func TestWorkerMismatchCounterAndVerifyClientIP(t *testing.T) {
 		t.Fatalf("worker mismatch counters: %v", counts)
 	}
 
-	// Solve from 192.0.2.10, verify with same /24, different /24, and bad client_ip.
+	// Solve from 192.0.2.10, verify with same /24 (different /32), different /24, and bad client_ip.
 	tok1 := h.token(t)
 	inSame := signed(keyA, secretA, h.clock, appA, tok1, "login", "r-ip-same")
 	inSame.UserIPRaw = "192.0.2.250"
 	vSame, err := h.g.Verify(ctx, inSame)
-	if err != nil || !vSame.Success || slices.Contains(vSame.RiskReasons, risk.ReasonVerifyIPChanged) {
-		t.Fatalf("same /24: %+v %v", vSame, err)
+	if err != nil || !vSame.Success || slices.Contains(vSame.RiskReasons, risk.ReasonVerifyIPChanged) || !slices.Contains(vSame.RiskReasons, risk.ReasonExactIPChanged) {
+		t.Fatalf("same /24 different /32: %+v %v", vSame, err)
 	}
 
 	tok2 := h.token(t)

@@ -15,6 +15,7 @@ const STEP_UP_DEGRADED = 'STEP_UP_DEGRADED';
 const STEP_UP_HIGH_RISK = 'STEP_UP_HIGH_RISK';
 
 const REASON_IP_CHANGED = 'IP_CHANGED';
+const REASON_EXACT_IP_CHANGED = 'EXACT_IP_CHANGED';
 const REASON_VERIFY_IP_CHANGED = 'VERIFY_IP_CHANGED';
 
 const KIND_FALLBACK = 'fallback';
@@ -64,6 +65,7 @@ class VerifyResult {
   static STEP_UP_HIGH_RISK = STEP_UP_HIGH_RISK;
 
   static IP_CHANGED = REASON_IP_CHANGED;
+  static EXACT_IP_CHANGED = REASON_EXACT_IP_CHANGED;
   static VERIFY_IP_CHANGED = REASON_VERIFY_IP_CHANGED;
 
   /**
@@ -172,8 +174,8 @@ class VerifyResult {
 
   /**
    * Reports whether a passed token switched network prefixes (IPv4 /24 or
-   * IPv6 /48) between issue and solve (IP_CHANGED) or between solve and verify
-   * (VERIFY_IP_CHANGED).
+   * IPv6 /48) or exact IP buckets (IPv4 /32 or IPv6 /64) between issue, solve,
+   * and verify (IP_CHANGED, EXACT_IP_CHANGED, or VERIFY_IP_CHANGED).
    *
    * @returns {boolean}
    */
@@ -181,7 +183,8 @@ class VerifyResult {
     return (
       this.passed &&
       (this.riskReasons.includes(REASON_VERIFY_IP_CHANGED) ||
-        this.riskReasons.includes(REASON_IP_CHANGED))
+        this.riskReasons.includes(REASON_IP_CHANGED) ||
+        this.riskReasons.includes(REASON_EXACT_IP_CHANGED))
     );
   }
 
@@ -218,6 +221,7 @@ module.exports = {
   STEP_UP_DEGRADED,
   STEP_UP_HIGH_RISK,
   REASON_IP_CHANGED,
+  REASON_EXACT_IP_CHANGED,
   REASON_VERIFY_IP_CHANGED,
   KIND_FALLBACK,
   RISK_HIGH,

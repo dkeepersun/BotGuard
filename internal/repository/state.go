@@ -80,20 +80,28 @@ if ARGV[9] == '1' then
   if string.find(wrapped, ',EXACT_IP_CHANGED,', 1, true) or string.find(wrapped, ',IP_CHANGED,', 1, true) then
     return finish('VERIFY_IP_CHANGED')
   end
-  if ARGV[8] ~= '' and tbucket ~= '' and ARGV[8] ~= tbucket then
+  if tbucket ~= '' and (ARGV[8] == '' or ARGV[8] ~= tbucket) then
     return finish('VERIFY_IP_CHANGED')
   end
-  if ARGV[6] ~= '' and tprefix ~= '' and tprefix ~= 'unknown' and ARGV[6] ~= tprefix then
+  if tprefix ~= '' and tprefix ~= 'unknown' and (ARGV[6] == '' or ARGV[6] ~= tprefix) then
     return finish('VERIFY_IP_CHANGED')
   end
 end
 redis.call('HSET', KEYS[2], 'consumed', '1')
-if ARGV[6] ~= '' and tprefix ~= '' and tprefix ~= 'unknown' and ARGV[6] ~= tprefix then
-  if reasons == '' then
-    reasons = 'VERIFY_IP_CHANGED'
-  else
-    reasons = reasons .. ',VERIFY_IP_CHANGED'
+local function append_reason(r)
+  local wrapped = ',' .. reasons .. ','
+  if not string.find(wrapped, ',' .. r .. ',', 1, true) then
+    if reasons == '' then
+      reasons = r
+    else
+      reasons = reasons .. ',' .. r
+    end
   end
+end
+if ARGV[6] ~= '' and tprefix ~= '' and tprefix ~= 'unknown' and ARGV[6] ~= tprefix then
+  append_reason('VERIFY_IP_CHANGED')
+elseif ARGV[8] ~= '' and tbucket ~= '' and ARGV[8] ~= tbucket then
+  append_reason('EXACT_IP_CHANGED')
 end
 return finish('PASS:' .. ARGV[2] .. ':' .. (t[5] or '') .. ':' .. (t[6] or '') .. ':' .. reasons .. ':' .. t[2])
 `

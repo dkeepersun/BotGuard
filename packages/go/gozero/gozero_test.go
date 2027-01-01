@@ -94,7 +94,7 @@ func TestMiddlewareClientIPAndRejectIPChange(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &sent)
 		w.WriteHeader(200)
-		_, _ = w.Write([]byte(`{"code":"OK","data":{"success":true,"app_key":"app_test_1","action":"login","verified_at":1,"challenge_kind":"slider","risk_level":"low","risk_reasons":["VERIFY_IP_CHANGED"]}}`))
+		_, _ = w.Write([]byte(`{"code":"OK","data":{"success":true,"app_key":"app_test_1","action":"login","verified_at":1,"challenge_kind":"slider","risk_level":"low","risk_reasons":["` + botguard.ReasonExactIPChanged + `"]}}`))
 	}))
 	t.Cleanup(srv.Close)
 	c, err := botguard.New(srv.URL, "key_test_1", "secret", botguard.WithAppKey("app_test_1"))

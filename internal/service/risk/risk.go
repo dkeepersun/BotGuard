@@ -72,8 +72,9 @@ type Facts struct {
 	HeaderUA       string
 	Origin         string
 	Fallback       bool
-	// Trusted-proxy TLS fingerprint (e.g. JA4) and browser request headers.
+	// Trusted-proxy TLS fingerprint (e.g. JA4), ASN network class, and browser request headers.
 	TLSFingerprint  string
+	ASNClass        string
 	SecCHUA         string
 	SecCHUAPlatform string
 	SecCHUAMobile   string
@@ -154,6 +155,9 @@ const (
 	// ReasonTLSUAMismatch: a trusted proxy's TLS/JA4 fingerprint shows a
 	// non-browser TLS stack while User-Agent claims a browser.
 	ReasonTLSUAMismatch = "TLS_UA_MISMATCH"
+	// ReasonIDCNetwork: a trusted proxy classified the caller's ASN as a
+	// hosting, cloud, or datacenter network (X-BG-ASN-Class).
+	ReasonIDCNetwork = "IDC_NETWORK"
 	// ReasonVerifyIPChanged: verify's optional client_ip belongs to a
 	// different network prefix than the solver's IP (informational).
 	ReasonVerifyIPChanged = "VERIFY_IP_CHANGED"
@@ -221,6 +225,7 @@ var Weights = map[string]int{
 	ReasonUntrustedEvent:      50,
 	ReasonWorkerMismatch:      45,
 	ReasonTLSUAMismatch:       45,
+	ReasonIDCNetwork:          25,
 	ReasonNoSignals:           40,
 	ReasonClientHintsMismatch: 35,
 	ReasonUAHeaderMismatch:    30,
@@ -336,6 +341,7 @@ func Assess(s *Signals, f Facts) Assessment {
 	}
 	hit(clientHintsMismatch(f), ReasonClientHintsMismatch)
 	hit(tlsUAMismatch(f), ReasonTLSUAMismatch)
+	hit(idcNetwork(f), ReasonIDCNetwork)
 	if f.RecentFailures > 0 {
 		hits = append(hits, ReasonIPRecentFailures)
 		extra += min(failureCap, f.RecentFailures*failureWeight)
@@ -367,6 +373,9 @@ func HeaderMismatches(s *Signals, f Facts) []string {
 	}
 	if tlsUAMismatch(f) {
 		out = append(out, ReasonTLSUAMismatch)
+	}
+	if idcNetwork(f) {
+		out = append(out, ReasonIDCNetwork)
 	}
 	if s != nil {
 		ua := CleanUA(s.UserAgent)
@@ -598,4 +607,20 @@ func tlsUAMismatch(f Facts) bool {
 	exts, _ := strconv.Atoi(fp[6:8])
 	alpn := fp[8:10]
 	return alpn == "00" || ciphers < 5 || exts < 5 || tlsVer == "10" || tlsVer == "11" || (sni == 'i' && isDomainOrigin(f.Origin))
+}
+
+func idcNetwork(f Facts) bool {
+	cls := strings.TrimSpace(f.ASNClass)
+	if cls == "" {
+		return false
+	}
+	for _, tok := range strings.FieldsFunc(strings.ToLower(cls), func(r rune) bool {
+		return r == ',' || r == ';' || r == ':' || r == '=' || r == ' ' || r == '\t' || r == '/' || r == '|'
+	}) {
+		switch tok {
+		case "idc", "hosting", "datacenter", "data_center", "data-center", "cloud", "vps", "colocation":
+			return true
+		}
+	}
+	return false
 }

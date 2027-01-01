@@ -92,7 +92,7 @@ $result->challengeKind;  // invisible / slider / click_text / click_shape / fall
 $result->riskLevel;      // low / medium / high
 $result->riskReasons;    // 例如 ['NO_SIGNALS', 'WORKER_MISMATCH', 'CLIENT_HINTS_MISMATCH', 'TLS_UA_MISMATCH', 'UNSEALED_SIGNALS', 'VERIFY_IP_CHANGED']
 $result->origin;         // 签发 token 的页面来源，如 https://shop.example.com；应用允许来源用了通配或 * 时，在这里核对自己的域名
-$result->ipChanged();    // passed() 且 riskReasons 含 VERIFY_IP_CHANGED 或 IP_CHANGED 时为 true
+$result->ipChanged();    // passed() 且 riskReasons 含 VERIFY_IP_CHANGED、EXACT_IP_CHANGED 或 IP_CHANGED 时为 true
 
 if ($result->passed() && $result->stepUp() !== null) {
     // 必须再验一次，例如短信验证码，验过才放行

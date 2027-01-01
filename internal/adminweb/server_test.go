@@ -631,6 +631,7 @@ func TestReasonTextLabels(t *testing.T) {
 		"CANVAS_NO_WEBDRIVER":    "Canvas 被改写但无 WebDriver",
 		"CLIENT_HINTS_MISMATCH":  "请求头特征矛盾",
 		"TLS_UA_MISMATCH":        "TLS 指纹与浏览器不符",
+		"IDC_NETWORK":            "机房 / 云服务器网络",
 		"UNSEALED_SIGNALS":       "信号未封装",
 		"VERIFY_IP_CHANGED":      "核验网段变化",
 		"IP_ALLOWLISTED":         "IP 白名单放行",

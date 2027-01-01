@@ -160,8 +160,9 @@ type IssueInput struct {
 	Signals       *risk.Signals
 	SignalsSealed string
 	Fallback      bool
-	// Trusted-proxy TLS fingerprint and browser Client Hints / Fetch headers.
+	// Trusted-proxy TLS fingerprint, ASN class, and browser Client Hints / Fetch headers.
 	TLSFingerprint  string
+	ASNClass        string
 	SecCHUA         string
 	SecCHUAPlatform string
 	SecCHUAMobile   string
@@ -658,6 +659,7 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 			Origin:               origin,
 			Fallback:             in.Fallback && policy.Mode != domain.ModeInvisible,
 			TLSFingerprint:       in.TLSFingerprint,
+			ASNClass:             in.ASNClass,
 			SecCHUA:              in.SecCHUA,
 			SecCHUAPlatform:      in.SecCHUAPlatform,
 			SecCHUAMobile:        in.SecCHUAMobile,
@@ -717,6 +719,7 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 			Origin:               origin,
 			Fallback:             in.Fallback && policy.Mode != domain.ModeInvisible,
 			TLSFingerprint:       in.TLSFingerprint,
+			ASNClass:             in.ASNClass,
 			SecCHUA:              in.SecCHUA,
 			SecCHUAPlatform:      in.SecCHUAPlatform,
 			SecCHUAMobile:        in.SecCHUAMobile,
@@ -941,6 +944,7 @@ type SolveInput struct {
 	// HeaderUA is the request's User-Agent header, for split-session checks and events.
 	HeaderUA        string
 	TLSFingerprint  string
+	ASNClass        string
 	SecCHUA         string
 	SecCHUAPlatform string
 	SecCHUAMobile   string
@@ -1327,6 +1331,7 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		HeaderUA:        risk.CleanUA(in.HeaderUA),
 		Origin:          origin,
 		TLSFingerprint:  in.TLSFingerprint,
+		ASNClass:        in.ASNClass,
 		SecCHUA:         in.SecCHUA,
 		SecCHUAPlatform: in.SecCHUAPlatform,
 		SecCHUAMobile:   in.SecCHUAMobile,

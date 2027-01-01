@@ -10,6 +10,7 @@ import {
   Client,
   MIN_TIMEOUT_MS,
   ProtocolError,
+  REASON_EXACT_IP_CHANGED,
   REASON_INTENT_MISMATCH,
   REASON_IP_CHANGED,
   REASON_ORIGIN_NOT_ALLOWED,
@@ -798,7 +799,9 @@ test('createGuard step-up, allowedOrigins, clientIpFrom normalization, and rejec
     assert.equal(seenBody.client_ip, want, `raw IP ${JSON.stringify(raw)}`);
   }
 
-  for (const ipReason of [REASON_IP_CHANGED, REASON_VERIFY_IP_CHANGED]) {
+  assert.equal(REASON_EXACT_IP_CHANGED, 'EXACT_IP_CHANGED');
+  assert.equal(VerifyResult.EXACT_IP_CHANGED, 'EXACT_IP_CHANGED');
+  for (const ipReason of [REASON_IP_CHANGED, REASON_EXACT_IP_CHANGED, REASON_VERIFY_IP_CHANGED]) {
     const gw = await startGateway(t, (_n, b) => ({
       status: 200,
       body: passEnvelope(b, { risk_reasons: [ipReason] }),
