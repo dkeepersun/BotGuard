@@ -32,7 +32,7 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 3. 每个应用允许来源 `http://localhost:8080` 和 `http://127.0.0.1:8080`，配置 **18 个 action**（常规 SHA-256 PoW 均为 8 道子题、每题约 3000 次哈希）：
    - `login` 为 `adaptive`（开启全部 **16 种交互题型**）；
    - `register`、`comment`、`share`、`orbit`、`post`、`checkin`、`coupon`、`ribbon`、`invite`、`pay`、`booking`、`redeem`、`vote`、`topology`、`radar`、`scene3d` 为 `interactive`，分别固定出滑块、旋转对齐（无接缝三维重力地标）、推理拼图（物理切缝+独立曝光）、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、九宫格计数、空间推理、格式塔与拓扑选格、动态随机点选、三维空间推理；
-   - `transfer` 开启了 **L4 堡垒模式**（`-security fortress -durable-consume -reject-exact-ip-change`）：第 1 轮先出运动学拖动题（如曲线轨道滑块），通过后服务端返回 `step_up: true` 原地无缝追问第 2 轮异构高认知视觉/动态题；
+   - `transfer` 开启了 **L4 堡垒模式**（`-security-level fortress -durable-consume -reject-exact-ip`）：第 1 轮先出运动学拖动题（如曲线轨道滑块），通过后服务端返回 `step_up: true` 原地无缝追问第 2 轮异构高认知视觉/动态题；
    - 其中高价值操作 `redeem`（兑换）额外开启了 `-require-intent -durable-consume`：前端必须携带服务端离线预签发的 `bgi1` 业务意图票据才能请求 `/v1/challenges`（缺失返回 `403 INTENT_REQUIRED`），且核验通过的 token 除写入 Redis 外还会同步落库到 MySQL `botguard_consumed_token` 防双花持久化账本，即使 Redis 主从切换或故障丢失数据也能阻止双花并保持同 `request_id` 幂等重放；
    - `gateway.yaml` 同时开启了演示参数的高风险内存困难工作量证明 `Challenge.Argon2id`（`1024 KiB × 2 轮`、4 道子题、难度 4，并发上限 4、内存上限 64 MB），进入高风险档时约 50–100 ms 即可在浏览器或服务端看到 `argon2id-target-v1` 的签发与校验；
    - 已有演示数据在每次启动时也会同步这些 action 配置（配置没变时不会产生新的策略版本和审计记录）；
@@ -60,7 +60,7 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 - **提现（格式塔与拓扑选格 `gestalt`）**：在 2×4 网格中辨认 Kanizsa 错觉轮廓或三维互相套连（Hopf 链环）的绳圈并点击确认。
 - **秒杀（动态随机点选 `motion`）**：8 帧 15fps 随机点运动图（RDK），单帧画面全为同分布噪声，必须通过连续帧的相干运动看出目标并点击。
 - **鉴定（三维空间推理 `spatial_3d`）**：纯 Go 光线投射渲染三维立体桌面，按重力支撑、圆锥尖端指向或前后景深依次点击。
-- **转账（L4 堡垒双轮异构 `transfer`）**：开启 `-security fortress -durable-consume -reject-exact-ip-change`，第 1 轮运动学验证通过后原地进入第 2 轮异构高认知题，两轮全部通过才签发一次性 token。
+- **转账（L4 堡垒双轮异构 `transfer`）**：开启 `-security-level fortress -durable-consume -reject-exact-ip`，第 1 轮运动学验证通过后原地进入第 2 轮异构高认知题，两轮全部通过才签发一次性 token。
 
 面板下方的「无法完成验证？」是无障碍备用路径。
 

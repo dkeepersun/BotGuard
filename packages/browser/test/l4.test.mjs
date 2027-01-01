@@ -156,3 +156,30 @@ test('sealSignals v2 binds timestamp and challengeId, and yieldToMain resolves c
 
   await yieldToMain();
 });
+
+test('cancelled first tap never serializes sparse null hole into dwell_ms', async () => {
+  gateway.challenge = () => ({
+    kind: 'trace_end',
+    challenge_id: 'c_te',
+    challenge: 'sig_te',
+    algorithm: 'sha256-target-v1',
+    params: { puzzles: 1, target: 'f'.repeat(64) },
+    expires_at: Math.floor(Date.now() / 1000) + 120,
+    click: { width: 320, height: 200, image: 'data:,', prompt: '依次点击丝带终点', targets: 2 },
+  });
+  const el = widget();
+  const pending = el.verify();
+  await flush();
+
+  const stage = $(el, '.cstage');
+  const t0 = performance.now();
+  pointer(stage, 'pointerdown', 298, 62, t0 + 900, 1);
+  pointer(stage, 'pointercancel', 298, 62, t0 + 950, 1);
+  pointer(stage, 'pointerdown', 298, 138, t0 + 1650, 2);
+  pointer(stage, 'pointerup', 298, 138, t0 + 1735, 2);
+  tick(300);
+  await solveAll();
+  await pending;
+
+  assert.equal(solutions()[0].body.answer.dwell_ms, undefined, 'sparse dwell_ms must be omitted rather than sending [null, 85]');
+});

@@ -33,7 +33,7 @@ set_modes() {
   botguard-ctl action set -app "$1" -action topology -mode interactive -kinds gestalt -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action radar -mode interactive -kinds motion -puzzles 8 -difficulty 3000 >/dev/null
   botguard-ctl action set -app "$1" -action scene3d -mode interactive -kinds spatial_3d -puzzles 8 -difficulty 3000 >/dev/null
-  botguard-ctl action set -app "$1" -action transfer -mode interactive -security fortress -kinds slider_orbit,trace_end,gestalt,motion,spatial_3d -durable-consume -reject-exact-ip-change -puzzles 8 -difficulty 3000 >/dev/null
+  botguard-ctl action set -app "$1" -action transfer -mode interactive -security-level fortress -kinds slider_orbit,trace_end,gestalt,motion,spatial_3d -durable-consume -reject-exact-ip -puzzles 8 -difficulty 3000 >/dev/null
 }
 
 # The console's first owner. For this local demo its password is a fixed,

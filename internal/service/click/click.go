@@ -388,9 +388,18 @@ func AgentReasoningPause(clicks [][3]float64, movesBetween []int, path [][3]floa
 		return false
 	}
 
+	// Touchscreens never emit hover pointermove events before the first tap,
+	// so two sequential taps after reading a 2-target prompt carry no pre-tap
+	// hover-silence or cadence-uniformity distinction from a human reader.
+	if input == "touch" && len(clicks) < 3 {
+		return false
+	}
+
 	// 1. Verify pre-action dead silence during cloud VLM inference.
 	deadSilence := false
-	if !math.IsNaN(firstMoveMs) && !math.IsInf(firstMoveMs, 0) && firstMoveMs >= 1400 && t0-firstMoveMs <= 160 {
+	if input == "touch" {
+		deadSilence = true
+	} else if !math.IsNaN(firstMoveMs) && !math.IsInf(firstMoveMs, 0) && firstMoveMs >= 1400 && t0-firstMoveMs <= 160 {
 		deadSilence = true
 	} else if input == "mouse" || input == "pen" {
 		noEarlyMoves := len(movesBetween) > 0 && movesBetween[0] <= 1
@@ -417,8 +426,16 @@ func AgentReasoningPause(clicks [][3]float64, movesBetween []int, path [][3]floa
 	}
 	avgDist := totalDist / float64(len(clicks)-1)
 
+	if input == "touch" {
+		return (maxGap-minGap < 30 && maxGap < 480 && avgDist > 55) ||
+			(maxGap < 230 && avgDist > 75)
+	}
+
 	// Rapid ballistic burst right after 1.5–15 s silence across non-trivial target spans.
-	if maxGap < 320 && avgDist > 55 {
+	if len(clicks) >= 3 && maxGap < 290 && avgDist > 60 {
+		return true
+	}
+	if len(clicks) == 2 && maxGap < 205 && avgDist > 90 {
 		return true
 	}
 	// Uniformly paced multi-click execution (>= 3 clicks, gap spread < 35 ms).

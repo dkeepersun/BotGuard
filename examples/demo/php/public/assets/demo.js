@@ -187,7 +187,7 @@ const HINTS = {
   topology: '提现固定出格式塔与拓扑选格（gestalt）：在 2×4 网格中辨认 Kanizsa 错觉轮廓或三维互相套连（Hopf 链环）的绳圈并点击确认。',
   radar: '秒杀固定出动态随机点选（motion）：单帧画面全为同分布随机斑点噪声，只有通过 15fps 连续帧的相干运动（顺/逆时针旋转、扩张脉冲等）才能看出目标并点击。',
   scene3d: '鉴定固定出三维空间推理（spatial_3d）：纯服务端光线投射渲染立体几何桌面，按重力支撑关系、圆锥尖端指向或景深前后顺序依次点击。',
-  transfer: '转账开启 L4 堡垒模式（-security fortress -reject-exact-ip-change -durable-consume）：第 1 轮先考核运动学轨迹（如曲线轨道滑块），通过后服务端返回 step_up: true 原地无缝追问第 2 轮异构高认知视觉/动态题，两轮均通过才签发一次性 token。',
+  transfer: '转账开启 L4 堡垒模式（-security-level fortress -reject-exact-ip -durable-consume）：第 1 轮先考核运动学轨迹（如曲线轨道滑块），通过后服务端返回 step_up: true 原地无缝追问第 2 轮异构高认知视觉/动态题，两轮均通过才签发一次性 token。',
 };
 const voucherField = document.getElementById('voucher-field');
 const voucherInput = document.getElementById('voucher-input');

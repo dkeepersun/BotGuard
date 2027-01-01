@@ -353,7 +353,7 @@
       ['spatial', '空间推理'], ['gestalt', '格式塔与拓扑选格'], ['motion', '动态随机点选'], ['spatial_3d', '三维空间推理']];
     const showAnswer = $('#pv-answer');
     const hasContentVis = 'contentVisibility' in document.documentElement.style;
-    pv.innerHTML = kinds.map(([k, n]) => `<div class="card pv-card"><div class="card-head"><h2>${n}<span class="hint mono">${k}</span></h2>
+    pv.innerHTML = kinds.map(([k, n], idx) => `<div class="card${idx >= 4 ? ' pv-card' : ''}"><div class="card-head"><h2>${n}<span class="hint mono">${k}</span></h2>
       <button class="btn sm" data-regen="${k}">换一张</button></div><div class="card-body" id="pv-${k}"><div class="empty">生成中…</div></div></div>`).join('');
     const load = async (kind) => {
       const box = $('#pv-' + kind);
@@ -380,7 +380,7 @@
       } else if (d.orbit) {
         const s = d.orbit;
         stage.style.aspectRatio = `${s.width} / ${s.height}`;
-        stage.innerHTML = `<img class="bg" src="${s.background}" alt=""><img class="piece" src="${s.piece}" alt="" style="width:${(s.piece_size / s.width) * 100}%;transform-origin:50% 50%;transition:left .35s ease,top .35s ease,transform .35s ease">`;
+        stage.innerHTML = `<img class="bg" src="${s.background}" alt=""><img class="piece" src="${s.piece}" alt="" style="width:${(s.piece_size / s.width) * 100}%;aspect-ratio:1;transform-origin:50% 50%;transition:left .35s ease,top .35s ease,transform .35s ease">`;
         const piece = $('.piece', stage);
         const range = document.createElement('input');
         range.type = 'range'; range.className = 'range'; range.min = 0; range.max = s.track; range.step = '0.5'; range.value = 0;

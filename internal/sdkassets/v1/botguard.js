@@ -484,6 +484,20 @@ function cssLength(v) {
   return /^\d+(\.\d+)?$/.test(v) ? `${v}px` : v;
 }
 
+function completeDwells(dwells, count) {
+  if (!Array.isArray(dwells) || dwells.length !== count || count === 0) return false;
+  for (let i = 0; i < count; i++) {
+    if (typeof dwells[i] !== 'number' || !Number.isFinite(dwells[i])) return false;
+  }
+  return true;
+}
+
+function firstMoveDelta(e, shownAt) {
+  if (!e || typeof e.timeStamp !== 'number') return null;
+  const dt = e.timeStamp - shownAt;
+  return dt > 0 && dt < 300_000 ? round1(dt) : null;
+}
+
 // Kind lists: "slider, rotate" (or "*"); a ladder is tiers separated by ";",
 // "invisible; slider, rotate; spatial". Empty entries drop out.
 const kindList = (s) => String(s || '').split(/[\s,]+/).filter(Boolean);
@@ -973,6 +987,7 @@ export class BotGuardWidget extends ElementBase {
       let totalAttempts = 0;
       let totalSolveMs = 0;
       let finalUIKind = 'none';
+      let hadInteractive = false;
       let sol = null;
 
       for (let stepIdx = 0; stepIdx < 2; stepIdx++) {
@@ -1000,7 +1015,8 @@ export class BotGuardWidget extends ElementBase {
         }
         let answer;
         let drag = {};
-        const stepNote = stepIdx > 0 ? this.#t('stepUpNotice') : '';
+        const stepNote = stepIdx > 0 && hadInteractive ? this.#t('stepUpNotice') : '';
+        if (interactive) hadInteractive = true;
         if (slider) {
           const renderData = uiKind === 'rotate' ? ch.rotate : uiKind === 'orbit' ? ch.orbit : ch.slider;
           const result = await this.#puzzle(round, uiKind, renderData, stepNote);
@@ -1202,9 +1218,7 @@ export class BotGuardWidget extends ElementBase {
       let untrusted = false;
       const clamp = (v) => Math.max(0, Math.min(maxX, v));
       const noteFirst = (e) => {
-        if (firstMoveAt === null && e && typeof e.timeStamp === 'number' && e.timeStamp > shownAt) {
-          firstMoveAt = round1(e.timeStamp - shownAt);
-        }
+        if (firstMoveAt === null) firstMoveAt = firstMoveDelta(e, shownAt);
       };
       const place = () => {
         handle.style.left = `${x * scale}px`;
@@ -1407,10 +1421,9 @@ export class BotGuardWidget extends ElementBase {
       let done = false;
       const path = clickPathTracker(stage, c.width, c.height, shownAt);
       const noteFirst = (e) => {
-        if (firstMoveAt === null && e && typeof e.timeStamp === 'number' && e.timeStamp > shownAt) {
-          firstMoveAt = round1(e.timeStamp - shownAt);
-        }
+        if (firstMoveAt === null) firstMoveAt = firstMoveDelta(e, shownAt);
       };
+      const preMove = (e) => noteFirst(e);
       const reset = () => {
         clicks = [];
         movesBetween = [];
@@ -1434,6 +1447,7 @@ export class BotGuardWidget extends ElementBase {
         const scale = rect.width / c.width;
         if (!(scale > 0)) return;
         e.preventDefault();
+        try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
         untrusted ||= !e.isTrusted;
         pointerType ||= e.pointerType || 'mouse';
         const x = (e.clientX - rect.left) / scale;
@@ -1453,7 +1467,7 @@ export class BotGuardWidget extends ElementBase {
           // Let the last mark show before the panel turns into "checking".
           round.after(250, () => {
             cleanup();
-            const dwellField = dwells.length === clicks.length && dwells.every((d) => typeof d === 'number') ? { dwell_ms: dwells } : {};
+            const dwellField = completeDwells(dwells, clicks.length) ? { dwell_ms: dwells } : {};
             const firstField = firstMoveAt !== null && firstMoveAt > 0 ? { first_move_ms: firstMoveAt } : {};
             resolve({
               answer: { clicks, moves_between: movesBetween, path: path.points(), ...dwellField, ...firstField },
@@ -1468,16 +1482,25 @@ export class BotGuardWidget extends ElementBase {
         dwells[activePress.idx] = round1(Math.max(0, e.timeStamp - activePress.t0));
         activePress = null;
       };
+      const cancelPress = (e) => {
+        if (activePress && (e.pointerId === undefined || activePress.id === undefined || e.pointerId === activePress.id)) {
+          activePress = null;
+        }
+      };
       const cleanup = () => {
         stopAnim();
+        this.#panel.removeEventListener('pointermove', preMove);
         stage.removeEventListener('pointermove', move);
         stage.removeEventListener('pointerdown', down);
         stage.removeEventListener('pointerup', up);
+        stage.removeEventListener('pointercancel', cancelPress);
         clear.removeEventListener('click', reset);
       };
+      this.#panel.addEventListener('pointermove', preMove);
       stage.addEventListener('pointermove', move);
       stage.addEventListener('pointerdown', down);
       stage.addEventListener('pointerup', up);
+      stage.addEventListener('pointercancel', cancelPress);
       clear.addEventListener('click', reset);
       round.defer(() => {
         cleanup();
@@ -1635,10 +1658,9 @@ export class BotGuardWidget extends ElementBase {
       const path = clickPathTracker(stage, g.width, g.height, shownAt);
       const selected = () => cells.filter((el) => el.classList.contains('on')).length;
       const noteFirst = (e) => {
-        if (firstMoveAt === null && e && typeof e.timeStamp === 'number' && e.timeStamp > shownAt) {
-          firstMoveAt = round1(e.timeStamp - shownAt);
-        }
+        if (firstMoveAt === null) firstMoveAt = firstMoveDelta(e, shownAt);
       };
+      const preMove = (e) => noteFirst(e);
       const reset = () => {
         clicks = [];
         movesBetween = [];
@@ -1664,6 +1686,7 @@ export class BotGuardWidget extends ElementBase {
         const x = (e.clientX - rect.left) / scale, y = (e.clientY - rect.top) / scale;
         if (!(x >= 0 && y >= 0 && x < g.width && y < g.height)) return;
         e.preventDefault();
+        try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
         untrusted ||= !e.isTrusted;
         pointerType ||= e.pointerType || 'mouse';
         clicks.push([round1(e.timeStamp - shownAt), round1(x), round1(y)]);
@@ -1680,10 +1703,15 @@ export class BotGuardWidget extends ElementBase {
         dwells[activePress.idx] = round1(Math.max(0, e.timeStamp - activePress.t0));
         activePress = null;
       };
+      const cancelPress = (e) => {
+        if (activePress && (e.pointerId === undefined || activePress.id === undefined || e.pointerId === activePress.id)) {
+          activePress = null;
+        }
+      };
       const submit = () => {
         if (!selected()) return;
         cleanup();
-        const dwellField = dwells.length === clicks.length && dwells.every((d) => typeof d === 'number') ? { dwell_ms: dwells } : {};
+        const dwellField = completeDwells(dwells, clicks.length) ? { dwell_ms: dwells } : {};
         const firstField = firstMoveAt !== null && firstMoveAt > 0 ? { first_move_ms: firstMoveAt } : {};
         resolve({
           answer: { clicks, moves_between: movesBetween, path: path.points(), ...dwellField, ...firstField },
@@ -1691,16 +1719,20 @@ export class BotGuardWidget extends ElementBase {
         });
       };
       const cleanup = () => {
+        this.#panel.removeEventListener('pointermove', preMove);
         stage.removeEventListener('pointermove', move);
         stage.removeEventListener('pointerdown', down);
         stage.removeEventListener('pointerup', up);
+        stage.removeEventListener('pointercancel', cancelPress);
         clear.removeEventListener('click', reset);
         confirm.removeEventListener('click', submit);
         confirm.disabled = true;
       };
+      this.#panel.addEventListener('pointermove', preMove);
       stage.addEventListener('pointermove', move);
       stage.addEventListener('pointerdown', down);
       stage.addEventListener('pointerup', up);
+      stage.addEventListener('pointercancel', cancelPress);
       clear.addEventListener('click', reset);
       confirm.addEventListener('click', submit);
       round.defer(() => {
@@ -1797,9 +1829,7 @@ export class BotGuardWidget extends ElementBase {
         drag = null;
       };
       const noteFirst = (e) => {
-        if (firstMoveAt === null && e && typeof e.timeStamp === 'number' && e.timeStamp > shownAt) {
-          firstMoveAt = round1(e.timeStamp - shownAt);
-        }
+        if (firstMoveAt === null) firstMoveAt = firstMoveDelta(e, shownAt);
       };
       const down = (e) => {
         if (drag || e.button > 0 || e.isPrimary === false) return;
@@ -1853,12 +1883,15 @@ export class BotGuardWidget extends ElementBase {
         settle();
         msg.textContent = this.#t('jigsawBroken');
       };
+      const preMove = (e) => noteFirst(e);
       const cleanup = () => {
+        this.#panel.removeEventListener('pointermove', preMove);
         stage.removeEventListener('pointerdown', down);
         stage.removeEventListener('pointermove', move);
         stage.removeEventListener('pointerup', up);
         stage.removeEventListener('pointercancel', cancel);
       };
+      this.#panel.addEventListener('pointermove', preMove);
       stage.addEventListener('pointerdown', down);
       stage.addEventListener('pointermove', move);
       stage.addEventListener('pointerup', up);

@@ -210,4 +210,21 @@ func TestStrictTouchAndKinematics(t *testing.T) {
 	if !AgentReasoningPause(agentClicks, []int{0, 2, 2}, nil, 4180, "mouse") {
 		t.Error("cloud VLM GUI agent pause + rapid burst not flagged AgentReasoningPause")
 	}
+	// Mobile touch human reading a 2-target prompt (zero hover moves before first tap)
+	// then tapping two targets 260ms apart must NOT false-trigger AgentReasoningPause.
+	mobileTwoTap := [][3]float64{{2400, 50, 50}, {2660, 175, 115}}
+	if AgentReasoningPause(mobileTwoTap, nil, nil, 2400, "touch") {
+		t.Error("normal 2-tap mobile touch user after reading prompt false-flagged AgentReasoningPause")
+	}
+	// Desktop human reading a 2-target prompt with resting mouse then moving naturally
+	// (18 pointermove events over 280ms) must NOT false-trigger AgentReasoningPause.
+	desktopTwoClick := [][3]float64{{2800, 50, 50}, {3080, 175, 115}}
+	if AgentReasoningPause(desktopTwoClick, []int{0, 18}, nil, 2750, "mouse") {
+		t.Error("normal 2-click desktop reader with natural inter-click path false-flagged AgentReasoningPause")
+	}
+	// Touch GUI agent with 3 uniformly paced taps after 3.6s inference pause IS flagged.
+	touchAgent := [][3]float64{{3600, 45, 45}, {3850, 195, 120}, {4105, 85, 165}}
+	if !AgentReasoningPause(touchAgent, nil, nil, 3600, "touch") {
+		t.Error("3-tap uniform cadence touch agent not flagged AgentReasoningPause")
+	}
 }

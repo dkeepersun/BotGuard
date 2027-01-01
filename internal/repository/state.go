@@ -72,7 +72,6 @@ for i = 10, #ARGV do
   if matches(ARGV[i], t[2]) then allowed = true break end
 end
 if not allowed then return finish('ORIGIN_NOT_ALLOWED') end
-redis.call('HSET', KEYS[2], 'consumed', '1')
 local reasons = t[7] or ''
 local tprefix = t[8] or ''
 local tbucket = t[10] or ''
@@ -88,6 +87,7 @@ if ARGV[9] == '1' then
     return finish('VERIFY_IP_CHANGED')
   end
 end
+redis.call('HSET', KEYS[2], 'consumed', '1')
 if ARGV[6] ~= '' and tprefix ~= '' and tprefix ~= 'unknown' and ARGV[6] ~= tprefix then
   if reasons == '' then
     reasons = 'VERIFY_IP_CHANGED'
@@ -208,6 +208,15 @@ redis.call('EXPIRE', KEYS[1], ARGV[1])
 return n
 `
 
+const grindDecrScript = `
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+if not cur or cur <= 1 then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+return redis.call('DECR', KEYS[1])
+`
+
 func grindKey(appID int64, ipBucket string) string {
 	return fmt.Sprintf("bg:{%d}:grind:%s", appID, ipBucket)
 }
@@ -238,6 +247,14 @@ func (s *State) IncrGrinding(ctx context.Context, appID int64, ipBucket string, 
 // ClearGrinding resets the uncompleted interactive challenge counter upon a valid solve.
 func (s *State) ClearGrinding(ctx context.Context, appID int64, ipBucket string) error {
 	_, err := s.rds.DelCtx(ctx, grindKey(appID, ipBucket))
+	return err
+}
+
+// DecrGrinding cancels one issued interactive challenge's grinding increment
+// once that challenge has been genuinely attempted (PoW verified), without
+// erasing prior abandoned-challenge debt.
+func (s *State) DecrGrinding(ctx context.Context, appID int64, ipBucket string) error {
+	_, err := s.rds.EvalCtx(ctx, grindDecrScript, []string{grindKey(appID, ipBucket)})
 	return err
 }
 

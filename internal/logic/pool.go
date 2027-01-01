@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dkeepersun/BotGuard/internal/domain"
@@ -48,8 +49,9 @@ type puzzlePool struct {
 	builtin map[string]map[string]chan any
 	need    chan struct{}
 
-	mu        sync.Mutex
-	appShards []*appPoolShard
+	mu            sync.Mutex
+	appShards     []*appPoolShard
+	appShardCount atomic.Int32
 }
 
 // StartPuzzlePool fills a multi-background sharded pool with the given number
@@ -118,6 +120,14 @@ func (p *puzzlePool) takeForApp(app *domain.App, kind string, resolveSrc func() 
 		return nil, false
 	}
 	if shard := app.Background.BuiltinShard(); shard != "" {
+		if p.appShardCount.Load() > 0 {
+			p.mu.Lock()
+			p.appShards = slices.DeleteFunc(p.appShards, func(s *appPoolShard) bool {
+				return s.key.appID == app.ID
+			})
+			p.appShardCount.Store(int32(len(p.appShards)))
+			p.mu.Unlock()
+		}
 		return p.takeBuiltin(shard, kind)
 	}
 	key := appShardKey{
@@ -132,6 +142,7 @@ func (p *puzzlePool) takeForApp(app *domain.App, kind string, resolveSrc func() 
 	p.appShards = slices.DeleteFunc(p.appShards, func(s *appPoolShard) bool {
 		return s.key.appID == app.ID && s.key != key
 	})
+	p.appShardCount.Store(int32(len(p.appShards)))
 	var entry *appPoolShard
 	for i, s := range p.appShards {
 		if s.key == key {
@@ -175,6 +186,7 @@ func (p *puzzlePool) takeForApp(app *domain.App, kind string, resolveSrc func() 
 			p.appShards = p.appShards[:maxAppPoolShards-1]
 		}
 		p.appShards = append([]*appPoolShard{entry}, p.appShards...)
+		p.appShardCount.Store(int32(len(p.appShards)))
 	}
 	if _, ok := entry.queues[kind]; !ok {
 		entry.queues[kind] = make(chan any, shardCap)

@@ -111,27 +111,21 @@ func newSpeckleTex(r *rand.Rand, w, h int, palette [6][3]uint8) speckleTex {
 }
 
 func (t speckleTex) sample(fx, fy float64) (uint8, uint8, uint8) {
-	wf, hf := float64(t.w), float64(t.h)
-	fx = math.Mod(fx, wf)
-	if fx < 0 {
-		fx += wf
-	}
-	fy = math.Mod(fy, hf)
-	if fy < 0 {
-		fy += hf
-	}
-	x0, y0 := int(fx), int(fy)
-	x1, y1 := (x0+1)%t.w, (y0+1)%t.h
-	tx, ty := fx-float64(x0), fy-float64(y0)
-	i00, i10 := (y0*t.w+x0)*3, (y0*t.w+x1)*3
-	i01, i11 := (y1*t.w+x0)*3, (y1*t.w+x1)*3
-	var rgb [3]uint8
-	for c := range 3 {
-		v0 := float64(t.pix[i00+c])*(1-tx) + float64(t.pix[i10+c])*tx
-		v1 := float64(t.pix[i01+c])*(1-tx) + float64(t.pix[i11+c])*tx
-		rgb[c] = uint8(math.Max(0, math.Min(255, math.Round(v0*(1-ty)+v1*ty))))
-	}
-	return rgb[0], rgb[1], rgb[2]
+	// Fast 256×256 power-of-two fixed-point (24.8) bilinear sampler.
+	qx := int(math.Floor(fx * 256))
+	qy := int(math.Floor(fy * 256))
+	x0, y0 := (qx>>8)&255, (qy>>8)&255
+	x1, y1 := (x0+1)&255, (y0+1)&255
+	tx, ty := qx&255, qy&255
+	itx, ity := 256-tx, 256-ty
+	w00, w10 := itx*ity, tx*ity
+	w01, w11 := itx*ty, tx*ty
+	i00, i10 := ((y0<<8)+x0)*3, ((y0<<8)+x1)*3
+	i01, i11 := ((y1<<8)+x0)*3, ((y1<<8)+x1)*3
+	r := uint8((int(t.pix[i00])*w00 + int(t.pix[i10])*w10 + int(t.pix[i01])*w01 + int(t.pix[i11])*w11 + 32768) >> 16)
+	g := uint8((int(t.pix[i00+1])*w00 + int(t.pix[i10+1])*w10 + int(t.pix[i01+1])*w01 + int(t.pix[i11+1])*w11 + 32768) >> 16)
+	b := uint8((int(t.pix[i00+2])*w00 + int(t.pix[i10+2])*w10 + int(t.pix[i01+2])*w01 + int(t.pix[i11+2])*w11 + 32768) >> 16)
+	return r, g, b
 }
 
 func buildPalette(r *rand.Rand) [6][3]uint8 {
@@ -183,14 +177,14 @@ func placeMovers(r *rand.Rand) ([]mover, [2]int, bool) {
 			y:        cy,
 			classIdx: cls,
 			phase0:   r.IntN(Frames),
-			texOffX:  r.Float64() * Width,
-			texOffY:  r.Float64() * Height,
+			texOffX:  r.Float64() * 256,
+			texOffY:  r.Float64() * 256,
 			shapeAng: r.Float64() * 2 * math.Pi,
 		}
 	}
 	for i := range movers {
 		for j := i + 1; j < len(movers); j++ {
-			if math.Hypot(movers[i].x-movers[j].x, movers[i].y-movers[j].y) < 2*objRad+10 {
+			if math.Hypot(movers[i].x-movers[j].x, movers[i].y-movers[j].y) < 2*objRad+14 {
 				return nil, [2]int{}, false
 			}
 		}
@@ -248,23 +242,38 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 	}
 
 	pal := buildPalette(r)
-	bgTex := newSpeckleTex(r, Width, Height, pal)
-	objTex := newSpeckleTex(r, Width, Height, pal)
+	bgTex := newSpeckleTex(r, 256, 256, pal)
+	objTex := newSpeckleTex(r, 256, 256, pal)
+	// Rotate background at a non-axis-aligned oblique angle and drift it in a
+	// smooth circular orbit across the 8 frames: background and objects pass
+	// through identical bilinear filtering (zero single-frame sharpness/variance
+	// boundary) while naive frame-differencing sees motion across the whole frame.
+	bgAng := 0.36 + r.Float64()*0.84
+	cosB, sinB := math.Cos(bgAng), math.Sin(bgAng)
+	bgBaseX, bgBaseY := 64+r.Float64()*128, 64+r.Float64()*128
+	bgPhase := r.Float64() * 2 * math.Pi
+	const bgOrbitRad = 3.4
 
 	sheet := image.NewRGBA(image.Rect(0, 0, Width, Height*Frames))
 	for f := range Frames {
 		yBase := f * Height
-		// Copy static speckle background for frame f (fast row copy).
+		bgPhi := bgPhase + 2*math.Pi*float64(f)/float64(Frames)
+		ox := bgBaseX + bgOrbitRad*math.Cos(bgPhi)
+		oy := bgBaseY + bgOrbitRad*math.Sin(bgPhi)
 		for y := range Height {
 			rowOff := sheet.PixOffset(0, yBase+y)
-			srcOff := y * Width * 3
+			fy := float64(y) + 0.5
+			bx := ox - fy*sinB + 0.5*cosB
+			by := oy + fy*cosB + 0.5*sinB
 			for x := range Width {
+				cr, cg, cb := bgTex.sample(bx, by)
 				di := rowOff + x*4
-				si := srcOff + x*3
-				sheet.Pix[di] = bgTex.pix[si]
-				sheet.Pix[di+1] = bgTex.pix[si+1]
-				sheet.Pix[di+2] = bgTex.pix[si+2]
+				sheet.Pix[di] = cr
+				sheet.Pix[di+1] = cg
+				sheet.Pix[di+2] = cb
 				sheet.Pix[di+3] = 255
+				bx += cosB
+				by += sinB
 			}
 		}
 
@@ -281,7 +290,7 @@ func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
 			case 1: // counter-clockwise
 				ang -= phi
 			case 2: // breathing scale pulse
-				scale = 1.0 + 0.27*math.Sin(phi)
+				scale = 1.0 + 0.21*math.Sin(phi)
 			case 3: // vertical bounce
 				cy += 7.5 * math.Sin(phi)
 			case 4: // horizontal sway

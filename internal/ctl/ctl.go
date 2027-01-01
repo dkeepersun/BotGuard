@@ -658,8 +658,12 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 	clientKinds := fs.Bool("client-kinds", false, "")
 	requireIntent := fs.Bool("require-intent", false, "")
 	durableConsume := fs.Bool("durable-consume", false, "")
-	securityLevel := fs.String("security-level", domain.SecurityStandard, "")
-	rejectExactIP := fs.Bool("reject-exact-ip", false, "")
+	var secLevelVal string
+	var rejectExactVal bool
+	fs.StringVar(&secLevelVal, "security-level", domain.SecurityStandard, "")
+	fs.StringVar(&secLevelVal, "security", domain.SecurityStandard, "")
+	fs.BoolVar(&rejectExactVal, "reject-exact-ip", false, "")
+	fs.BoolVar(&rejectExactVal, "reject-exact-ip-change", false, "")
 	if err := parse(fs, args, "app", "action"); err != nil {
 		return err
 	}
@@ -703,10 +707,10 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 			p.RequireIntent = *requireIntent
 		case "durable-consume":
 			p.DurableConsume = *durableConsume
-		case "security-level":
-			p.SecurityLevel = strings.ToLower(strings.TrimSpace(*securityLevel))
-		case "reject-exact-ip":
-			p.RejectExactIPChange = *rejectExactIP
+		case "security-level", "security":
+			p.SecurityLevel = strings.ToLower(strings.TrimSpace(secLevelVal))
+		case "reject-exact-ip", "reject-exact-ip-change":
+			p.RejectExactIPChange = rejectExactVal
 		case "kinds":
 			p.Kinds = nil
 			for _, k := range strings.Split(*kinds, ",") {

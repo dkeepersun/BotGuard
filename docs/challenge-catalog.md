@@ -355,4 +355,4 @@ Apple M4 Pro，`go test -bench`，与改动前（main）对比：
    - **`spatial_3d`（纯服务端光线投射三维空间语义点选）**：零外部素材的解析几何三维光线投射器（球体、圆柱、立方体、圆锥、六棱柱 + 定向软阴影 + 透视网格桌面），考核三维重力支撑（“叠在某物正上方的立体”）、圆锥尖端三维指向与前景景深排序；在常规中风险随机抽题中自动避开，仅对高风险或 `fortress` 流量签发。
 3. **L4 难度总排序（16 种交互题，由易到难）**：
    `slider` < `rotate` < `jigsaw` < `slider_orbit` < `click_text` < `click_order` < `click_icon` < `trace_end` < `mirror` < `click_shape` < `clock` < `grid_count` < `spatial` < `gestalt` < `motion` < `spatial_3d`。
-   在 `tools/vlmbench -provider heuristic -kinds all -samples 20` 回归中，16 种题型整体传统视觉通过率已压降至 **`4.4%`**（`14/320`）。
+   在 `tools/vlmbench -provider heuristic -kinds all -samples 20` 回归中，16 种题型整体传统视觉通过率已压降至 **`3.4%`**（`11/320`）。

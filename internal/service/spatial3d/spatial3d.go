@@ -424,7 +424,7 @@ func makeSolid(r *rand.Rand, shape, col int, pos vec3, rad, hh float64) solid {
 		uz:       uz,
 		rad:      rad,
 		hh:       hh,
-		boundR:   math.Hypot(rad, hh) * 1.16,
+		boundR:   math.Sqrt(2*rad*rad+hh*hh) * 1.05,
 		texPhase: r.Float64() * 10,
 	}
 }
@@ -537,15 +537,13 @@ func buildScene(r *rand.Rand) ([]solid, []clause) {
 
 // Generate renders a 3D scene and asks 2 ordered 3D spatial-relation questions.
 func Generate(r *rand.Rand, _ imagegen.Source) (click.Puzzle, error) {
-	eye := vec3{0, 3.25, -4.85}
-	look := vec3{0, 0.38, 0.12}
+	eye := vec3{0, 2.85, -4.15}
+	look := vec3{0, 0.34, 0.14}
 	fwd := vNorm(vSub(look, eye))
 	right := vNorm(vCross(vec3{0, 1, 0}, fwd))
-	// Wait: in right-handed coordinates looking towards +z, cross(up, fwd) points +x!
-	// Let's verify: up=(0,1,0), fwd=(0, -0.5, 0.86) -> up×fwd = (0.86, 0, 0) = +x (screen right)!
 	up := vCross(fwd, right)
 	lightDir := vNorm(vec3{-0.48, 0.78, -0.40})
-	const focal = 1.78
+	const focal = 2.08
 
 	for range 25 {
 		solids, clauses := buildScene(r)

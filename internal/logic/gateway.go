@@ -641,12 +641,18 @@ func (g *Gateway) OpenSealedSignals(sealed, appKey, action string) (*risk.Signal
 // Redis writes) and binds challengeID in the HMAC tag on /v1/solutions so a
 // sealed payload captured on /v1/challenges or another challenge cannot be replayed.
 func (g *Gateway) OpenSealedSignalsFor(sealed, appKey, action, challengeID string) (*risk.Signals, bool) {
+	sig, _, ok := g.openSealedSignalsFor(sealed, appKey, action, challengeID)
+	return sig, ok
+}
+
+func (g *Gateway) openSealedSignalsFor(sealed, appKey, action, challengeID string) (*risk.Signals, int, bool) {
 	if len(sealed) == 0 || len(sealed) > maxSealedSignalsLen {
-		return nil, false
+		return nil, 0, false
 	}
 	parts := strings.Split(sealed, ".")
 	var (
 		ver       = parts[0]
+		verNum    int
 		bucketStr string
 		nonceB64  string
 		cipherB64 string
@@ -656,46 +662,48 @@ func (g *Gateway) OpenSealedSignalsFor(sealed, appKey, action, challengeID strin
 	nowUnix := g.now().Unix()
 	switch {
 	case ver == "v1" && len(parts) == 5:
+		verNum = 1
 		bucketStr, nonceB64, cipherB64, macB64 = parts[1], parts[2], parts[3], parts[4]
 		header = parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3]
 	case ver == "v2" && len(parts) == 6:
+		verNum = 2
 		bucketStr = parts[1]
 		ts, err := strconv.ParseInt(parts[2], 10, 64)
 		if err != nil || strconv.FormatInt(ts, 10) != parts[2] {
-			return nil, false
+			return nil, 0, false
 		}
 		skew := max(int64(5), int64(g.Settings.ClockSkew/time.Second))
 		if d := nowUnix - ts; d > 60+skew || d < -(60+skew) {
-			return nil, false
+			return nil, 0, false
 		}
 		nonceB64, cipherB64, macB64 = parts[3], parts[4], parts[5]
 		header = parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3] + "." + parts[4]
 	default:
-		return nil, false
+		return nil, 0, false
 	}
 	bucketHour, err := strconv.ParseInt(bucketStr, 10, 64)
 	if err != nil || strconv.FormatInt(bucketHour, 10) != bucketStr {
-		return nil, false
+		return nil, 0, false
 	}
 	curHour := nowUnix / 3600
 	if bucketHour < curHour-1 || bucketHour > curHour+1 {
-		return nil, false
+		return nil, 0, false
 	}
 	key, ok := g.sealKeyForHour(bucketHour)
 	if !ok {
-		return nil, false
+		return nil, 0, false
 	}
 	nonce, err := base64.RawURLEncoding.DecodeString(nonceB64)
 	if err != nil || len(nonce) != 12 {
-		return nil, false
+		return nil, 0, false
 	}
 	cipherText, err := base64.RawURLEncoding.DecodeString(cipherB64)
 	if err != nil || len(cipherText) == 0 {
-		return nil, false
+		return nil, 0, false
 	}
 	gotMAC, err := base64.RawURLEncoding.DecodeString(macB64)
 	if err != nil || len(gotMAC) != 32 {
-		return nil, false
+		return nil, 0, false
 	}
 	macH := hmac.New(sha256.New, key)
 	if ver == "v2" {
@@ -706,7 +714,7 @@ func (g *Gateway) OpenSealedSignalsFor(sealed, appKey, action, challengeID strin
 			header, len(appKey), appKey, len(action), action)
 	}
 	if !hmac.Equal(gotMAC, macH.Sum(nil)) {
-		return nil, false
+		return nil, 0, false
 	}
 	plain := make([]byte, len(cipherText))
 	var blockIn [28]byte
@@ -724,7 +732,7 @@ func (g *Gateway) OpenSealedSignalsFor(sealed, appKey, action, challengeID strin
 	}
 	var sig risk.Signals
 	if err := json.Unmarshal(plain, &sig); err != nil {
-		return nil, false
+		return nil, 0, false
 	}
-	return &sig, true
+	return &sig, verNum, true
 }

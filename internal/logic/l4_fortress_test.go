@@ -316,6 +316,17 @@ func TestExactIPBindingAndIntentRateLimiting(t *testing.T) {
 	if err != nil || vOut.Success || vOut.Reason != repositoryReasonIPChanged() {
 		t.Fatalf("expected VERIFY_IP_CHANGED on same-/24 /32 drift when RejectExactIPChange=true, got %+v %v", vOut, err)
 	}
+	// Pre-consumption VERIFY_IP_CHANGED rejection must NOT consume the token:
+	// verifying next with the true solver IP succeeds, and a subsequent retry
+	// with a fresh request_id reports TOKEN_CONSUMED.
+	vRetryOK, err := h.verifyFull(sol1.Token, "strict_pay", "r-exact-ip-1-true-ip", ip1.String(), subjHash)
+	if err != nil || !vRetryOK.Success {
+		t.Fatalf("expected token to remain unconsumed after VERIFY_IP_CHANGED rejection, got %+v %v", vRetryOK, err)
+	}
+	vAfterConsume, err := h.verifyFull(sol1.Token, "strict_pay", "r-exact-ip-1-after", ip1.String(), subjHash)
+	if err != nil || vAfterConsume.Success || vAfterConsume.Reason != "TOKEN_CONSUMED" {
+		t.Fatalf("expected TOKEN_CONSUMED after successful consume, got %+v %v", vAfterConsume, err)
+	}
 
 	// 2. Issue from ip1, Solve from ip2SameSubnet (proxy pool swap within /24), Verify from ip2SameSubnet -> ALSO rejected with VERIFY_IP_CHANGED!
 	ch2, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "strict_pay", Intent: ticket, Origin: originA, ClientIP: ip1, Signals: clean()})
@@ -499,5 +510,174 @@ func TestL4FortressAndStrictTwoRoundHeterogeneousStepUp(t *testing.T) {
 		if code(err) != "ANSWER_INVALID" {
 			t.Fatalf("round 2 with behavioral anomaly must hard-reject with ANSWER_INVALID, got %v", err)
 		}
+	}
+}
+
+func sealSignalsV1ForTest(t *testing.T, g *Gateway, sig risk.Signals, appKey, action string) string {
+	t.Helper()
+	bucketStr, keyHex := g.SignalSeal()
+	key, err := hex.DecodeString(keyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nonce [12]byte
+	_, _ = rand.Read(nonce[:])
+	cipherText := make([]byte, len(plain))
+	var blockIn [28]byte
+	copy(blockIn[:12], "bg-seal-enc\x00")
+	copy(blockIn[12:24], nonce[:])
+	for off, counter := 0, uint32(0); off < len(plain); off, counter = off+32, counter+1 {
+		binary.BigEndian.PutUint32(blockIn[24:28], counter)
+		sh := hmac.New(sha256.New, key)
+		sh.Write(blockIn[:])
+		stream := sh.Sum(nil)
+		end := min(len(plain), off+32)
+		for i := off; i < end; i++ {
+			cipherText[i] = plain[i] ^ stream[i-off]
+		}
+	}
+	header := fmt.Sprintf("v1.%s.%s.%s",
+		bucketStr,
+		base64.RawURLEncoding.EncodeToString(nonce[:]),
+		base64.RawURLEncoding.EncodeToString(cipherText))
+	mh := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(mh, "bg-seal-mac\x00%s\x00%d:%s\x00%d:%s",
+		header, len(appKey), appKey, len(action), action)
+	return header + "." + base64.RawURLEncoding.EncodeToString(mh.Sum(nil))
+}
+
+func TestSplitSessionStrippedHeadersDowngradeAndWindowsTouchFortress(t *testing.T) {
+	h := newHarness(t)
+	withPuzzle(h)
+	ctx := context.Background()
+
+	chromeUA := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
+	sig := *clean()
+	sig.UserAgent = chromeUA
+
+	// 1. Issue with User-Agent + Sec-CH-UA* + v2 seal; Solve strips User-Agent or Sec-CH-UA* or downgrades to v1 seal -> SESSION_MISMATCH!
+	for _, tc := range []struct {
+		name    string
+		solveUA string
+		solveCH string
+		useV1   bool
+	}{
+		{"empty_ua", "", `"Google Chrome";v="140"`, false},
+		{"stripped_ch", chromeUA, "", false},
+		{"downgrade_v1_seal", chromeUA, `"Google Chrome";v="140"`, true},
+	} {
+		issueSeal := sealSignalsV2ForTest(t, h.g, sig, appA, "slide", "", h.clock.Unix())
+		ch, _, err := h.g.Issue(ctx, IssueInput{
+			AppKey: appA, Action: "slide", Origin: originA, ClientIP: h.ip,
+			HeaderUA: chromeUA, SecCHUA: `"Google Chrome";v="140"`, SecCHUAPlatform: `"Windows"`, SecCHUAMobile: "?0",
+			SignalsSealed: issueSeal,
+		})
+		if err != nil {
+			t.Fatalf("%s issue: %v", tc.name, err)
+		}
+		nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
+		h.clock = h.clock.Add(2 * time.Second)
+		solveSeal := sealSignalsV2ForTest(t, h.g, sig, appA, "slide", ch.ChallengeID, h.clock.Unix())
+		if tc.useV1 {
+			solveSeal = sealSignalsV1ForTest(t, h.g, sig, appA, "slide")
+		}
+		solvePltfm := `"Windows"`
+		solveMob := "?0"
+		if tc.solveCH == "" {
+			solvePltfm, solveMob = "", ""
+		}
+		sol, _, err := h.g.Solve(ctx, SolveInput{
+			AppKey: appA, Challenge: ch.Challenge, Nonces: nonces, Origin: originA, ClientIP: h.ip,
+			HeaderUA: tc.solveUA, SecCHUA: tc.solveCH, SecCHUAPlatform: solvePltfm, SecCHUAMobile: solveMob,
+			Answer:        &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX)},
+			SignalsSealed: solveSeal,
+		})
+		if err != nil {
+			t.Fatalf("%s solve: %v", tc.name, err)
+		}
+		v, err := h.verify(sol.Token, "slide", "r-ss-"+tc.name)
+		if err != nil || !v.Success || !slices.Contains(v.RiskReasons, risk.ReasonSessionMismatch) {
+			t.Fatalf("%s expected SESSION_MISMATCH, got %+v %v", tc.name, v, err)
+		}
+	}
+
+	// 2. Legitimate Windows touchscreen user (DESKTOP_TOUCH = +20 at Issue) on a 2-round Fortress
+	// action must NOT be double-charged on Solve or permanently locked out on Round 2!
+	h.apps.apps[appA].Actions["fortress_surface"] = domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeAdaptive,
+		Kinds: []string{domain.KindSlider, domain.KindSpatial}, Puzzles: 2, Difficulty: 16,
+		SecurityLevel: domain.SecurityFortress,
+	}
+	touchSig := touch()
+	touchSig.UserAgent = chromeUA
+	r1, _, err := h.g.Issue(ctx, IssueInput{
+		AppKey: appA, Action: "fortress_surface", Origin: originA, ClientIP: h.ip,
+		HeaderUA: chromeUA, Signals: touchSig,
+	})
+	if err != nil || r1.Kind != domain.KindSlider {
+		t.Fatalf("expected fortress Round 1 kinematic drag slider, got %+v %v", r1, err)
+	}
+	ns1, _ := pow.Solve(r1.Algorithm, r1.ChallengeID, r1.Params)
+	h.clock = h.clock.Add(2 * time.Second)
+	step, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: r1.Challenge, Nonces: ns1, Origin: originA, ClientIP: h.ip,
+		HeaderUA: chromeUA, Signals: touchSig, StepUp: true,
+		Answer: &SliderAnswer{X: answerX, Trajectory: humanDrag(answerX), FirstMoveMs: 420},
+	})
+	if err != nil || !step.StepUp || step.Challenge == nil || step.Challenge.Kind != domain.KindSpatial {
+		t.Fatalf("expected Round 2 spatial step-up, got %+v %v", step, err)
+	}
+	ns2, _ := pow.Solve(step.Challenge.Algorithm, step.Challenge.ChallengeID, step.Challenge.Params)
+	h.clock = h.clock.Add(3 * time.Second)
+	r2Sol, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: step.Challenge.Challenge, Nonces: ns2, Origin: originA, ClientIP: h.ip,
+		HeaderUA: chromeUA, Signals: touchSig, StepUp: true,
+		Answer: &SliderAnswer{
+			Clicks:       [][3]float64{{1800, 62, 48}, {2550, 224, 83}, {3350, 137, 158}},
+			MovesBetween: []int{0, 0, 0},
+			DwellMs:      []float64{82, 95, 76},
+			FirstMoveMs:  1800,
+		},
+	})
+	if err != nil || r2Sol.Token == "" {
+		t.Fatalf("Windows touchscreen user must not be locked out on Fortress Round 2: %+v %v", r2Sol, err)
+	}
+	vSurf, err := h.verify(r2Sol.Token, "fortress_surface", "r-fortress-surface")
+	if err != nil || !vSurf.Success || vSurf.RiskLevel != risk.LevelLow {
+		t.Fatalf("DESKTOP_TOUCH (+20) must be charged once (low risk < 30), got %+v %v", vSurf, err)
+	}
+
+	// 3. Attempting wrong answers (with valid PoW) increments RecentFailures without falsely
+	// accusing the user of CHALLENGE_GRINDING, while prior abandoned-challenge debt is preserved!
+	grindIP := netip.MustParseAddr("198.51.100.77")
+	h.g.Settings.GrindingEscalateThreshold = 3
+	for i := 0; i < 3; i++ {
+		ch, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "slide", Origin: originA, ClientIP: grindIP, Signals: clean()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ns, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
+		h.clock = h.clock.Add(2 * time.Second)
+		_, _, err = h.g.Solve(ctx, SolveInput{
+			AppKey: appA, Challenge: ch.Challenge, Nonces: ns, Origin: originA, ClientIP: grindIP,
+			Signals: clean(), Answer: &SliderAnswer{X: 5, Trajectory: humanDrag(5)},
+		})
+		if code(err) != "ANSWER_INVALID" {
+			t.Fatalf("expected ANSWER_INVALID on wrong slider X, got %v", err)
+		}
+	}
+	chAfterTries, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "slide", Origin: originA, ClientIP: grindIP, Signals: clean()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, privTries, _ := h.g.Keys.Open(chAfterTries.Challenge)
+	var stTries sealedState
+	_ = json.Unmarshal(privTries, &stTries)
+	if slices.Contains(stTries.Reasons, risk.ReasonChallengeGrinding) {
+		t.Fatalf("genuinely attempted wrong answers must not be mislabeled CHALLENGE_GRINDING: %v", stTries.Reasons)
 	}
 }

@@ -73,6 +73,13 @@ func (c Counts) WidgetOutdated() string {
 	return formatPct(old, old+c[logic.FieldWidgetCurrent])
 }
 
+// WidgetPreL4 is the share of widget requests that came from widgets older
+// than domain.MinL4Widget (0.7.0), which cannot show L4 kinds or step_up.
+func (c Counts) WidgetPreL4() string {
+	pre := c[logic.FieldWidgetPreL4]
+	return formatPct(pre, c[logic.FieldWidgetOutdated]+c[logic.FieldWidgetCurrent])
+}
+
 // UsesNewWidget reports whether kinds include one of domain.WidgetKinds.
 func UsesNewWidget(kinds []string) bool {
 	for _, k := range kinds {

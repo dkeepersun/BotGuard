@@ -101,6 +101,14 @@ func shortEnvDigest(tag, val string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+func cleanClientHints(ua, platform, mobile string) string {
+	u, p, m := strings.TrimSpace(ua), strings.TrimSpace(platform), strings.TrimSpace(mobile)
+	if u == "" && p == "" && m == "" {
+		return ""
+	}
+	return u + "\x00" + p + "\x00" + m
+}
+
 // sealedState travels inside the signed challenge, encrypted: the browser
 // carries it back on solve but can neither read nor change it.
 type sealedState struct {
@@ -123,7 +131,9 @@ type sealedState struct {
 	ExactBucket string `json:"b,omitempty"`
 	UAHash      string `json:"u,omitempty"`
 	TLSHash     string `json:"f,omitempty"`
+	CHHash      string `json:"c,omitempty"`
 	Sealed      bool   `json:"z,omitempty"`
+	SealVer     int    `json:"v,omitempty"`
 	Round       int    `json:"d,omitempty"`
 	Lang        string `json:"m,omitempty"`
 	IssuedMs    int64  `json:"i,omitempty"`
@@ -269,14 +279,31 @@ func (g *Gateway) chooseKind(policy domain.ActionPolicy, level string, fallback 
 	switch {
 	case policy.Mode == domain.ModeInvisible:
 		return domain.KindInvisible, factor
+	case secLevel == domain.SecurityFortress:
+		// L4 Fortress never allows invisible bypass or PoW-only fallback:
+		// when the action offers both kinematic drag/swap kinds and cognitive
+		// click/grid kinds, Round 1 starts with kinematic drag/swap so Round 2
+		// can escalate to a heterogeneous high-cognition/motion puzzle.
+		var dragPool, otherPool []string
+		for _, k := range kinds {
+			if domain.DragKind(k) || k == domain.KindJigsaw {
+				dragPool = append(dragPool, k)
+			} else {
+				otherPool = append(otherPool, k)
+			}
+		}
+		pool := kinds
+		if len(dragPool) > 0 && len(otherPool) > 0 {
+			pool = dragPool
+		}
+		if level == risk.LevelHigh {
+			return domain.Hardest(pool), factor
+		}
+		return pool[pick(len(pool))], factor
 	case level == risk.LevelHigh:
 		// Neither the fallback nor the page's selection can lower the floor
 		// for a suspicious client.
 		return domain.Hardest(kinds), factor
-	case secLevel == domain.SecurityFortress:
-		// L4 Fortress never allows invisible bypass or PoW-only fallback:
-		// Round 1 picks an interactive challenge (Round 2 picks a heterogeneous one).
-		return kinds[pick(len(kinds))], factor
 	case fallback:
 		return domain.KindFallback, factor * max(1, g.Settings.FallbackDifficultyFactor)
 	case len(requested) > 0:
@@ -490,6 +517,9 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 			} else {
 				fields = append(fields, FieldWidgetOutdated)
 			}
+			if !widgetL4Current(in.Widget) {
+				fields = append(fields, FieldWidgetPreL4)
+			}
 			if st.sealed {
 				fields = append(fields, FieldSignalsSealed)
 			}
@@ -596,10 +626,12 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		in.Select = Selection{}
 	}
 
+	var sealVer int
 	if in.SignalsSealed != "" {
-		if sig, ok := g.OpenSealedSignals(in.SignalsSealed, in.AppKey, in.Action); ok {
+		if sig, ver, ok := g.openSealedSignalsFor(in.SignalsSealed, in.AppKey, in.Action, ""); ok {
 			in.Signals = sig
 			st.sealed = true
+			sealVer = ver
 		}
 	}
 	unsealedScore := 0
@@ -800,7 +832,9 @@ func (g *Gateway) Issue(ctx context.Context, in IssueInput) (out *IssueOutput, a
 		ExactBucket: exactBucketDigest(in.ClientIP),
 		UAHash:      shortEnvDigest("ua", risk.CleanUA(in.HeaderUA)),
 		TLSHash:     shortEnvDigest("tls", strings.TrimSpace(in.TLSFingerprint)),
+		CHHash:      shortEnvDigest("ch", cleanClientHints(in.SecCHUA, in.SecCHUAPlatform, in.SecCHUAMobile)),
 		Sealed:      st.sealed,
+		SealVer:     sealVer,
 		Round:       1,
 		Lang:        lang,
 		IssuedMs:    now.UnixMilli(),
@@ -1152,6 +1186,12 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		// sender nothing, so it does not feed the attack detector.
 		if e != errx.ErrProofInvalid {
 			g.countSolve(ctx, app.ID, p.Kind, clientip.Prefix(in.ClientIP), true)
+			if domain.ValidInteractiveKind(p.Kind) && state.Round <= 1 &&
+				(g.Settings.GrindingEscalateThreshold > 0 || g.Settings.GrindingBlockThreshold > 0) {
+				if gerr := g.State.DecrGrinding(ctx, app.ID, ipBucket); gerr != nil {
+					logx.WithContext(ctx).Errorf("decr grinding: %v", gerr)
+				}
+			}
 		}
 		if state.IntentHash != "" {
 			if ierr := g.State.RecordFailure(ctx, intentFailSubject(app.ID, state.IntentHash), g.Settings.FailureWindow); ierr != nil {
@@ -1176,9 +1216,13 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	}
 	sealedOK := false
 	if in.SignalsSealed != "" {
-		if sig, ok := g.OpenSealedSignalsFor(in.SignalsSealed, p.AppKey, p.Action, p.ChallengeID); ok {
-			in.Signals = sig
-			sealedOK = true
+		if sig, ver, ok := g.openSealedSignalsFor(in.SignalsSealed, p.AppKey, p.Action, p.ChallengeID); ok {
+			// Accept v2 (60s window + challenge_id bound) always, and v1 only
+			// when Issue itself arrived with a v1 seal during a rolling upgrade.
+			if ver >= 2 || state.SealVer == 1 {
+				in.Signals = sig
+				sealedOK = true
+			}
 		}
 	}
 	input := risk.PointerMouse
@@ -1272,10 +1316,11 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if in.Signals == nil && !slices.Contains(state.Reasons, risk.ReasonNoSignals) {
 		markAnomaly(risk.ReasonNoSignals)
 	}
-	uaChanged := state.UAHash != "" && in.HeaderUA != "" && shortEnvDigest("ua", risk.CleanUA(in.HeaderUA)) != state.UAHash
-	tlsChanged := state.TLSHash != "" && in.TLSFingerprint != "" && shortEnvDigest("tls", strings.TrimSpace(in.TLSFingerprint)) != state.TLSHash
+	uaChanged := state.UAHash != "" && shortEnvDigest("ua", risk.CleanUA(in.HeaderUA)) != state.UAHash
+	tlsChanged := state.TLSHash != "" && shortEnvDigest("tls", strings.TrimSpace(in.TLSFingerprint)) != state.TLSHash
+	chChanged := state.CHHash != "" && shortEnvDigest("ch", cleanClientHints(in.SecCHUA, in.SecCHUAPlatform, in.SecCHUAMobile)) != state.CHHash
 	sealStripped := state.Sealed && !sealedOK
-	if uaChanged || tlsChanged || sealStripped {
+	if uaChanged || tlsChanged || chChanged || sealStripped {
 		markAnomaly(risk.ReasonSessionMismatch)
 	}
 	for _, hr := range risk.HeaderMismatches(in.Signals, risk.Facts{
@@ -1287,13 +1332,16 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 		SecCHUAMobile:   in.SecCHUAMobile,
 		SecFetchMode:    in.SecFetchMode,
 	}) {
-		markAnomaly(hr)
+		if !slices.Contains(state.Reasons, hr) {
+			markAnomaly(hr)
+		}
 	}
 
 	if !sealedOK && in.Signals != nil && g.Settings.UnsealedSignalsScore > 0 && !slices.Contains(state.Reasons, risk.ReasonUnsealedSignals) {
 		final = final.Add(risk.Assessment{Score: g.Settings.UnsealedSignalsScore, Reasons: []string{risk.ReasonUnsealedSignals}})
+		solveAnomalies = append(solveAnomalies, risk.ReasonUnsealedSignals)
 	}
-	if in.Signals != nil && in.Signals.UntrustedEvent {
+	if in.Signals != nil && in.Signals.UntrustedEvent && !slices.Contains(state.Reasons, risk.ReasonUntrustedEvent) {
 		final = final.Add(risk.Assessment{Score: risk.Weights[risk.ReasonUntrustedEvent], Reasons: []string{risk.ReasonUntrustedEvent}})
 		solveAnomalies = append(solveAnomalies, risk.ReasonUntrustedEvent)
 	}
@@ -1342,7 +1390,10 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 	if state.Prefix != "" && curPrefix != state.Prefix {
 		markAnomaly(risk.ReasonIPChanged)
 	} else if state.ExactBucket != "" && curExact != "" && curExact != state.ExactBucket {
-		markAnomaly(risk.ReasonExactIPChanged)
+		observed = append(observed, risk.ReasonExactIPChanged)
+		if state.Round < 2 || policy.RejectExactIPChange {
+			solveAnomalies = append(solveAnomalies, risk.ReasonExactIPChanged)
+		}
 	}
 	// A negative gap is clock skew between replicas, not a fast answer.
 	if elapsed := now.UnixMilli() - state.IssuedMs; interactive && state.IssuedMs > 0 && elapsed >= 0 && elapsed < minHumanSolve.Milliseconds() {
@@ -1364,11 +1415,16 @@ func (g *Gateway) Solve(ctx context.Context, in SolveInput) (out *SolveOutput, a
 			}
 		} else {
 			needStepUp := secLevel == domain.SecurityFortress ||
-				(secLevel == domain.SecurityStrict && (len(solveAnomalies) > 0 || final.Score >= riskHigh))
+				(secLevel == domain.SecurityStrict && (len(solveAnomalies) > 0 || (p.Kind != domain.KindFallback && final.Score >= riskHigh)))
 			if needStepUp {
 				if !in.StepUp {
 					logx.WithContext(ctx).Infof("%s requires round-2 step-up but client omitted step_up=true (app %d)", p.Kind, app.ID)
 					return nil, origin, fail(errx.ErrAnswerInvalid)
+				}
+				if interactive && (g.Settings.GrindingEscalateThreshold > 0 || g.Settings.GrindingBlockThreshold > 0) {
+					if gerr := g.State.ClearGrinding(ctx, app.ID, ipBucket); gerr != nil {
+						logx.WithContext(ctx).Errorf("clear grinding on round 1 pass: %v", gerr)
+					}
 				}
 				stepOut, stepErr := g.issueStepUpRound2(ctx, app, p.Action, origin, policy, p.Kind, final, state, in, now)
 				if stepErr != nil {
@@ -1503,6 +1559,10 @@ func (g *Gateway) issueStepUpRound2(ctx context.Context, app *domain.App, action
 	if tlsH == "" && in.TLSFingerprint != "" {
 		tlsH = shortEnvDigest("tls", strings.TrimSpace(in.TLSFingerprint))
 	}
+	chH := prev.CHHash
+	if chH == "" {
+		chH = shortEnvDigest("ch", cleanClientHints(in.SecCHUA, in.SecCHUAPlatform, in.SecCHUAMobile))
+	}
 	nextState := sealedState{
 		Score:       final.Score,
 		Reasons:     final.Reasons,
@@ -1512,7 +1572,9 @@ func (g *Gateway) issueStepUpRound2(ctx context.Context, app *domain.App, action
 		ExactBucket: exactBucketDigest(in.ClientIP),
 		UAHash:      uaH,
 		TLSHash:     tlsH,
+		CHHash:      chH,
 		Sealed:      prev.Sealed,
+		SealVer:     prev.SealVer,
 		Round:       2,
 		Lang:        lang,
 		IssuedMs:    now.UnixMilli(),

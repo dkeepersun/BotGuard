@@ -240,24 +240,28 @@ type seg struct {
 	z              float64
 }
 
-func drawCapsuleSegment(img *image.RGBA, x0, y0, x1, y1 float64, col color.RGBA, drawShadow bool) {
+func drawRibbonSlice(img *image.RGBA, x0, y0, x1, y1, startHue, hueShift float64, drawShadow bool) {
 	const halfW = 4.2
 	const rimW = 5.3
 	const shadW = 7.4
-	minX := max(0, int(math.Min(x0, x1)-shadW-2))
-	maxX := min(Width, int(math.Max(x0, x1)+shadW+3))
-	minY := max(0, int(math.Min(y0, y1)-shadW-3))
-	maxY := min(Height, int(math.Max(y0, y1)+shadW+4))
-	dx, dy := x1-x0, y1-y0
-	l2 := dx*dx + dy*dy + 1e-9
+	dx := x1 - x0
+	if dx <= 0 {
+		return
+	}
+	slope := (y1 - y0) / dx
+	invSec := 1.0 / math.Hypot(1.0, slope)
+	reachY := (shadW + 2.5) / invSec
+	px0 := max(0, int(math.Round(x0)))
+	px1 := min(Width, int(math.Round(x1)))
+	minY := max(0, int(math.Min(y0, y1)-reachY-2))
+	maxY := min(Height, int(math.Max(y0, y1)+reachY+3))
 
 	if drawShadow {
-		for py := minY; py < maxY; py++ {
-			fy := float64(py) + 0.5 - 1.4 // slight downward drop shadow offset
-			for px := minX; px < maxX; px++ {
-				fx := float64(px) + 0.5
-				t := math.Max(0, math.Min(1, ((fx-x0)*dx+(fy-y0)*dy)/l2))
-				d := math.Hypot(fx-(x0+t*dx), fy-(y0+t*dy))
+		for px := px0; px < px1; px++ {
+			fx := float64(px) + 0.5
+			yc := y0 + slope*(fx-x0) + 1.4 // slight downward drop shadow offset
+			for py := minY; py < maxY; py++ {
+				d := math.Abs(float64(py)+0.5-yc) * invSec
 				if d <= shadW {
 					a := 0.42 * math.Max(0, math.Min(1, (shadW-d)/2.6))
 					imagegen.Blend(img, px, py, color.RGBA{12, 16, 24, 255}, a)
@@ -267,19 +271,22 @@ func drawCapsuleSegment(img *image.RGBA, x0, y0, x1, y1 float64, col color.RGBA,
 		return
 	}
 
-	darkRim := color.RGBA{uint8(float64(col.R) * 0.34), uint8(float64(col.G) * 0.34), uint8(float64(col.B) * 0.34), 255}
-	hiCol := color.RGBA{
-		uint8(min(255, int(col.R)+62)),
-		uint8(min(255, int(col.G)+62)),
-		uint8(min(255, int(col.B)+62)),
-		255,
-	}
-	for py := minY; py < maxY; py++ {
-		fy := float64(py) + 0.5
-		for px := minX; px < maxX; px++ {
-			fx := float64(px) + 0.5
-			t := math.Max(0, math.Min(1, ((fx-x0)*dx+(fy-y0)*dy)/l2))
-			d := math.Hypot(fx-(x0+t*dx), fy-(y0+t*dy))
+	span := xEnd - xStart
+	for px := px0; px < px1; px++ {
+		fx := float64(px) + 0.5
+		yc := y0 + slope*(fx-x0)
+		u := math.Max(0, math.Min(1, (fx-xStart)/span))
+		h := math.Mod(startHue+hueShift*u+360, 360)
+		col := imagegen.HSV(h, 0.78, 0.86)
+		darkRim := color.RGBA{uint8(float64(col.R) * 0.34), uint8(float64(col.G) * 0.34), uint8(float64(col.B) * 0.34), 255}
+		hiCol := color.RGBA{
+			uint8(min(255, int(col.R)+62)),
+			uint8(min(255, int(col.G)+62)),
+			uint8(min(255, int(col.B)+62)),
+			255,
+		}
+		for py := minY; py < maxY; py++ {
+			d := math.Abs(float64(py)+0.5-yc) * invSec
 			if d > rimW+0.6 {
 				continue
 			}
@@ -509,11 +516,9 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 	// ribbons before painting its 3D highlighted body.
 	for _, s := range segs {
 		if s.z > 0.15 {
-			drawCapsuleSegment(bg, s.x0, s.y0, s.x1, s.y1, color.RGBA{}, true)
+			drawRibbonSlice(bg, s.x0, s.y0, s.x1, s.y1, 0, 0, true)
 		}
-		h := math.Mod(startHues[s.rib]+hueShifts[s.rib]*s.u+360, 360)
-		col := imagegen.HSV(h, 0.78, 0.86)
-		drawCapsuleSegment(bg, s.x0, s.y0, s.x1, s.y1, col, false)
+		drawRibbonSlice(bg, s.x0, s.y0, s.x1, s.y1, startHues[s.rib], hueShifts[s.rib], false)
 	}
 
 	applyFrostedBar(bg, br.barX)

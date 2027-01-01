@@ -278,14 +278,25 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 	// along the orbit, rotated by Δθ = Θ(u_decoy) - Θ(u*) so the spinning piece
 	// physically matches each decoy cutout's orientation as it passes over it.
 	const (
-		boxRad    = 33
+		boxRad    = 36
 		rimWidth  = 7.0
-		haloWidth = 6.5
+		haloWidth = 9.5
 	)
-	haloPeak := 0.30 + r.Float64()*0.06
-	for _, ud := range decoys {
+	haloPeak := 0.42 + r.Float64()*0.08
+	var decoyAngles [Decoys]float64
+	for di, ud := range decoys {
+		ang := (p.Angle(ud) - p.Angle(uStar)) * math.Pi / 180
+		// Offset one decoy's orientation so its 3 tabs visibly clash as the
+		// piece passes over it (instant cue for humans), while keeping the
+		// other decoy orientation-matched to defeat rotational template matching.
+		if di == 1 {
+			ang += (85 + r.Float64()*55) * math.Pi / 180
+		}
+		decoyAngles[di] = ang
+	}
+	for di, ud := range decoys {
 		dxCenter, dyCenter := p.Pos(ud)
-		deltaRad := (p.Angle(ud) - p.Angle(uStar)) * math.Pi / 180
+		deltaRad := decoyAngles[di]
 		cosD, sinD := math.Cos(deltaRad), math.Sin(deltaRad)
 		x0, y0 := max(0, int(dxCenter)-boxRad), max(0, int(dyCenter)-boxRad)
 		x1, y1 := min(Width, int(dxCenter)+boxRad+1), min(Height, int(dyCenter)+boxRad+1)
@@ -388,9 +399,14 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 		depth = 0.36 + r.Float64()*0.14
 	}
 	slots := [1 + Decoys]float64{uStar, decoys[0], decoys[1]}
-	for _, us := range slots {
+	slotAngles := [1 + Decoys]float64{0, decoyAngles[0], decoyAngles[1]}
+	for si, us := range slots {
 		cx, cy := p.Pos(us)
-		deltaRad := (p.Angle(us) - p.Angle(uStar)) * math.Pi / 180
+		deltaRad := slotAngles[si]
+		slotDepth := depth
+		if si > 0 {
+			slotDepth = math.Min(0.66, depth+0.05+r.Float64()*0.05)
+		}
 		cosD, sinD := math.Cos(deltaRad), math.Sin(deltaRad)
 		phi := r.Float64() * 2 * math.Pi
 		cosP, sinP := math.Cos(phi), math.Sin(phi)
@@ -429,7 +445,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 					imagegen.Blend(bg, px, py, color.RGBA{255, 255, 255, 255}, a)
 					continue
 				}
-				d := depth + (r.Float64()*2-1)*0.06
+				d := slotDepth + (r.Float64()*2-1)*0.05
 				if frosted {
 					copy(bg.Pix[i:i+3], soft.Pix[i:i+3])
 					imagegen.Blend(bg, px, py, color.RGBA{255, 255, 255, 255}, d)

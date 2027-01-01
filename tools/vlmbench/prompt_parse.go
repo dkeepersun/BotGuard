@@ -36,7 +36,7 @@ func BuildUserPrompt(s Sample) string {
 		b.WriteString(`Return ONLY JSON: {"x": <number>}`)
 
 	case s.Kind == domain.KindRotate:
-		fmt.Fprintf(&b, "Task: The circular disc centered at (cx=%d, cy=%d, radius=%d) has been rotated away from alignment with the surrounding image. Determine the clockwise rotation angle in degrees in [0, 360) required to restore continuous alignment across the disc boundary (or equivalent slider drag x on track=%d where x = degrees / 360 * %d).\n",
+		fmt.Fprintf(&b, "Task: The circular disc centered at (cx=%d, cy=%d, radius=%d) renders a 3D monument on a perspective ground plane rotated away from vertical. Determine the clockwise rotation angle in degrees in [0, 360) required to turn the 3D monument upright under gravity toward the top marker (or equivalent slider drag x on track=%d where x = degrees / 360 * %d).\n",
 			s.CX, s.CY, s.Radius, s.Track, s.Track)
 		b.WriteString(`Return ONLY JSON: {"degrees": <number>}`)
 
