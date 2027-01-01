@@ -7,8 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -643,5 +644,44 @@ func TestCLIFlagAndEnvValidation(t *testing.T) {
 		if code == 0 {
 			t.Errorf("%s: expected non-zero exit code for args %v", tc.name, tc.args)
 		}
+	}
+}
+
+func TestCompositeRotatedOverlayNRGBANoDoublePremultiply(t *testing.T) {
+	bg := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for i := 3; i < len(bg.Pix); i += 4 {
+		bg.Pix[i] = 255
+	}
+	var bgBuf bytes.Buffer
+	if err := png.Encode(&bgBuf, bg); err != nil {
+		t.Fatal(err)
+	}
+	bgURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(bgBuf.Bytes())
+
+	ov := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			ov.SetNRGBA(x, y, color.NRGBA{R: 240, G: 240, B: 240, A: 128})
+		}
+	}
+	var ovBuf bytes.Buffer
+	if err := png.Encode(&ovBuf, ov); err != nil {
+		t.Fatal(err)
+	}
+	ovURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(ovBuf.Bytes())
+
+	outURL, err := compositeRotatedOverlay(bgURL, ovURL, 8, 8, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outImg, _, err := decodeDataURLImage(outURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, _, _ := outImg.At(8, 8).RGBA()
+	got8 := int(r >> 8)
+	// Straight-alpha 240 at alpha 128/255 (~0.502) over black (0) must yield ~120, not ~60.
+	if got8 < 115 || got8 > 125 {
+		t.Fatalf("expected ~120 composited channel value (no double premultiplication), got %d", got8)
 	}
 }

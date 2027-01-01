@@ -322,16 +322,18 @@ func singleClickPathSuspicious(c0 [3]float64, path [][3]float64) bool {
 		pts = append(pts, c0)
 	}
 	maxStep := 0.0
+	totalArc := 0.0
 	var speeds []float64
 	for k := 1; k < len(pts); k++ {
 		step := math.Hypot(pts[k][1]-pts[k-1][1], pts[k][2]-pts[k-1][2])
 		maxStep = math.Max(maxStep, step)
+		totalArc += step
 		dt := pts[k][0] - pts[k-1][0]
 		if dt > 0 && step > 0 {
 			speeds = append(speeds, step/dt)
 		}
 	}
-	if maxStep > 0.80*d {
+	if maxStep > 0.80*math.Max(d, totalArc) {
 		return true
 	}
 

@@ -582,7 +582,8 @@ func compositeRotatedOverlay(bgDataURL, overlayDataURL string, cx, cy, deg float
 			}
 			di := canvas.PixOffset(px, py)
 			for c := range 3 {
-				canvas.Pix[di+c] = uint8(math.Round(float64(canvas.Pix[di+c])*(1-a) + float64(ov.Pix[si+c])*a))
+				// ov is premultiplied *image.RGBA from toRGBAImage.
+				canvas.Pix[di+c] = uint8(math.Min(255, math.Round(float64(canvas.Pix[di+c])*(1-a)+float64(ov.Pix[si+c]))))
 			}
 		}
 	}

@@ -145,50 +145,51 @@ func sampleOrbit(r *rand.Rand) (p0, p1, p2 [2]float64, theta0, omega, uStar floa
 			continue
 		}
 
-		// Pick u* and 2 non-overlapping decoy u parameters along the orbit.
-		uStar = 0.25 + r.Float64()*0.63
-		sx, sy := tmp.Pos(uStar)
+		// Pick 3 non-overlapping slot u parameters symmetrically in [0.22, 0.89]
+		// along the orbit, then assign u* and the 2 decoys via a uniform permutation
+		// so slot coordinates carry zero information about which slot is true.
 		var placed []float64
-		for range 80 {
-			cand := 0.20 + r.Float64()*0.72
+		for range 120 {
+			cand := 0.22 + r.Float64()*0.67
 			cx, cy := tmp.Pos(cand)
-			if math.Hypot(cx-sx, cy-sy) < 52 {
-				continue
-			}
 			ok := true
 			for _, prev := range placed {
 				px, py := tmp.Pos(prev)
-				if math.Hypot(cx-px, cy-py) < 50 {
+				if math.Hypot(cx-px, cy-py) < 51 {
 					ok = false
 					break
 				}
 			}
 			if ok {
 				placed = append(placed, cand)
-				if len(placed) == Decoys {
+				if len(placed) == 1+Decoys {
 					break
 				}
 			}
 		}
-		if len(placed) < Decoys {
+		if len(placed) < 1+Decoys {
 			continue
 		}
+		perm := r.Perm(1 + Decoys)
+		uStar = placed[perm[0]]
+		decoys[0], decoys[1] = placed[perm[1]], placed[perm[2]]
 		theta0 = math.Round((r.Float64()*320-160)*10) / 10
 		mag := 65 + r.Float64()*45
 		if r.IntN(2) == 0 {
 			mag = -mag
 		}
 		omega = math.Round(mag*10) / 10
-		decoys[0], decoys[1] = placed[0], placed[1]
 		return
 	}
-	// Deterministic safe fallback arc.
+	// Deterministic safe fallback arc with permuted slot roles.
 	p0 = [2]float64{34, 118}
 	p1 = [2]float64{160, 14}
 	p2 = [2]float64{286, 114}
 	theta0, omega = -75, 88
-	uStar = 0.62
-	decoys = [Decoys]float64{0.24, 0.88}
+	fallbackSlots := [1 + Decoys]float64{0.24, 0.56, 0.88}
+	perm := r.Perm(1 + Decoys)
+	uStar = fallbackSlots[perm[0]]
+	decoys = [Decoys]float64{fallbackSlots[perm[1]], fallbackSlots[perm[2]]}
 	return
 }
 
@@ -279,9 +280,10 @@ func clamp8(v float64) uint8 {
 	return uint8(math.Max(0, math.Min(255, math.Round(v))))
 }
 
-// macroOrbitContrast scores how clearly the rotated inner pattern (r = 8..14 px)
-// and surrounding background structure (r = 22..32 px) distinguish the true slot
-// P(uStar) from both orientation-matched decoys at their relative angles Δθ_i.
+// macroOrbitContrast symmetrically scores how clearly the rotated inner pattern
+// (r = 8..14 px) and surrounding background structure (r = 22..32 px) distinguish
+// all 3 orbit slots at their relative rotation angles Δθ without biasing which
+// of the 3 slots is the true slot.
 func macroOrbitContrast(img *image.RGBA, p Puzzle, decoys [Decoys]float64) float64 {
 	const dirs = 12
 	radii := [4]float64{8.5, 13.5, 23.0, 31.0}
@@ -295,35 +297,39 @@ func macroOrbitContrast(img *image.RGBA, p Puzzle, decoys [Decoys]float64) float
 		}
 		return rings
 	}
-	sx, sy := p.Pos(p.U)
-	trueRings := sampleRings(sx, sy, 0)
-	var structTrue float64
-	for ri := range radii {
-		for k := range dirs {
-			next := (k + 1) % dirs
-			for c := range 3 {
-				structTrue += math.Abs(trueRings[ri][k][c] - trueRings[ri][next][c])
+	slots := [1 + Decoys]float64{p.U, decoys[0], decoys[1]}
+	var slotRings [1 + Decoys][4][dirs][3]float64
+	var structSum float64
+	for si, us := range slots {
+		cx, cy := p.Pos(us)
+		rotRad := p.Angle(us) * math.Pi / 180
+		slotRings[si] = sampleRings(cx, cy, rotRad)
+		for ri := range radii {
+			for k := range dirs {
+				next := (k + 1) % dirs
+				for c := range 3 {
+					structSum += math.Abs(slotRings[si][ri][k][c] - slotRings[si][ri][next][c])
+				}
 			}
 		}
 	}
 	minDiff := math.Inf(1)
-	for _, ud := range decoys {
-		dx, dy := p.Pos(ud)
-		deltaRad := (p.Angle(ud) - p.Angle(p.U)) * math.Pi / 180
-		decRings := sampleRings(dx, dy, deltaRad)
-		var diff float64
-		for ri := range radii {
-			for k := range dirs {
-				for c := range 3 {
-					diff += math.Abs(trueRings[ri][k][c] - decRings[ri][k][c])
+	for i := 0; i < len(slots); i++ {
+		for j := i + 1; j < len(slots); j++ {
+			var diff float64
+			for ri := range radii {
+				for k := range dirs {
+					for c := range 3 {
+						diff += math.Abs(slotRings[i][ri][k][c] - slotRings[j][ri][k][c])
+					}
 				}
 			}
-		}
-		if diff < minDiff {
-			minDiff = diff
+			if diff < minDiff {
+				minDiff = diff
+			}
 		}
 	}
-	return minDiff + 0.30*structTrue
+	return minDiff + 0.10*structSum
 }
 
 var ribbonPalettes = [3][2][3]float64{
@@ -443,8 +449,8 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 	}
 	med := newMedallionGeom(r.Float64() * 2 * math.Pi)
 
-	// Ambient pre-landmark blur fills empty cutout cavities cleanly without
-	// leaking true-slot ribbon hue or interior edge orientation into bg.jpg.
+	// Ambient pre-landmark blur fills empty cutout cavities and 5.0 px seam halos
+	// cleanly without ghosting ribbons or leaking true-slot identity onto bg.jpg.
 	bgAmbient := boxBlur(bg, 7)
 	drawOrbitLandmarks(r, bg, p, decoys)
 
@@ -455,29 +461,31 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 	sx, sy := p.Pos(uStar)
 	thetaStar := p.Angle(uStar) * math.Pi / 180
 
-	// 1. Blend a 5.0 px feathered halo around each orientation-matched decoy
-	// along the orbit, rotated by Δθ = Θ(u_decoy) - Θ(u*) so all 3 cutouts
-	// physically match the spinning piece's 3-tabbed outline as it passes over.
+	// 1. Symmetrically feather a 5.0 px ambient halo around ALL 3 orientation-matched
+	// slots (true + 2 decoys) rotated by Δθ = Θ(u_slot) - Θ(u*), so all 3 cutouts
+	// match the spinning 3-tabbed silhouette, carry an identical 8.2 px (3.2 + 5.0 px)
+	// cross-seam buffer, and exhibit identical outer variance & gradient energy on bg.jpg.
 	const (
 		boxRad    = 36
 		rimWidth  = 3.2
 		haloWidth = 5.0
 	)
-	haloPeak := 0.44 + r.Float64()*0.08
 	var decoyAngles [Decoys]float64
 	for di, ud := range decoys {
 		decoyAngles[di] = (p.Angle(ud) - p.Angle(uStar)) * math.Pi / 180
 	}
-	for di, ud := range decoys {
-		dxCenter, dyCenter := p.Pos(ud)
-		deltaRad := decoyAngles[di]
+	slots := [1 + Decoys]float64{uStar, decoys[0], decoys[1]}
+	slotAngles := [1 + Decoys]float64{0, decoyAngles[0], decoyAngles[1]}
+	haloPeak := 0.56 + r.Float64()*0.08
+	for _, si := range r.Perm(1 + Decoys) {
+		cx, cy := p.Pos(slots[si])
+		deltaRad := slotAngles[si]
 		cosD, sinD := math.Cos(deltaRad), math.Sin(deltaRad)
-		x0, y0 := max(0, int(dxCenter)-boxRad), max(0, int(dyCenter)-boxRad)
-		x1, y1 := min(Width, int(dxCenter)+boxRad+1), min(Height, int(dyCenter)+boxRad+1)
+		x0, y0 := max(0, int(cx)-boxRad), max(0, int(cy)-boxRad)
+		x1, y1 := min(Width, int(cx)+boxRad+1), min(Height, int(cy)+boxRad+1)
 		for py := y0; py < y1; py++ {
 			for px := x0; px < x1; px++ {
-				lx, ly := float64(px)+0.5-dxCenter, float64(py)+0.5-dyCenter
-				// Rotate backwards by deltaRad into true-slot world frame.
+				lx, ly := float64(px)+0.5-cx, float64(py)+0.5-cy
 				ux := lx*cosD + ly*sinD
 				uy := -lx*sinD + ly*cosD
 				sd := med.sd(ux, uy)
@@ -487,9 +495,8 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 				off := bg.PixOffset(px, py)
 				u := (haloWidth - sd) / haloWidth
 				alpha := haloPeak * math.Sin(0.5*math.Pi*u)
-				rgb := sampleBilinear(origSoft, sx+ux, sy+uy)
 				for c := range 3 {
-					bg.Pix[off+c] = clamp8((1-alpha)*float64(bg.Pix[off+c]) + alpha*rgb[c])
+					bg.Pix[off+c] = clamp8((1-alpha)*float64(bg.Pix[off+c]) + alpha*float64(bgAmbient.Pix[off+c]))
 				}
 			}
 		}
@@ -529,11 +536,13 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 			}
 			rawRGB := sampleBilinear(orig, sx+wx, sy+wy)
 			softRGB := sampleBilinear(origSoft, sx+wx, sy+wy)
+			ambRGB := sampleBilinear(bgAmbient, sx+wx, sy+wy)
 			sheen := 6.0 * (lx*sheenX + ly*sheenY) / half
 			j := piece.PixOffset(px, py)
 			for c := range 3 {
-				mix := 0.62 * t
-				v := (1-mix)*rawRGB[c] + mix*softRGB[c]
+				rimRGB := 0.45*softRGB[c] + 0.55*ambRGB[c]
+				mix := 0.68 * t
+				v := (1-mix)*rawRGB[c] + mix*rimRGB
 				v = v*gain[c] + offset[c] + sheen + (r.Float64()*2-1)*3.5
 				if inDepth < 1.35 {
 					v = v*0.65 + 255*0.35
@@ -563,22 +572,36 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 		}
 	}
 
-	// 4. Roughen outer rims and carve/frost all 3 cutouts (true + 2 decoys).
+	// 4. Symmetrically roughen outer rims and carve all 3 cutouts in random
+	// permutation order with a crisp 3D inset shadow bevel (inDepth 1.4..4.8 px)
+	// and a matte surround-balanced core (r <= 13 px). Matching core mean luma to
+	// the r = 26 px surround neutralizes unrotated radial-contrast scanners while
+	// keeping all 3 slots 100% permutation-symmetric (<= 33.3% on bg.jpg).
 	soft := boxBlur(bg, 3)
-	frosted := r.IntN(2) == 0
-	depth := 0.48 + r.Float64()*0.10
-	if frosted {
-		depth = 0.36 + r.Float64()*0.14
-	}
-	slots := [1 + Decoys]float64{uStar, decoys[0], decoys[1]}
-	slotAngles := [1 + Decoys]float64{0, decoyAngles[0], decoyAngles[1]}
-	for si, us := range slots {
-		cx, cy := p.Pos(us)
+	matteBase := 0.58 + r.Float64()*0.08
+	for _, si := range r.Perm(1 + Decoys) {
+		cx, cy := p.Pos(slots[si])
 		deltaRad := slotAngles[si]
-		slotDepth := depth
-		if si > 0 {
-			slotDepth = math.Min(0.68, depth+0.06+r.Float64()*0.05)
+		var outSum [3]float64
+		var outN int
+		for k := range 24 {
+			a := 2 * math.Pi * float64(k) / 24
+			ox, oy := int(math.Round(cx+26*math.Cos(a))), int(math.Round(cy+26*math.Sin(a)))
+			if ox >= 0 && oy >= 0 && ox < Width && oy < Height {
+				oi := bg.PixOffset(ox, oy)
+				outSum[0] += float64(bg.Pix[oi])
+				outSum[1] += float64(bg.Pix[oi+1])
+				outSum[2] += float64(bg.Pix[oi+2])
+				outN++
+			}
 		}
+		outLuma := 128.0
+		if outN > 0 {
+			outLuma = (0.299*outSum[0] + 0.587*outSum[1] + 0.114*outSum[2]) / float64(outN)
+		}
+		matteGrey := clamp8(outLuma)
+		matteCol := color.RGBA{matteGrey, matteGrey, matteGrey, 255}
+		slotMatte := matteBase + (r.Float64()*2-1)*0.025
 		cosD, sinD := math.Cos(deltaRad), math.Sin(deltaRad)
 		phi := r.Float64() * 2 * math.Pi
 		cosP, sinP := math.Cos(phi), math.Sin(phi)
@@ -611,19 +634,15 @@ func Generate(r *rand.Rand, src imagegen.Source) (Puzzle, error) {
 				// neither ghost the ribbon nor leak true-slot colour/angle on bg.jpg.
 				copy(bg.Pix[i:i+3], bgAmbient.Pix[i:i+3])
 				inDepth := -sd
-				if inDepth < 1.3 {
-					a := 0.48
-					if frosted {
-						a = 0.68
-					}
-					imagegen.Blend(bg, px, py, color.RGBA{255, 255, 255, 255}, a)
+				if inDepth < 1.35 {
+					imagegen.Blend(bg, px, py, color.RGBA{255, 255, 255, 255}, 0.62)
 					continue
 				}
-				d := slotDepth + (r.Float64()*2-1)*0.05
-				if frosted {
-					imagegen.Blend(bg, px, py, color.RGBA{255, 255, 255, 255}, d)
-				} else {
-					imagegen.Blend(bg, px, py, color.RGBA{0, 0, 0, 255}, d)
+				m := slotMatte + (r.Float64()*2-1)*0.03
+				imagegen.Blend(bg, px, py, matteCol, m)
+				if inDepth < 4.8 {
+					bevel := 0.44 * (1 - (inDepth-1.35)/3.45)
+					imagegen.Blend(bg, px, py, color.RGBA{12, 15, 22, 255}, bevel)
 				}
 			}
 		}

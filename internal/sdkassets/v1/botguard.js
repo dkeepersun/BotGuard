@@ -1209,9 +1209,9 @@ export class BotGuardWidget extends ElementBase {
     const measure = () => {
       scale = stage.clientWidth / s.width;
       handle.style.width = `${handleW * scale}px`;
-      const availPx = track.clientWidth - handle.offsetWidth;
+      renderedHandleW = handle.offsetWidth > 0 ? handle.offsetWidth : Math.max(36, handleW * scale);
+      const availPx = track.clientWidth - renderedHandleW;
       dragScale = availPx > 20 && maxX > 0 ? availPx / maxX : scale;
-      renderedHandleW = handle.offsetWidth > 0 ? handle.offsetWidth : handleW * scale;
       if (turning) {
         disc.style.width = disc.style.height = `${2 * s.radius * scale}px`;
         disc.style.left = `${(s.cx - s.radius) * scale}px`;

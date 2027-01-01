@@ -372,7 +372,15 @@ test('slider_orbit shows decoy-aware instructions, wrongOrbit rejection hint, ig
   Object.defineProperty(track, 'clientWidth', { configurable: true, get: () => 192 });
   Object.defineProperty(handle, 'offsetWidth', { configurable: true, get: () => 36 });
 
-  // Dragging across full visual travel availPx = 192 - 36 = 156 px reaches full logical maxX = 280 (360 deg)!
+  // Dragging across full visual travel availPx = 192 - 36 = 156 px reaches full logical maxX = 280 (360 deg),
+  // even when shadow-child offsetWidth is 0 (falls back to Math.max(36, handleW * scale)).
+  Object.defineProperty(handle, 'offsetWidth', { configurable: true, get: () => 0 });
+  pointer(handle, 'pointerdown', 0, 8, performance.now() + 260);
+  pointer(handle, 'pointermove', 156, 9, performance.now() + 275);
+  assert.equal(handle.style.left, '156px', '0 offsetWidth fallback must still honour 36px min-width without overflowing track');
+  pointer(handle, 'pointercancel', 156, 9, performance.now() + 280);
+
+  Object.defineProperty(handle, 'offsetWidth', { configurable: true, get: () => 36 });
   const t1 = performance.now();
   pointer(handle, 'pointerdown', 0, 8, t1 + 300);
   pointer(handle, 'pointermove', 78, 9, t1 + 520);

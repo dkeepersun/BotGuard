@@ -401,4 +401,21 @@ func TestSingleClickFastHumanFlickNoFalsePositive(t *testing.T) {
 	if !FittsSuspicious(longFastClick, constantSpeedArc, "mouse") {
 		t.Error("9-interval constant-speed (cv < 0.045) curved machine path must flag FittsSuspicious")
 	}
+
+	// 5. Human 1-Tap exploration + reversal sweep (e.g. tracking slit_scan/motion
+	// across 160 px rightwards with brisk 60 px frame steps, then sweeping back left
+	// to click at net chord d = 70 px from entry[0]): must NOT false-flag teleport!
+	reversalClick := [][3]float64{{992, 110, 72}}
+	reversalExplore := [][3]float64{
+		{760.0, 40.0, 70.0},
+		{778.2, 92.0, 73.5},
+		{796.8, 152.0, 76.2}, // 60 px step (> 0.80 * 70 = 56 px net chord, << 0.80 * 250 px arc!)
+		{814.5, 200.0, 75.0},
+		{895.0, 174.0, 74.1},
+		{913.6, 136.0, 72.8},
+		{931.4, 114.0, 72.1},
+	}
+	if FittsSuspicious(reversalClick, reversalExplore, "mouse") {
+		t.Error("human 1-Tap visual scan + reversal sweep false-flagged FittsSuspicious")
+	}
 }

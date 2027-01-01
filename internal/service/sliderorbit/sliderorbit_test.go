@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +187,184 @@ func TestPieceNRGBANoAlphaOverflowAndTrueLandmarkAlignment(t *testing.T) {
 				t.Fatalf("src=%d seed=%d piece core failed to match true slot outer landmark colour: bestRayErr=%.1f",
 					si, seed, bestRayErr)
 			}
+		}
+	}
+}
+
+func TestBgOnlyThreeSlotPermutationSymmetry(t *testing.T) {
+	src := imagegen.Source{Photos: photos.Library(), Share: 0.5}
+	const samples = 120
+	var hitOuterVar, hitOuterGrad, hitRadialJump, hitMinContrast, hitMaxContrast int
+
+	lumaAt := func(img *image.RGBA, x, y int) float64 {
+		x = max(0, min(Width-1, x))
+		y = max(0, min(Height-1, y))
+		i := img.PixOffset(x, y)
+		return 0.299*float64(img.Pix[i]) + 0.587*float64(img.Pix[i+1]) + 0.114*float64(img.Pix[i+2])
+	}
+
+	for n := range samples {
+		p, err := Generate(rand.New(rand.NewPCG(uint64(2000+n), 73)), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bgRaw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(p.Background, "data:image/jpeg;base64,"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bgDec, err := jpeg.Decode(bytes.NewReader(bgRaw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bg := image.NewRGBA(bgDec.Bounds())
+		for y := range Height {
+			for x := range Width {
+				bg.Set(x, y, bgDec.At(x, y))
+			}
+		}
+
+		// Detect the 3 slots along P(u) using ONLY bg.jpg and orbit curve P(u).
+		type cand struct {
+			x   int
+			val float64
+		}
+		var cands []cand
+		for x := 48; x <= Track-12; x++ {
+			u := float64(x) / Track
+			cx, cy := p.Pos(u)
+			var innerGrad, innerSat, outerSat float64
+			cnt := 0
+			for a := 0.0; a < 2*math.Pi; a += math.Pi / 12 {
+				ix, iy := int(math.Round(cx+9*math.Cos(a))), int(math.Round(cy+9*math.Sin(a)))
+				li := lumaAt(bg, ix, iy)
+				ci := sampleBilinear(bg, cx+9*math.Cos(a), cy+9*math.Sin(a))
+				co := sampleBilinear(bg, cx+27*math.Cos(a), cy+27*math.Sin(a))
+				innerSat += max(ci[0], max(ci[1], ci[2])) - min(ci[0], min(ci[1], ci[2]))
+				outerSat += max(co[0], max(co[1], co[2])) - min(co[0], min(co[1], co[2]))
+				innerGrad += math.Abs(lumaAt(bg, ix+1, iy)-li) + math.Abs(lumaAt(bg, ix, iy+1)-li)
+				cnt++
+			}
+			cands = append(cands, cand{x, (1.5*outerSat - 1.5*innerSat - 3.0*innerGrad) / float64(cnt)})
+		}
+		slices.SortFunc(cands, func(a, b cand) int {
+			if a.val > b.val {
+				return -1
+			}
+			if a.val < b.val {
+				return 1
+			}
+			return 0
+		})
+		var slots [3]float64
+		k := 0
+		for _, c := range cands {
+			u := float64(c.x) / Track
+			cx, cy := p.Pos(u)
+			ok := true
+			for j := 0; j < k; j++ {
+				px, py := p.Pos(slots[j])
+				if math.Hypot(cx-px, cy-py) < 44 {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				slots[k] = u
+				k++
+				if k == 3 {
+					break
+				}
+			}
+		}
+
+		var outerVar, outerGrad, radialErr, contrast [3]float64
+		for si, u := range slots {
+			cx, cy := p.Pos(u)
+			var vals []float64
+			var gradSum, radDiff, sin, sout float64
+			for r0 := 19.0; r0 <= 25.0; r0 += 2.0 {
+				for m := range 24 {
+					a := 2 * math.Pi * float64(m) / 24
+					px, py := int(math.Round(cx+r0*math.Cos(a))), int(math.Round(cy+r0*math.Sin(a)))
+					v := lumaAt(bg, px, py)
+					vals = append(vals, v)
+					gradSum += math.Abs(lumaAt(bg, px+1, py)-v) + math.Abs(lumaAt(bg, px, py+1)-v)
+				}
+			}
+			mean := 0.0
+			for _, v := range vals {
+				mean += v
+			}
+			mean /= float64(len(vals))
+			for _, v := range vals {
+				outerVar[si] += (v - mean) * (v - mean)
+			}
+			outerGrad[si] = gradSum
+
+			for m := range 24 {
+				a := 2 * math.Pi * float64(m) / 24
+				cNear := sampleBilinear(bg, cx+21.5*math.Cos(a), cy+21.5*math.Sin(a))
+				cFar := sampleBilinear(bg, cx+29.5*math.Cos(a), cy+29.5*math.Sin(a))
+				radDiff += math.Abs(cNear[0]-cFar[0]) + math.Abs(cNear[1]-cFar[1]) + math.Abs(cNear[2]-cFar[2])
+				sin += lumaAt(bg, int(math.Round(cx+11*math.Cos(a))), int(math.Round(cy+11*math.Sin(a))))
+				sout += lumaAt(bg, int(math.Round(cx+26*math.Cos(a))), int(math.Round(cy+26*math.Sin(a))))
+			}
+			radialErr[si] = radDiff
+			contrast[si] = math.Abs(sin - sout)
+		}
+
+		argmax := func(a [3]float64) int {
+			b := 0
+			if a[1] > a[b] {
+				b = 1
+			}
+			if a[2] > a[b] {
+				b = 2
+			}
+			return b
+		}
+		argmin := func(a [3]float64) int {
+			b := 0
+			if a[1] < a[b] {
+				b = 1
+			}
+			if a[2] < a[b] {
+				b = 2
+			}
+			return b
+		}
+		pass := func(idx int) bool {
+			return math.Abs(slots[idx]*Track-p.AnswerX()) <= Tolerance
+		}
+		if pass(argmax(outerVar)) {
+			hitOuterVar++
+		}
+		if pass(argmax(outerGrad)) {
+			hitOuterGrad++
+		}
+		if pass(argmin(radialErr)) {
+			hitRadialJump++
+		}
+		if pass(argmin(contrast)) {
+			hitMinContrast++
+		}
+		if pass(argmax(contrast)) {
+			hitMaxContrast++
+		}
+	}
+
+	// Under 1/3 permutation symmetry (expected 40/120 = 33.3%, sigma ~5.2),
+	// no bg.jpg-only probe should leak true-slot identity (> 55/120 = 45.8%).
+	for name, hits := range map[string]int{
+		"argmax_outer_variance":  hitOuterVar,
+		"argmax_outer_gradient":  hitOuterGrad,
+		"argmin_radial_jump":     hitRadialJump,
+		"argmin_cavity_contrast": hitMinContrast,
+		"argmax_cavity_contrast": hitMaxContrast,
+	} {
+		if hits > 55 {
+			t.Fatalf("bg.jpg-only %s leaked true slot: %d/%d (%.1f%% > 33.3%% symmetry bound)",
+				name, hits, samples, 100*float64(hits)/samples)
 		}
 	}
 }
