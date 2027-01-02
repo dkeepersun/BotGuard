@@ -150,7 +150,8 @@ if (!res.passed) {
   <span class="c">// 通过，但获取成本较低或风险偏高：追加短信验证码等二次验证后再放行</span>
 }</pre></div></div></div>
       <div class="card"><div class="card-head"><h2>后端 · Python SDK</h2></div><div class="card-body"><div class="snippet-wrap"><button class="btn copy sm" data-copy="#sn-python">复制</button>
-<pre class="snippet" id="sn-python"><span class="c"># pip install botguard</span>
+<pre class="snippet" id="sn-python"><span class="c"># 暂未发布到 PyPI，从源码安装（不要直接 pip install botguard）：
+# pip install "botguard @ git+https://github.com/dkeepersun/BotGuard.git@v0.10.0#subdirectory=packages/python"</span>
 import os
 from botguard import Client
 

@@ -235,7 +235,7 @@ func TestConsoleEndToEnd(t *testing.T) {
 	for _, want := range []string{
 		"商城", key, "https://gw.example/sdk/v1/load.js", "还没有允许来源", "login", "data-app-switch", "论坛",
 		"@botguard/node", "{ appKey: '" + key + "' }", "!res.passed", "res.stepUp()",
-		"pip install botguard", "from botguard import Client", "app_key='" + key + "'", "if not res.passed:", "res.step_up()",
+		`pip install "botguard @ git+https://github.com/dkeepersun/BotGuard.git@v0.10.0#subdirectory=packages/python"`, "from botguard import Client", "app_key='" + key + "'", "if not res.passed:", "res.step_up()",
 		`id="sn-java"`, "后端 · Java SDK",
 		`BotGuardClient.builder("https://gw.example", System.getenv("BOTGUARD_SECRET_ID"), System.getenv("BOTGUARD_SECRET_KEY")).appKey("` + key + `").build()`,
 		`VerifyResult res = client.verifyToken(token, "login");`, "!res.isPassed()", "res.stepUp() != null",
