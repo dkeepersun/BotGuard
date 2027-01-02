@@ -367,11 +367,11 @@ func TestCheckPullbackAndShortDragNoFalseTeleport(t *testing.T) {
 	}
 
 	// 2. Small-angle rotate drag (25 px total) with natural initial brisk step (16 px > 25*0.5):
-	// maxStep floor of 45 px ensures zero false TELEPORT on short drags.
+	// up to 65% of a short drag in one step is no TELEPORT.
 	shortDrag := []Point{
 		{0, 0, 0},
 		{18, 4.5, 0.4},
-		{35, 19.5, 1.1}, // dx = 15.0 px (> 25*0.5 = 12.5 px, <= 45 px)
+		{35, 19.5, 1.1}, // dx = 15.0 px (> 25*0.5 = 12.5 px, <= 25.5*0.65)
 		{54, 23.2, 1.3},
 		{76, 25.4, 1.2},
 		{110, 26.1, 0.9},
@@ -450,6 +450,22 @@ func TestSliderFlatSkyLandmarksAndAntiAliasedPiece(t *testing.T) {
 		std := math.Sqrt(math.Max(0, sq/float64(max(1, opaqueN))-mean*mean))
 		if std < 14.0 {
 			t.Fatalf("seed %d: flat-sky piece lacks landmark ribbon contrast (std=%.2f)", seed, std)
+		}
+	}
+}
+
+func TestCheckShortDragTeleportRejected(t *testing.T) {
+	for _, tc := range []struct{ answer, jump float64 }{{25, 23}, {40, 38}, {60, 44}, {80, 44}} {
+		from := (tc.answer - tc.jump) / 2
+		to := from + tc.jump
+		pts := []Point{
+			{0, 0, 0}, {24, from * 0.3, 0.4}, {51, from * 0.7, 1.1}, {83, from, 1.3},
+			{101, to, 1.2},
+			{148, to + (tc.answer-to)*0.5, 0.9}, {203, to + (tc.answer-to)*0.8, 0.8},
+			{262, tc.answer, 0.7}, {345, tc.answer, 0.7},
+		}
+		if got := Check(tc.answer, tc.answer, 9.5, pts, "mouse"); got != ReasonTeleport {
+			t.Errorf("%.0f px jump in a %.0f px drag: got %q, want %q", tc.jump, tc.answer, got, ReasonTeleport)
 		}
 	}
 }

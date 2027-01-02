@@ -32,7 +32,7 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 3. 每个应用允许来源 `http://localhost:8080` 和 `http://127.0.0.1:8080`，配置 **22 个 action**（常规 SHA-256 PoW 均为 8 道子题、每题约 3000 次哈希）：
    - `login` 为 `adaptive`（开启全部 **20 种交互题型**）；
    - `register`、`comment`、`share`、`orbit`、`post`、`checkin`、`coupon`、`ribbon`、`invite`、`pay`、`booking`、`redeem`、`vote`、`topology`、`shadow`、`hybrid`、`gabor`、`radar`、`slit`、`scene3d` 为 `interactive`，分别固定出滑块、旋转对齐、推理拼图、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、六宫格计数、空间推理、格式塔与拓扑选格、3D 假影子立辨、背景巨像跃出、波纹圆环跃出、动态迷彩跃出、百叶窗狭缝透视、三维空间推理；
-   - `transfer` 开启了 **L4 堡垒模式**（`-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan,slider_orbit -durable-consume -reject-exact-ip`）：第 1 轮随机抽取静态直觉一击题或曲线轨道题，通过后服务端返回 `step_up: true` 原地无缝跨感知族切换至第 2 轮动态时空一击题（`motion` / `slit_scan`），真人点两下约 2.4 秒丝滑过关；
+   - `transfer` 开启了 **L4 堡垒模式**（`-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan -durable-consume -reject-exact-ip`）：第 1 轮随机抽取静态直觉一击题，通过后服务端返回 `step_up: true` 原地无缝跨感知族切换至第 2 轮动态时空一击题（`motion` / `slit_scan`），真人点两下约 2.4 秒丝滑过关；
    - 其中高价值操作 `redeem`（兑换）额外开启了 `-require-intent -durable-consume`：前端必须携带服务端离线预签发的 `bgi1` 业务意图票据才能请求 `/v1/challenges`（缺失返回 `403 INTENT_REQUIRED`），且核验通过的 token 除写入 Redis 外还会同步落库到 MySQL `botguard_consumed_token` 防双花持久化账本，即使 Redis 主从切换或故障丢失数据也能阻止双花并保持同 `request_id` 幂等重放；
    - `gateway.yaml` 同时开启了演示参数的高风险内存困难工作量证明 `Challenge.Argon2id`（`1024 KiB × 2 轮`、4 道子题、难度 4，并发上限 4、内存上限 64 MB），进入高风险档时约 50–100 ms 即可在浏览器或服务端看到 `argon2id-target-v1` 的签发与校验；
    - 已有演示数据在每次启动时也会同步这些 action 配置（配置没变时不会产生新的策略版本和审计记录）；
@@ -64,7 +64,7 @@ docker compose -f examples/demo/docker-compose.yml down -v   # 连数据一起�
 - **秒杀（动态迷彩跃出 `motion`）**：1-Tap 动态题（192×120×10 帧 @ 18fps），单帧与背景散斑同分布零泄露，动起来刚性粗壮图标以 3.7~4.2px/帧跃出，单击即过。
 - **透视（百叶窗狭缝透视 `slit_scan`）**：1-Tap 动态题（224×140×12 帧 @ 20fps），全画布统一百叶窗栅格（~73% 遮挡 + 同色柔和木纹色带），单击栅栏后与参考图标一致的平滑滑行大图标即过。
 - **鉴定（三维空间推理 `spatial_3d`）**：纯 Go 光线投射渲染三维立体桌面，按 ≤ 12 字精简空间提示（圆锥所指、底座/上方或最前物体）依次点击。
-- **转账（L4 堡垒双轮异构 `transfer`）**：开启 `-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan,slider_orbit -durable-consume -reject-exact-ip`，第 1 轮静态直觉/曲线轨道题通过后原地无缝切换至跨感知族第 2 轮（优先动态时空一击题），真人点两下约 2.4 秒丝滑过关才签发一次性 token。
+- **转账（L4 堡垒双轮异构 `transfer`）**：开启 `-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan -durable-consume -reject-exact-ip`，第 1 轮静态直觉题通过后原地无缝切换至跨感知族第 2 轮（优先动态时空一击题），真人点两下约 2.4 秒丝滑过关才签发一次性 token。
 
 面板下方的「无法完成验证？」是无障碍备用路径。
 

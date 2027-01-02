@@ -195,7 +195,7 @@ const HINTS = {
   radar: '秒杀固定出 1-Tap 莫拉维克时空题「动态迷彩跃出」（motion，192×120×10 帧 @ 18fps）：单帧与背景散斑 100% 同分布零泄露，动起来粗壮刚性图标以 3.7~4.2px/帧（>=2.2×慢漂移背景）如刀刻般跃出，点一下即过。',
   slit: '透视固定出 1-Tap 莫拉维克时空题「百叶窗狭缝透视」（slit_scan，224×140×12 帧 @ 20fps）：全画布统一百叶窗栅格（~73% 遮挡 + 同色柔和木纹色带），人脑时空整合瞬间看清栅栏后平滑滑行的大图标，点一下即过。',
   scene3d: '鉴定固定出三维空间推理（spatial_3d，≤ 12 字精简题干）：按圆锥所指、底座/上方叠放或最前物体依次点击。',
-  transfer: '转账开启 L4 堡垒模式（-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan,slider_orbit）：第 1 轮随机抽取静态直觉一击题或曲线轨道题（含干扰缺口，需对准图案颜色一致处），第 2 轮强制跨感知族切换至动态时空题或异构高防一击题，真人约 2.4 秒丝滑过关，AI 双轮联合突破率 < 0.5%。',
+  transfer: '转账开启 L4 堡垒模式（-security-level fortress -kinds shadow_anomaly,hybrid_pop,gabor_pop,motion,slit_scan）：第 1 轮随机抽取静态直觉一击题，第 2 轮强制跨感知族切换至动态时空一击题（motion / slit_scan），真人约 2.4 秒丝滑过关，AI 双轮联合突破率 < 0.5%。',
 };
 const voucherField = document.getElementById('voucher-field');
 const voucherInput = document.getElementById('voucher-input');

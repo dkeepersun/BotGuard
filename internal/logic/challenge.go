@@ -301,6 +301,7 @@ func (g *Gateway) chooseKind(policy domain.ActionPolicy, level string, fallback 
 		// System-1 static intuition high-defense kinds (shadow_anomaly,
 		// hybrid_pop, gabor_pop) that have at least one heterogeneous perceptual
 		// family available for Round 2 (~2.4s smooth two-round completion).
+		kinds = fortressKinds(kinds)
 		var starterPool []string
 		for _, k := range kinds {
 			if !fortressStarterKind(k) {
@@ -1566,6 +1567,21 @@ func kindFamily(k string) string {
 	}
 }
 
+// fortressKinds drops slider_orbit from both fortress rounds: its orbit parameters
+// are public, so a script finds the true slot by correlating the piece with the
+// surroundings of each cutout (see tools/vlmbench). It stays only when the action
+// offers no two perceptual families without it, which would cost the second round
+// its heterogeneity.
+func fortressKinds(kinds []string) []string {
+	rest := slices.DeleteFunc(slices.Clone(kinds), func(k string) bool { return k == domain.KindSliderOrbit })
+	for _, k := range rest {
+		if kindFamily(k) != kindFamily(rest[0]) {
+			return rest
+		}
+	}
+	return kinds
+}
+
 func fortressStarterKind(k string) bool {
 	return kindFamily(k) == "kinematic" ||
 		k == domain.KindShadowAnomaly ||
@@ -1580,6 +1596,9 @@ func fortressStarterKind(k string) bool {
 func pickHeterogeneousKind(policy domain.ActionPolicy, lang, round1Kind string) string {
 	pol := readable(policy, lang)
 	offered := actionKinds(pol)
+	if domain.NormalizeSecurityLevel(policy.SecurityLevel) == domain.SecurityFortress {
+		offered = fortressKinds(offered)
+	}
 	fam1 := kindFamily(round1Kind)
 	var diffFam, diffKind, temporalPool, highDefPool []string
 	for _, k := range offered {

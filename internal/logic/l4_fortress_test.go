@@ -22,6 +22,7 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
 	"github.com/dkeepersun/BotGuard/internal/service/intent"
 	"github.com/dkeepersun/BotGuard/internal/service/pow"
+	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"github.com/dkeepersun/BotGuard/internal/service/risk"
 	"github.com/dkeepersun/BotGuard/internal/service/signature"
 	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
@@ -1196,5 +1197,44 @@ func TestL4Round2SealExpiry2In1TouchDragAndRestingGrid(t *testing.T) {
 		Signals: clean(), SignalsSealed: "", StepUp: true, // stripped!
 	}); code(err) != "ANSWER_INVALID" {
 		t.Fatalf("expected stripped signals_sealed on Round 2 to reject ANSWER_INVALID, got %v", err)
+	}
+}
+
+func TestFortressExcludesSliderOrbit(t *testing.T) {
+	g := newHarness(t).g
+	draws := func(level, riskLevel string, kinds ...string) (r1, r2 map[string]bool) {
+		pol := domain.ActionPolicy{Enabled: true, Mode: domain.ModeAdaptive, Kinds: kinds, SecurityLevel: level}
+		r1, r2 = map[string]bool{}, map[string]bool{}
+		for i := range 60 {
+			k, _ := g.chooseKind(pol, riskLevel, false, nil, func(n int) int { return i % n })
+			r1[k] = true
+			r2[pickHeterogeneousKind(pol, prompt.ZhCN, k)] = true
+		}
+		return r1, r2
+	}
+	for _, riskLevel := range []string{risk.LevelLow, risk.LevelMedium, risk.LevelHigh} {
+		r1, r2 := draws(domain.SecurityFortress, riskLevel, domain.InteractiveKinds...)
+		if r1[domain.KindSliderOrbit] || r2[domain.KindSliderOrbit] {
+			t.Errorf("risk %s: fortress drew slider_orbit: round 1 %v, round 2 %v", riskLevel, r1, r2)
+		}
+		if len(r1) < 2 || len(r2) < 2 {
+			t.Errorf("risk %s: fortress draws not diverse: round 1 %v, round 2 %v", riskLevel, r1, r2)
+		}
+	}
+
+	// Without slider_orbit only one family is left: keep it so the two rounds still differ.
+	pol := domain.ActionPolicy{
+		Enabled: true, Mode: domain.ModeAdaptive, SecurityLevel: domain.SecurityFortress,
+		Kinds: []string{domain.KindSliderOrbit, domain.KindMotion, domain.KindSlitScan},
+	}
+	k1, _ := g.chooseKind(pol, risk.LevelLow, false, nil, func(int) int { return 0 })
+	if k2 := pickHeterogeneousKind(pol, prompt.ZhCN, k1); kindFamily(k1) == kindFamily(k2) {
+		t.Errorf("fortress rounds share a family: %s then %s", k1, k2)
+	}
+
+	// Other security levels still offer it.
+	pol.SecurityLevel, pol.Mode, pol.Kinds = domain.SecurityStandard, domain.ModeInteractive, []string{domain.KindSliderOrbit, domain.KindMotion, domain.KindGestalt}
+	if k, _ := g.chooseKind(pol, risk.LevelLow, false, nil, func(int) int { return 0 }); k != domain.KindSliderOrbit {
+		t.Errorf("standard level drew %s, want slider_orbit", k)
 	}
 }

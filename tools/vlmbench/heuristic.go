@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -470,13 +472,19 @@ func absInt(v int) int {
 	return v
 }
 
-// solveSliderOrbitHeuristic applies an unrotated luma-contrast probe along the
-// orbit curve P(u) without coupled rotational template matching, illustrating
-// how 1D unrotated slider CV degrades under decoy orbit slots + coupled rotation.
+// solveSliderOrbitHeuristic attacks slider_orbit with everything the browser gets:
+// the background, the piece and the orbit parameters. It finds the cutouts by
+// tracing the piece outline (rotated by Θ(u)) for a bright rim along P(u), then
+// picks the one whose surroundings best continue the piece, by normalized
+// correlation over rays. Mean and gain cancel out, so recolouring does not stop it.
 func solveSliderOrbitHeuristic(s Sample) (int, error) {
 	bgImg, _, err := decodeDataURLImage(s.RawBackgroundDataURL)
 	if err != nil {
 		return 0, fmt.Errorf("decode slider_orbit bg: %w", err)
+	}
+	pieceImg, _, err := decodeDataURLImage(s.RawOverlayDataURL)
+	if err != nil {
+		return 0, fmt.Errorf("decode slider_orbit piece: %w", err)
 	}
 	bg := toRGBAImage(bgImg)
 	w, h := bg.Rect.Dx(), bg.Rect.Dy()
@@ -484,36 +492,99 @@ func solveSliderOrbitHeuristic(s Sample) (int, error) {
 	if track <= 0 {
 		track = w - s.PieceSz
 	}
-	bestX := track / 2
-	bestContrast := -1.0
-	for x := 48; x < track-12; x += 2 {
+	rgbAt := func(x, y float64) [3]float64 {
+		px, py := max(0, min(w-1, int(math.Floor(x)))), max(0, min(h-1, int(math.Floor(y))))
+		i := bg.PixOffset(px, py)
+		return [3]float64{float64(bg.Pix[i]), float64(bg.Pix[i+1]), float64(bg.Pix[i+2])}
+	}
+	luma := func(c [3]float64) float64 { return 0.299*c[0] + 0.587*c[1] + 0.114*c[2] }
+
+	const rays = 48
+	half := float64(s.PieceSz) / 2
+	var outline [rays]float64
+	var inner [rays][3]float64
+	for k := range rays {
+		sin, cos := math.Sincos(2 * math.Pi * float64(k) / rays)
+		at := func(r float64) color.NRGBA {
+			p := pieceImg.Bounds().Min
+			return color.NRGBAModel.Convert(pieceImg.At(p.X+int(half+r*cos), p.Y+int(half+r*sin))).(color.NRGBA)
+		}
+		for r := half - 1; r > 8; r -= 0.25 {
+			if at(r).A > 127 {
+				outline[k] = r
+				break
+			}
+		}
+		for _, r := range [3]float64{9, 11, 13} {
+			c := at(r)
+			inner[k][0] += float64(c.R) / 3
+			inner[k][1] += float64(c.G) / 3
+			inner[k][2] += float64(c.B) / 3
+		}
+	}
+
+	type cand struct {
+		x         int
+		rim, corr float64
+	}
+	cands := make([]cand, 0, track)
+	for x := 40; x < track-12; x++ {
 		u := float64(x) / float64(track)
 		om := 1 - u
 		cx := om*om*s.OrbitP0[0] + 2*om*u*s.OrbitP1[0] + u*u*s.OrbitP2[0]
 		cy := om*om*s.OrbitP0[1] + 2*om*u*s.OrbitP1[1] + u*u*s.OrbitP2[1]
-		var sin, sout float64
-		var nin, nout int
-		for a := 0.0; a < 2*math.Pi; a += math.Pi / 12 {
-			ix, iy := int(math.Round(cx+11*math.Cos(a))), int(math.Round(cy+11*math.Sin(a)))
-			ox, oy := int(math.Round(cx+26*math.Cos(a))), int(math.Round(cy+26*math.Sin(a)))
-			if ix >= 0 && iy >= 0 && ix < w && iy < h {
-				sin += pixelLuma(bg, ix, iy)
-				nin++
-			}
-			if ox >= 0 && oy >= 0 && ox < w && oy < h {
-				sout += pixelLuma(bg, ox, oy)
-				nout++
+		theta := (s.Theta0 + s.Omega*u) * math.Pi / 180
+		c := cand{x: x}
+		var outer [rays][3]float64
+		for k := range rays {
+			sin, cos := math.Sincos(2*math.Pi*float64(k)/rays + theta)
+			at := func(r float64) [3]float64 { return rgbAt(cx+r*cos, cy+r*sin) }
+			c.rim += luma(at(outline[k]-0.6)) - 0.5*(luma(at(outline[k]-4))+luma(at(outline[k]+4)))
+			for _, r := range [3]float64{28, 30, 32} {
+				v := at(r)
+				for ch := range 3 {
+					outer[k][ch] += v[ch] / 3
+				}
 			}
 		}
-		if nin > 0 && nout > 0 {
-			c := math.Abs(sin/float64(nin) - sout/float64(nout))
-			if c > bestContrast {
-				bestContrast = c
-				bestX = x
+		for ch := range 3 {
+			var mi, mo float64
+			for k := range rays {
+				mi += inner[k][ch] / rays
+				mo += outer[k][ch] / rays
 			}
+			var io, ii, oo float64
+			for k := range rays {
+				di, do := inner[k][ch]-mi, outer[k][ch]-mo
+				io += di * do
+				ii += di * di
+				oo += do * do
+			}
+			c.corr += io / math.Sqrt(ii*oo+1)
+		}
+		cands = append(cands, c)
+	}
+	if len(cands) == 0 {
+		return track / 2, nil
+	}
+	slices.SortStableFunc(cands, func(a, b cand) int { return cmp.Compare(b.rim, a.rim) })
+	var slots []cand
+	for _, c := range cands {
+		near := slices.ContainsFunc(slots, func(o cand) bool { return max(c.x-o.x, o.x-c.x) < 30 })
+		if !near {
+			slots = append(slots, c)
+		}
+		if len(slots) == 3 {
+			break
 		}
 	}
-	return bestX, nil
+	best := slots[0]
+	for _, c := range slots[1:] {
+		if c.corr > best.corr {
+			best = c
+		}
+	}
+	return best.x, nil
 }
 
 // solveOneTapCVProbe implements classical CV attacks against the 5 Moravec 1-Tap

@@ -66,7 +66,9 @@ func Check(answerX, submittedX, tolerance float64, points []Point, input string)
 		maxX = math.Max(maxX, p.X)
 	}
 	span := maxX - minX
-	maxStep := max(span*0.5, 45.0)
+	// A brisk first step can cover more than half of a short drag, but never nearly
+	// all of it: allow up to 65% of the span, capped at 30 px, before the 50% rule.
+	maxStep := max(span*0.5, min(span*0.65, 30.0))
 	var dts, speeds []float64
 	maxY := 0.0
 	for i := 1; i < len(points); i++ {
