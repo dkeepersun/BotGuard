@@ -77,7 +77,7 @@ if (!$result->passed()) {
 | 浏览器组件 | `@botguard/browser` | `npm install @botguard/browser`，或直接引用 gateway 上的脚本 | [packages/browser](packages/browser/README.md) |
 | Node.js / TypeScript | `@botguard/node` | `npm install @botguard/node` | [packages/node](packages/node/README.md) |
 | Python | `botguard` | `pip install botguard` | [packages/python](packages/python/README.md) |
-| Java 17+ | `io.botguard:botguard-sdk`（`io.botguard.sdk`） | Maven 依赖 `io.botguard:botguard-sdk:0.1.0` | [packages/java](packages/java/README.md) |
+| Java 17+ | `io.botguard:botguard-sdk`（`io.botguard.sdk`） | Maven 依赖 `io.botguard:botguard-sdk:0.2.0` | [packages/java](packages/java/README.md) |
 | PHP | `botguard/php-sdk` | `composer require botguard/php-sdk` | [packages/php](packages/php/README.md) |
 | Laravel | `botguard/laravel` | `composer require botguard/laravel` | [packages/laravel](packages/laravel/README.md) |
 | Go（`net/http`、`gin`、`go-zero`） | `github.com/dkeepersun/BotGuard/packages/go` | `go get github.com/dkeepersun/BotGuard/packages/go`（以及 `/gin`、`/gozero`） | [packages/go](packages/go/README.md) |

@@ -109,7 +109,7 @@ go get github.com/dkeepersun/BotGuard/packages/go
 go get github.com/dkeepersun/BotGuard/packages/go/gin
 go get github.com/dkeepersun/BotGuard/packages/go/gozero
 
-# Java 17+ 后端（Maven pom.xml 依赖坐标：io.botguard:botguard-sdk:0.1.0）
+# Java 17+ 后端（Maven pom.xml 依赖坐标：io.botguard:botguard-sdk:0.2.0）
 mvn -f packages/java/pom.xml install
 ```
 

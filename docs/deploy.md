@@ -275,6 +275,9 @@ v0.10.0（L4 / Fortress 多轮异构防御、20 种交互题型含 5 款莫拉�
    - 新增连续弃答反挑题计数（默认连续 5 次未核销命中 `CHALLENGE_GRINDING` +50 分锁定最难题，12 次直接 `429`）、`bgi1` `intent_hash` 维度频控与失败熔断（`INTENT_HIGH_RATE`、`INTENT_RECENT_FAILURES`）、网段失败熔断 `Risk.PrefixFailureBlockThreshold`（默认 60）以及 `v2` 60 秒时间窗 + `challenge_id` 绑定信号封套（向下兼容 `v1`）。
    - 可信反向代理除 `X-BG-TLS-Fingerprint` 外，现可通过 `X-BG-ASN-Class` 透传客户端网络类型（如 `idc` / `hosting` / `datacenter` / `cloud`，见下文「前置 nginx」），命中机房网络记 `IDC_NETWORK`（+25 分）。
    - `/v1/verify` 的 `risk_level` 严格保持 `"low" | "medium" | "high"` 三值契约不变（极高危在 `risk_reasons` 中附加 `CRITICAL_RISK`）；全部 6 款服务端 SDK 同步导出 `EXACT_IP_CHANGED` 并在 `IPChanged()` / `RejectIPChange` 中自动识别。
+5. **升级服务端 SDK 的行为变化（node `0.2.0`、php-sdk `0.3.0`、laravel `0.6.0`、Go 核心包 `v0.5.0`、java `0.2.0`）**：
+   - `ipChanged()` / `IPChanged()` 现在也把同网段内的精确出口变化（`EXACT_IP_CHANGED`）算作 IP 变化。已开启 `reject_ip_change`（Laravel）或 `RejectIPChange`（Go 中间件）、或自行按 `ipChanged()` 拒绝的业务，升级 SDK 后可能比以前拦得更多：运营商 CGNAT、多出口办公网的访客会在同一 `/24` 内换 IP。升级后先观察拒绝量；只想拦跨网段变化时，改为直接检查 `risk_reasons` 里的 `IP_CHANGED` / `VERIFY_IP_CHANGED`。
+   - 不升级 SDK 也能继续使用 v0.10.0 的 gateway，只是 `ipChanged()` 不识别 `EXACT_IP_CHANGED`。
 
 ### 更换 KEK
 
