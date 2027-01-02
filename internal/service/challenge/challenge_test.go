@@ -91,8 +91,20 @@ func TestSealedPrivateData(t *testing.T) {
 	if err != nil || string(private) != `{"x":183}` || p.Sealed == "" {
 		t.Fatalf("open: %q %v", private, err)
 	}
-	if strings.Contains(s, "183") {
-		t.Fatal("private data visible in the challenge")
+	// Look for the whole plaintext in the decoded bytes: a short needle such as
+	// "183" turns up in random base64 now and then.
+	payload, err := b64.DecodeString(strings.Split(s, ".")[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := b64.DecodeString(p.Sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, visible := range []string{s, string(payload), string(sealed)} {
+		if strings.Contains(visible, string(private)) {
+			t.Fatal("private data visible in the challenge")
+		}
 	}
 	// Rotation: a verify-only key still unseals what it sealed.
 	rotated, _ := NewKeyring([]Key{{ID: "k2", Secret: secretB, Active: true}, {ID: "k1", Secret: secretA}})
