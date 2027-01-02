@@ -7,7 +7,7 @@
 | 服务端（gateway、admin-web、botguard-ctl） | GitHub Releases（tar.gz、deb、rpm）、APT/YUM 软件源、GHCR 镜像 | `vX.Y.Z` | 一键安装脚本，见 [install.md](install.md) |
 | `@botguard/browser` | npm（及 GitHub Releases `.tgz`） | `browser-vX.Y.Z` | `npm install @botguard/browser` |
 | `@botguard/node` | npm（及 GitHub Releases `.tgz`） | `node-vX.Y.Z` | `npm install @botguard/node` |
-| `botguard`（Python SDK） | PyPI（及 GitHub Releases `.whl` / `.tar.gz`） | `python-vX.Y.Z` | `pip install botguard` |
+| `botguard`（Python SDK） | PyPI（及 GitHub Releases `.whl` / `.tar.gz`） | `python-vX.Y.Z` | 暂未发布，从源码安装，见 [`packages/python/README.md`](../packages/python/README.md)；发布后为 `pip install botguard` |
 | `botguard/php-sdk` | Packagist | `php-vX.Y.Z` | `composer require botguard/php-sdk` |
 | `botguard/laravel` | Packagist | `laravel-vX.Y.Z` | `composer require botguard/laravel` |
 | Go SDK 及 gin / go-zero 适配 | Go Modules（直接取本仓库） | `packages/go/vX.Y.Z`、`packages/go/gin/vX.Y.Z`、`packages/go/gozero/vX.Y.Z` | `go get github.com/dkeepersun/BotGuard/packages/go` |
@@ -19,7 +19,7 @@
 |---|---|---|
 | `@botguard/browser` | npm | `npm install @botguard/browser` |
 | `@botguard/node` | npm | `npm install @botguard/node` |
-| `botguard`（Python SDK） | PyPI | `pip install botguard` |
+| `botguard`（Python SDK） | 源码（暂未发布到 PyPI） | `pip install "botguard @ git+https://github.com/dkeepersun/BotGuard.git@v0.10.0#subdirectory=packages/python"` |
 | `botguard/php-sdk` | Packagist | `composer require botguard/php-sdk` |
 | `botguard/laravel` | Packagist | `composer require botguard/laravel` |
 | `packages/go`（及 `gin`、`gozero`） | Go Modules | `go get github.com/dkeepersun/BotGuard/packages/go` |
@@ -53,6 +53,8 @@
 2. 在最新的、CI 通过的 `main` 提交上重新打 `python-v0.1.0` 标签并推送。不要重跑旧工作流，它用的是旧代码。
 
 推送标签后包会**直接公开**，没有 npm 那样的人工批准；同一版本的文件不能重新上传。
+
+正式发布时，要把下面几处的源码安装命令改回 `pip install botguard`：`README.md`、`docs/sdk-integration.md`、`packages/python/README.md`、本文开头的两张表，以及管理后台的接入示例 `internal/adminweb/templates/app.html`（连同 `internal/adminweb/server_test.go` 里的断言）。其中 `packages/python/README.md` 会作为 PyPI 的项目说明，必须在打标签之前改好；其余几处等发布成功后再改。
 
 已有发布基础设施状态：
 

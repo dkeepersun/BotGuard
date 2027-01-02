@@ -76,7 +76,7 @@ if (!$result->passed()) {
 |---|---|---|---|
 | 浏览器组件 | `@botguard/browser` | `npm install @botguard/browser`，或直接引用 gateway 上的脚本 | [packages/browser](packages/browser/README.md) |
 | Node.js / TypeScript | `@botguard/node` | `npm install @botguard/node` | [packages/node](packages/node/README.md) |
-| Python | `botguard` | `pip install botguard` | [packages/python](packages/python/README.md) |
+| Python | `botguard` | 暂未发布到 PyPI，从源码安装：`pip install "botguard @ git+https://github.com/dkeepersun/BotGuard.git@v0.10.0#subdirectory=packages/python"` | [packages/python](packages/python/README.md) |
 | Java 17+ | `io.botguard:botguard-sdk`（`io.botguard.sdk`） | Maven 依赖 `io.botguard:botguard-sdk:0.2.0` | [packages/java](packages/java/README.md) |
 | PHP | `botguard/php-sdk` | `composer require botguard/php-sdk` | [packages/php](packages/php/README.md) |
 | Laravel | `botguard/laravel` | `composer require botguard/laravel` | [packages/laravel](packages/laravel/README.md) |

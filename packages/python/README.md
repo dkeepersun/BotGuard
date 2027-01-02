@@ -6,9 +6,13 @@ BotGuard 官方 Python 服务端核验 SDK：零第三方运行时依赖（仅�
 
 ## 安装
 
+暂未发布到 PyPI，请从本仓库的版本标签安装（需要本机有 `git`）：
+
 ```bash
-pip install botguard
+pip install "botguard @ git+https://github.com/dkeepersun/BotGuard.git@v0.10.0#subdirectory=packages/python"
 ```
+
+> 正式发布前不要直接运行 `pip install botguard`：PyPI 上的这个包名还不属于本项目，以后若出现同名包，可能是别人发布的。
 
 ## 快速开始
 

@@ -8,7 +8,7 @@
 |---|---|---|---|
 | `packages/browser` | `<botguard-widget>` Web Component、20 种交互题型渲染（含 1-Tap 直觉题与多帧精灵动画）与 L4 原地二轮追问（`step_up`）、Web Worker `sha256-target-v1` / `argon2id-target-v1` 求解、环境与运动学信号采集 | npm / gateway `/sdk/v1/` | `@botguard/browser` |
 | `packages/node` | 零运行时依赖的 Node.js / TypeScript 服务端 verify 客户端，以及同时支持 Express / Connect 与 Web Standard `Request` 的 `createGuard` | npm | `@botguard/node` |
-| `packages/python` | 零第三方依赖的 Python（`>= 3.10`，含 `py.typed`）服务端 verify 客户端与 Web 框架无关的 `Guard` | PyPI | `botguard` |
+| `packages/python` | 零第三方依赖的 Python（`>= 3.10`，含 `py.typed`）服务端 verify 客户端与 Web 框架无关的 `Guard` | 源码安装（暂未发布到 PyPI） | `botguard` |
 | `packages/java` | 零第三方运行时依赖的 Java 17+（标准库 `java.net.http.HttpClient` + `javax.crypto`）服务端 verify 客户端与 `BotGuardGuard` 策略守卫 | Maven / GitHub Releases | `io.botguard:botguard-sdk`（包 `io.botguard.sdk`） |
 | `packages/go` | 标准库 Go（`>= 1.22`）服务端 verify 客户端、`net/http` `Guard` 中间件，以及 `gin`、`go-zero` 独立适配子模块 | Go Modules | `github.com/dkeepersun/BotGuard/packages/go`（及 `/gin`、`/gozero`） |
 | `packages/php` | 无框架依赖的 PHP（`>= 8.1`，仅需 `ext-curl`）verify 核心客户端与传输抽象 | Composer / Packagist | `botguard/php-sdk` |
@@ -97,8 +97,8 @@ npm install @botguard/browser
 # Node.js / TypeScript 后端
 npm install @botguard/node
 
-# Python 后端
-pip install botguard
+# Python 后端（暂未发布到 PyPI，从源码标签安装；不要直接 pip install botguard）
+pip install "botguard @ git+https://github.com/dkeepersun/BotGuard.git@v0.10.0#subdirectory=packages/python"
 
 # PHP / Laravel 后端
 composer require botguard/php-sdk
