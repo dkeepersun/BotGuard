@@ -1,7 +1,7 @@
 // node --test packages/browser/test/*.test.mjs
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { $, flush, gateway, setup, solveAll, solutions, state, teardown, tick, widget } from './harness.mjs';
+import { $, challenges, flush, gateway, setup, solveAll, solutions, state, teardown, tick, until, widget } from './harness.mjs';
 import { classifyChallenge, VERSION } from '../src/botguard.js';
 import { sealSignals } from '../src/signals.js';
 import { yieldToMain } from '../src/solver.js';
@@ -444,6 +444,7 @@ test('sealed widget sends both signals_sealed (clock-offset corrected) and plain
 
     fakeNowMs += 120 * 1000; // 2 minutes after page load
     const pending = el.verify();
+    await until(() => challenges().length > 0, 'the sealed issue request');
     await flush();
 
     const issueBody = gateway.calls.find((c) => c.url.endsWith('/v1/challenges')).body;

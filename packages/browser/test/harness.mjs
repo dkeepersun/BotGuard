@@ -117,6 +117,15 @@ export async function flush(n = 30) {
   for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
 }
 
+/** Waits for work that leaves the event loop, such as WebCrypto: how many turns it takes depends on the machine. */
+export async function until(cond, what) {
+  const deadline = performance.now() + 5000;
+  while (!cond()) {
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
 /** Answers every running worker, then lets the widget react. */
 export async function solveAll() {
   for (const w of liveWorkers()) w.solveAll();
