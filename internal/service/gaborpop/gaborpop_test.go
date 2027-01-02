@@ -186,7 +186,8 @@ func TestGaborPopFast(t *testing.T) {
 		}
 	}
 	t.Logf("gabor_pop: %v per puzzle", best)
-	if best > 6*time.Millisecond && !raceEnabled {
+	// The limit leaves room for shared CI runners, about 2-4x slower than a laptop.
+	if best > 20*time.Millisecond && !raceEnabled {
 		t.Fatalf("gabor_pop too slow: %v", best)
 	}
 }

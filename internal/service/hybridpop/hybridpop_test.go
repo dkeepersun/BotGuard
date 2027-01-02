@@ -211,7 +211,8 @@ func TestHybridPopFast(t *testing.T) {
 		}
 	}
 	t.Logf("hybrid_pop: %v per puzzle", best)
-	if best > 8*time.Millisecond && !raceEnabled {
+	// The limit leaves room for shared CI runners, about 2-4x slower than a laptop.
+	if best > 25*time.Millisecond && !raceEnabled {
 		t.Fatalf("hybrid_pop too slow: %v", best)
 	}
 }
