@@ -56,10 +56,6 @@ func (t Time) readable() bool {
 	return math.Min(d, 360-d) >= minHandGap
 }
 
-func round5(minutes float64) Time {
-	return Time((int(math.Round(minutes/5))*5%720 + 720) % 720)
-}
-
 // fromHands is the time whose hour hand points at hour° and minute hand at
 // minute°, rounded to five minutes; hour picks the hour, minute the minutes.
 func fromHands(hour, minute float64) Time {
@@ -83,48 +79,68 @@ func apart(a, b Time) int {
 	return min(d, 720-d)
 }
 
-// decoys proposes times a careless reader confuses with the targets.
+var targetMinuteChoices = [10]int{0, 5, 10, 15, 20, 25, 30, 35, 40, 45}
+
+// decoys proposes swapped-hand and mirrored-face readings that models confuse
+// with the targets while staying >= 15 minutes apart for human readers.
 func decoys(r *rand.Rand, targets []Time) []Time {
 	var out []Time
 	for _, t := range targets {
-		off := []int{-10, -5, 5, 10}
-		out = append(out, t.swapped(), t.mirrored(), round5(float64(int(t)+off[r.IntN(len(off))])))
+		out = append(out, t.swapped(), t.mirrored())
 	}
 	r.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
 	return out
 }
 
-// pickTimes chooses the targets and decoys: all readable and pairwise
-// distinct, decoys preferring the confusable times.
+// pickTimes chooses the targets and decoys: targets pick minutes exclusively
+// from {0..45} (avoiding :50/:55 hour-hand wrap illusion), and every decoy is
+// >= 15 minutes apart from all clocks and never same-minute ±1h (apart == 60)
+// from any target.
 func pickTimes(r *rand.Rand, n int) ([]Time, bool) {
 	var times []Time
-	// gap is the least distance, in minutes, to every time already chosen.
-	ok := func(t Time, gap int) bool {
+	validTarget := func(t Time) bool {
 		if !t.readable() {
 			return false
 		}
 		for _, u := range times {
-			if apart(t, u) < gap {
+			if apart(t, u) < 30 || apart(t, u) == 60 {
+				return false
+			}
+		}
+		return len(times) == 0 || (apart(t.swapped(), times[0]) >= 15 && apart(t.mirrored(), times[0]) >= 15)
+	}
+	for tries := 0; len(times) < Targets && tries < 400; tries++ {
+		h := r.IntN(12)
+		m := targetMinuteChoices[r.IntN(len(targetMinuteChoices))]
+		t := Time(h*60 + m)
+		if validTarget(t) {
+			times = append(times, t)
+		}
+	}
+	if len(times) < Targets {
+		return nil, false
+	}
+	validDecoy := func(t Time) bool {
+		if !t.readable() {
+			return false
+		}
+		for i, u := range times {
+			if apart(t, u) < 15 {
+				return false
+			}
+			if i < Targets && apart(t, u) == 60 {
 				return false
 			}
 		}
 		return true
 	}
-	// The targets are well apart and not each other's swap or mirror, so the
-	// prompt never names two confusable times.
-	for len(times) < Targets {
-		t := Time(r.IntN(144) * 5)
-		if ok(t, 30) && (len(times) == 0 || apart(t.swapped(), times[0]) >= 30 && apart(t.mirrored(), times[0]) >= 30) {
-			times = append(times, t)
-		}
-	}
-	for _, d := range decoys(r, times) {
-		if len(times) < n && ok(d, 5) {
+	for _, d := range decoys(r, times[:Targets]) {
+		if len(times) < n && validDecoy(d) {
 			times = append(times, d)
 		}
 	}
-	for tries := 0; len(times) < n && tries < 100; tries++ {
-		if t := Time(r.IntN(144) * 5); ok(t, 5) {
+	for tries := 0; len(times) < n && tries < 300; tries++ {
+		if t := Time(r.IntN(144) * 5); validDecoy(t) {
 			times = append(times, t)
 		}
 	}
@@ -138,9 +154,10 @@ type face struct {
 	style   int
 	// rot turns the whole face, hands included; only faces whose 12 is
 	// marked are turned, so "up" stays readable.
-	rot       float64
-	fill, rim color.RGBA
-	hand      color.RGBA
+	rot        float64
+	fill, rim  color.RGBA
+	hand       color.RGBA
+	minuteHand color.RGBA
 }
 
 const (
@@ -206,13 +223,19 @@ func generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, []face, error) {
 		for i := range faces {
 			f := &faces[i]
 			f.t = times[i]
-			f.style = r.IntN(styles)
-			if f.style != styleArabic || r.IntN(2) == 0 {
-				f.rot = (r.Float64()*2 - 1) * 12
+			// Only styleArabic (all 12 numerals) and styleQuarters (12/3/6/9)
+			// with upright orientation (rot = 0) so humans read hands without
+			// mental rotation or tick counting.
+			f.style = r.IntN(2)
+			f.rot = 0
+			f.fill = imagegen.HSV(r.Float64()*360, 0.04+r.Float64()*0.10, 0.95+r.Float64()*0.05)
+			f.rim = imagegen.HSV(r.Float64()*360, 0.3+r.Float64()*0.5, 0.25+r.Float64()*0.35)
+			f.hand = color.RGBA{22, 26, 34, 255}
+			if r.IntN(2) == 0 {
+				f.minuteHand = color.RGBA{198, 28, 46, 255} // crimson minute hand
+			} else {
+				f.minuteHand = color.RGBA{22, 82, 206, 255} // sapphire minute hand
 			}
-			f.fill = imagegen.HSV(r.Float64()*360, 0.05+r.Float64()*0.18, 0.93+r.Float64()*0.07)
-			f.rim = imagegen.HSV(r.Float64()*360, 0.3+r.Float64()*0.5, 0.25+r.Float64()*0.4)
-			f.hand = imagegen.HSV(r.Float64()*360, 0.2+r.Float64()*0.6, 0.08+r.Float64()*0.22)
 		}
 
 		bg, _ := src.Background(r, Width, Height)
@@ -237,7 +260,7 @@ func generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, []face, error) {
 		}
 		var targets []click.Target
 		for _, f := range faces[:Targets] {
-			targets = append(targets, click.Target{X: f.x, Y: f.y, R: f.r * 0.85})
+			targets = append(targets, click.Target{X: f.x, Y: f.y, R: f.r * 0.95})
 		}
 		t := clockPrompt(r.IntN(4), faces[0].t.String(), faces[1].t.String())
 		return click.Puzzle{Image: url, Prompt: t[prompt.ZhCN], Prompts: t, Width: Width, Height: Height, Targets: targets}, faces, nil
@@ -249,30 +272,27 @@ func clockPrompt(variant int, t0, t1 string) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("先点指向 %s 的表盘，再点指向 %s 的表盘", t0, t1),
-			prompt.ZhTW: fmt.Sprintf("先點指向 %s 的錶盤，再點指向 %s 的錶盤", t0, t1),
-			prompt.En:   fmt.Sprintf("First tap the dial reading %s, then tap the dial reading %s", t0, t1),
+			prompt.ZhCN: fmt.Sprintf("按序点 %s → %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("按序點 %s → %s", t0, t1),
+			prompt.En:   fmt.Sprintf("Tap in order: %s -> %s", t0, t1),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("按先后顺序找出时间为 %s 和 %s 的两个钟表并点击", t0, t1),
-			prompt.ZhTW: fmt.Sprintf("按先後順序找出時間為 %s 和 %s 的兩個鐘錶並點擊", t0, t1),
-			prompt.En:   fmt.Sprintf("Find and select the clocks for %s and then %s in sequence", t0, t1),
+			prompt.ZhCN: fmt.Sprintf("先点 %s 再点 %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("先點 %s 再點 %s", t0, t1),
+			prompt.En:   fmt.Sprintf("First %s, then %s", t0, t1),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请按顺序点选钟面：① %s → ② %s", t0, t1),
-			prompt.ZhTW: fmt.Sprintf("請按順序點選鐘面：① %s → ② %s", t0, t1),
-			prompt.En:   fmt.Sprintf("Tap the clock faces one by one: (1) %s -> (2) %s", t0, t1),
+			prompt.ZhCN: fmt.Sprintf("点钟面：%s → %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("點鐘面：%s → %s", t0, t1),
+			prompt.En:   fmt.Sprintf("Select clocks: %s -> %s", t0, t1),
 		}
 	default:
-		cn := []string{"显示 " + t0 + " 的时钟", "显示 " + t1 + " 的时钟"}
-		tw := []string{"顯示 " + t0 + " 的時鐘", "顯示 " + t1 + " 的時鐘"}
-		en := []string{"the clock showing " + t0, "the clock showing " + t1}
 		return prompt.Text{
-			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, cn),
-			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, tw),
-			prompt.En:   "Click in order: " + prompt.Join(prompt.En, en),
+			prompt.ZhCN: fmt.Sprintf("依次点 %s → %s", t0, t1),
+			prompt.ZhTW: fmt.Sprintf("依次點 %s → %s", t0, t1),
+			prompt.En:   fmt.Sprintf("Click %s -> %s", t0, t1),
 		}
 	}
 }
@@ -303,36 +323,31 @@ func drawFace(r *rand.Rand, img *image.RGBA, f face) {
 	})
 	ink := f.hand
 	inner := f.r - rimW
-	// Ticks: minute ticks on some faces, hour ticks on most.
-	if f.style != styleArabic || r.IntN(2) == 0 {
-		for i := 0; i < 12; i++ {
-			deg := float64(i) * 30
-			long, w := 0.14, 0.9
-			if i%3 == 0 {
-				long, w = 0.2, 1.3
-			}
-			// Quarters carrying a numeral or the 12 triangle get no tick.
-			if i%3 == 0 && (f.style == styleQuarters || f.style == styleRoman) || f.style == styleTicks && i == 0 {
-				continue
-			}
-			imagegen.Stroke(img, imagegen.Polyline(polar(f, deg, inner*(0.95-long)), polar(f, deg, inner*0.95)), w, ink, 0.9)
+	// Always draw all 12 hour ticks on every dial so every 5-minute position has
+	// an explicit geometric reference.
+	for i := 0; i < 12; i++ {
+		deg := float64(i) * 30
+		long, w := 0.09, 1.0
+		if i%3 == 0 {
+			long, w = 0.13, 1.45
 		}
+		imagegen.Stroke(img, imagegen.Polyline(polar(f, deg, inner*(0.96-long)), polar(f, deg, inner*0.96)), w, ink, 0.92)
 	}
 	switch f.style {
 	case styleArabic:
 		for h := 1; h <= 12; h++ {
-			drawText(img, f, float64(h)*30, inner*0.7, fmt.Sprint(h), inner*0.22, ink)
+			drawText(img, f, float64(h)*30, inner*0.66, fmt.Sprint(h), inner*0.20, ink)
 		}
 	case styleQuarters:
 		for _, h := range []int{12, 3, 6, 9} {
-			drawText(img, f, float64(h)*30, inner*0.62, fmt.Sprint(h), inner*0.24, ink)
+			drawText(img, f, float64(h)*30, inner*0.62, fmt.Sprint(h), inner*0.23, ink)
 		}
 	case styleRoman:
 		for _, h := range []struct {
 			n int
 			s string
 		}{{12, "XII"}, {3, "III"}, {6, "VI"}, {9, "IX"}} {
-			drawText(img, f, float64(h.n)*30, inner*0.62, h.s, inner*0.22, ink)
+			drawText(img, f, float64(h.n)*30, inner*0.62, h.s, inner*0.21, ink)
 		}
 	case styleTicks:
 		a, b, c := polar(f, 0, inner*0.93), polar(f, -6, inner*0.7), polar(f, 6, inner*0.7)
@@ -341,10 +356,20 @@ func drawFace(r *rand.Rand, img *image.RGBA, f face) {
 		})
 	}
 	hour, minute := f.t.hands()
-	// Hour hand short and thick, minute hand long and thin. No tails: with the
-	// hands opposite, a tail would lie along the other hand.
-	imagegen.Stroke(img, imagegen.Polyline([2]float64{f.x, f.y}, polar(f, hour, inner*0.5)), max(1.9, inner*0.065), ink, 1)
-	imagegen.Stroke(img, imagegen.Polyline([2]float64{f.x, f.y}, polar(f, minute, inner*0.86)), max(1.1, inner*0.032), ink, 1)
+	minInk := f.minuteHand
+	if minInk.A == 0 {
+		minInk = color.RGBA{198, 28, 46, 255}
+	}
+	hourLine := imagegen.Polyline([2]float64{f.x, f.y}, polar(f, hour, inner*0.48))
+	minLine := imagegen.Polyline([2]float64{f.x, f.y}, polar(f, minute, inner*0.84))
+	hourW := max(2.2, inner*0.075)
+	minW := max(1.25, inner*0.038)
+	// Light dial-colored halo stroke prevents hands from blurring into numerals,
+	// paired with high-contrast charcoal thick hour hand + crimson/sapphire slender minute hand.
+	imagegen.Stroke(img, minLine, minW+1.5, f.fill, 0.92)
+	imagegen.Stroke(img, minLine, minW, minInk, 1)
+	imagegen.Stroke(img, hourLine, hourW+1.6, f.fill, 0.92)
+	imagegen.Stroke(img, hourLine, hourW, ink, 1)
 	imagegen.FillShape(img, int(f.x-4), int(f.y-4), int(f.x+5), int(f.y+5), ink, 1, func(x, y float64) bool {
 		return math.Hypot(x-f.x, y-f.y) <= 2.6
 	})

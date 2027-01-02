@@ -1,9 +1,11 @@
 package jigsaw
 
 import (
+	"bytes"
 	"encoding/base64"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"image"
+	"image/jpeg"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -51,6 +53,14 @@ func TestCheck(t *testing.T) {
 	jump := [][3]float64{{0, 120, 50}, {50, 121, 50}, {100, 122, 51}, {150, 123, 50}, {200, 124, 51}, {300, 280, 50}}
 	if r := Check(1, 3, []int{1, 3}, jump, "touch"); r != ReasonTeleport {
 		t.Fatalf("teleport: %s", r)
+	}
+	// Fast adjacent-tile swap (175ms >= 160ms, initial step 42px <= 45px floor on 76px drag) passes Check.
+	briskAdjacent := [][3]float64{
+		{0, 42, 50}, {32, 83, 52}, {68, 102, 53},
+		{104, 114, 52}, {140, 117, 51}, {175, 118, 50},
+	}
+	if r := Check(0, 1, []int{0, 1}, briskAdjacent, "mouse"); r != "" {
+		t.Fatalf("brisk 175ms adjacent-tile human swap false-rejected: %s", r)
 	}
 }
 
@@ -147,5 +157,107 @@ func TestSmooth(t *testing.T) {
 	}
 	if !Smooth(ghostBot) {
 		t.Error("ghost-cursor 2D cubic-bezier + timing jitter bot must be flagged Smooth")
+	}
+}
+
+func TestBorderSeamSolverDefeated(t *testing.T) {
+	hits := 0
+	const trials = 30
+	for seed := uint64(1); seed <= trials; seed++ {
+		p, err := Generate(rand.New(rand.NewPCG(seed, 77)), imagegen.Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(p.Image, "data:image/jpeg;base64,"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Classic L1 border-seam solver sampling just inside the beveled frame.
+		const inset = FrameWidth + 1
+		tileAt := func(perm [8]int, idx int) (int, int) {
+			src := perm[idx]
+			return (src % Cols) * TileW, (src / Cols) * TileH
+		}
+		pxDiff := func(x1, y1, x2, y2 int) float64 {
+			r1, g1, b1, _ := img.At(x1, y1).RGBA()
+			r2, g2, b2, _ := img.At(x2, y2).RGBA()
+			return math.Abs(float64(r1>>8)-float64(r2>>8)) +
+				math.Abs(float64(g1>>8)-float64(g2>>8)) +
+				math.Abs(float64(b1>>8)-float64(b2>>8))
+		}
+		bestA, bestB := 0, 1
+		bestScore := math.MaxFloat64
+		for a := 0; a < Rows*Cols; a++ {
+			for b := a + 1; b < Rows*Cols; b++ {
+				perm := [8]int{0, 1, 2, 3, 4, 5, 6, 7}
+				perm[a], perm[b] = perm[b], perm[a]
+				score := 0.0
+				for row := range Rows {
+					for col := 0; col < Cols-1; col++ {
+						lx, ly := tileAt(perm, row*Cols+col)
+						rx, ry := tileAt(perm, row*Cols+col+1)
+						for dy := inset; dy < TileH-inset; dy += 2 {
+							score += pxDiff(lx+TileW-1-inset, ly+dy, rx+inset, ry+dy)
+						}
+					}
+				}
+				for col := range Cols {
+					tx, ty := tileAt(perm, col)
+					bx, by := tileAt(perm, Cols+col)
+					for dx := inset; dx < TileW-inset; dx += 2 {
+						score += pxDiff(tx+dx, ty+TileH-1-inset, bx+dx, by+inset)
+					}
+				}
+				if score < bestScore {
+					bestScore = score
+					bestA, bestB = a, b
+				}
+			}
+		}
+		if bestA == p.A && bestB == p.B {
+			hits++
+		}
+	}
+	if hits > 12 {
+		t.Fatalf("border seam solver succeeded %d/%d times despite 6px kerf and nonlinear 2D ramp", hits, trials)
+	}
+}
+
+func TestFlatSkyPhotoOverlaysCrossRibbonForClearTileSwap(t *testing.T) {
+	sky := image.NewRGBA(image.Rect(0, 0, 720, 450))
+	for i := 0; i < len(sky.Pix); i += 4 {
+		sky.Pix[i], sky.Pix[i+1], sky.Pix[i+2], sky.Pix[i+3] = 152, 192, 228, 255
+	}
+	var jb bytes.Buffer
+	if err := jpeg.Encode(&jb, sky, &jpeg.Options{Quality: 92}); err != nil {
+		t.Fatal(err)
+	}
+	src := imagegen.Source{Photos: imagegen.NewLibrary([][]byte{jb.Bytes()}), Share: 1}
+	for seed := uint64(1); seed <= 20; seed++ {
+		p, err := Generate(rand.New(rand.NewPCG(seed, 313)), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(p.Image, "data:image/jpeg;base64,"))
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rgba := image.NewRGBA(img.Bounds())
+		for y := range Height {
+			for x := range Width {
+				r0, g0, b0, _ := img.At(x, y).RGBA()
+				o := rgba.PixOffset(x, y)
+				rgba.Pix[o], rgba.Pix[o+1], rgba.Pix[o+2], rgba.Pix[o+3] = uint8(r0>>8), uint8(g0>>8), uint8(b0>>8), 255
+			}
+		}
+		if diff := macroTileDiff4x4(rgba, p.A, p.B); diff < 28.0 {
+			t.Fatalf("seed %d: swapped tiles (%d,%d) on flat sky lack macro diff (%.1f < 28)", seed, p.A, p.B, diff)
+		}
 	}
 }

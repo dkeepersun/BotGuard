@@ -65,12 +65,12 @@ func (g *Gateway) Register(s *rest.Server) {
 		{Method: http.MethodPost, Path: "/v1/verify", Handler: g.verify},
 		{Method: http.MethodGet, Path: "/v1/ui", Handler: g.ui},
 	})
-	var seal func() (string, string)
+	var seal func() (string, string, int64)
 	if g.Logic != nil {
-		seal = g.Logic.SignalSeal
+		seal = g.Logic.SignalSealWithTime
 	}
 	for _, name := range sdkassets.Files() {
-		s.AddRoute(rest.Route{Method: http.MethodGet, Path: "/sdk/v1/" + name, Handler: sdkassets.HandlerWithSeal(name, seal)})
+		s.AddRoute(rest.Route{Method: http.MethodGet, Path: "/sdk/v1/" + name, Handler: sdkassets.HandlerWithSealClock(name, seal)})
 	}
 }
 
@@ -159,6 +159,11 @@ const HeaderAppOrigin = "X-BotGuard-Origin"
 // unless the immediate peer is in TrustedProxies.
 const HeaderTLSFingerprint = "X-BG-TLS-Fingerprint"
 
+// HeaderASNClass carries the caller's ASN network classification (such as
+// idc, hosting, datacenter, cloud, residential, mobile) injected by a reverse
+// proxy; it is ignored unless the immediate peer is in TrustedProxies.
+const HeaderASNClass = "X-BG-ASN-Class"
+
 func (g *Gateway) tlsFingerprint(r *http.Request) string {
 	if g.IPs == nil || !g.IPs.IsTrustedPeer(r) {
 		return ""
@@ -168,6 +173,17 @@ func (g *Gateway) tlsFingerprint(r *http.Request) string {
 		fp = fp[:256]
 	}
 	return fp
+}
+
+func (g *Gateway) asnClass(r *http.Request) string {
+	if g.IPs == nil || !g.IPs.IsTrustedPeer(r) {
+		return ""
+	}
+	cls := strings.TrimSpace(r.Header.Get(HeaderASNClass))
+	if len(cls) > 256 {
+		cls = cls[:256]
+	}
+	return cls
 }
 
 // requestOrigin is the browser's Origin. Only when there is none, i.e. the
@@ -230,7 +246,7 @@ func (g *Gateway) challenges(w http.ResponseWriter, r *http.Request) {
 	out, origin, err := g.Logic.Issue(r.Context(), logic.IssueInput{
 		AppKey: body.AppKey, Action: body.Action, Intent: body.Intent, Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r),
 		HeaderUA: r.UserAgent(), Signals: body.Signals, SignalsSealed: body.SignalsSealed, Fallback: body.Fallback,
-		TLSFingerprint: g.tlsFingerprint(r), SecCHUA: r.Header.Get("Sec-CH-UA"),
+		TLSFingerprint: g.tlsFingerprint(r), ASNClass: g.asnClass(r), SecCHUA: r.Header.Get("Sec-CH-UA"),
 		SecCHUAPlatform: r.Header.Get("Sec-CH-UA-Platform"), SecCHUAMobile: r.Header.Get("Sec-CH-UA-Mobile"),
 		SecFetchMode: r.Header.Get("Sec-Fetch-Mode"),
 		Select:       logic.Selection{Kinds: body.Kinds, Levels: body.Levels}, Widget: body.Widget, Lang: body.Lang,
@@ -266,6 +282,7 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 		Answer        *logic.SliderAnswer `json:"answer"`
 		Signals       *risk.Signals       `json:"signals"`
 		SignalsSealed string              `json:"signals_sealed"`
+		StepUp        bool                `json:"step_up"`
 	}
 	if err := decodeLimit(w, r, &body, maxSolveBody); err != nil {
 		g.fail(w, r, routeSolutions, err, rid)
@@ -275,7 +292,14 @@ func (g *Gateway) solutions(w http.ResponseWriter, r *http.Request) {
 		AppKey: body.AppKey, Challenge: body.Challenge, Nonces: body.Nonces,
 		Origin: requestOrigin(r), ClientIP: g.IPs.Resolve(r), Answer: body.Answer,
 		Signals: body.Signals, SignalsSealed: body.SignalsSealed,
-		HeaderUA: r.UserAgent(),
+		HeaderUA:        r.UserAgent(),
+		TLSFingerprint:  g.tlsFingerprint(r),
+		ASNClass:        g.asnClass(r),
+		SecCHUA:         r.Header.Get("Sec-CH-UA"),
+		SecCHUAPlatform: r.Header.Get("Sec-CH-UA-Platform"),
+		SecCHUAMobile:   r.Header.Get("Sec-CH-UA-Mobile"),
+		SecFetchMode:    r.Header.Get("Sec-Fetch-Mode"),
+		StepUp:          body.StepUp,
 	})
 	cors(w, origin)
 	if err != nil {

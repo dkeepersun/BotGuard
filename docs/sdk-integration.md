@@ -6,7 +6,7 @@
 
 | 目录 | 职责 | 发布渠道 | 包名 / 模块路径 |
 |---|---|---|---|
-| `packages/browser` | `<botguard-widget>` Web Component、11 种交互题型渲染、Web Worker `sha256-target-v1` / `argon2id-target-v1` 求解、环境与交互信号采集 | npm / gateway `/sdk/v1/` | `@botguard/browser` |
+| `packages/browser` | `<botguard-widget>` Web Component、20 种交互题型渲染（含 1-Tap 直觉题与多帧精灵动画）与 L4 原地二轮追问（`step_up`）、Web Worker `sha256-target-v1` / `argon2id-target-v1` 求解、环境与运动学信号采集 | npm / gateway `/sdk/v1/` | `@botguard/browser` |
 | `packages/node` | 零运行时依赖的 Node.js / TypeScript 服务端 verify 客户端，以及同时支持 Express / Connect 与 Web Standard `Request` 的 `createGuard` | npm | `@botguard/node` |
 | `packages/python` | 零第三方依赖的 Python（`>= 3.10`，含 `py.typed`）服务端 verify 客户端与 Web 框架无关的 `Guard` | PyPI | `botguard` |
 | `packages/java` | 零第三方运行时依赖的 Java 17+（标准库 `java.net.http.HttpClient` + `javax.crypto`）服务端 verify 客户端与 `BotGuardGuard` 策略守卫 | Maven / GitHub Releases | `io.botguard:botguard-sdk`（包 `io.botguard.sdk`） |
@@ -33,7 +33,7 @@
 
 ### 浏览器组件（`packages/browser`）
 
-业务页引入 `<botguard-widget>`（通过 npm 或直接引用 gateway 托管的 `/sdk/v1/botguard.js`）并配置 `endpoint`、`app-key`、`action`；题型由服务端策略与实时风险决定（无感、滑块、旋转对齐、推理拼图、文字点选、语序点选、图标点选、镜像辨别、图形点选、时钟读数、九宫格计数、空间推理，或无障碍备用），组件自动渲染并在 Web Worker 中并行求解 `sha256-target-v1` 或高风险内存困难的 `argon2id-target-v1`，业务页代码无需随题型修改。从 gateway `/sdk/v1/` 加载时，组件还会用每小时轮换密钥自动封装信号（`signals_sealed`）。验证通过后组件写入表单的 `botguard_token` 字段；有效期以相对时长 `expires_in` 为准（旧网关回退 `expires_at`），超时可取消，模块可在 SSR / Node / JSDOM 环境安全 import 且不会误触发浏览器环境异常信号。
+业务页引入 `<botguard-widget>`（通过 npm 或直接引用 gateway 托管的 `/sdk/v1/botguard.js`）并配置 `endpoint`、`app-key`、`action`；题型由服务端策略、安全等级（`standard` / `strict` / `fortress`）与实时风险决定（无感，或 20 种交互题型：滑块、无接缝三维旋转对齐、宽切缝推理拼图、曲线轨道滑块、文字点选、语序点选、图标点选、穿插丝带追踪、镜像辨别、图形点选、时钟读数、六宫格计数、2D 空间推理、格式塔与拓扑选格、3D 假影子立辨、高低频背景巨像跃出、V1 波纹圆环跃出、10 帧动态迷彩跃出、12 帧百叶窗狭缝透视、三维空间推理，以及无障碍备用），`0.7.0+` 组件按响应载荷形态自动分发渲染、支持 L4 `step_up: true` 原地无缝双轮异构追问，并在 Web Worker（或严格 CSP 主线程宏任务分片回退）中并行求解 `sha256-target-v1` 或高风险内存困难的 `argon2id-target-v1`，业务页代码无需随题型修改。从 gateway `/sdk/v1/` 加载时，组件还会用每小时轮换密钥自动生成 60 秒时间窗 + `challenge_id` 绑定的 `v2` 信号封套（`signals_sealed`）。验证通过后组件写入表单的 `botguard_token` 字段；有效期以相对时长 `expires_in` 为准（旧网关回退 `expires_at`），超时可取消，模块可在 SSR / Node / JSDOM 环境安全 import 且不会误触发浏览器环境异常信号。
 
 ### 服务端 SDK 统一结果分类
 
@@ -47,8 +47,8 @@
 | Unknown | 429、5xx、网络错误、超时，以及响应畸形（ProtocolError：超过 64 KiB、非 JSON、缺 `success`、缺 `reason`、或 `success: true` 但 `app_key` / `action` / `verified_at` 不符） | 不执行副作用；服务端可能已消费 token，只能用**原 `request_id`** 重新签名重试（429 与 ProtocolError 不自动重试）或提示稍后再试 |
 
 - **Step-Up 二次验证**：通过结果携带 `challenge_kind`、`risk_level`、`risk_reasons`、`origin`。当 `challenge_kind === "fallback"`（`STEP_UP_FALLBACK`）、`risk_reasons` 含 `CAPACITY_DEGRADED`（`STEP_UP_DEGRADED`）或 `risk_level === "high"`（`STEP_UP_HIGH_RISK`）时，虽然 `passed` 为真，业务方必须追加短信验证码等二次验证（各语言 `Guard` 中间件默认直接拦截这三类）。
-- **抗 AI 与网络特征原因码**：`risk_reasons` 可包含 `WORKER_MISMATCH`（Worker 与主线程环境不一致）、`CLIENT_HINTS_MISMATCH`（`Sec-CH-UA*` / `Sec-Fetch-Mode` 与 `User-Agent` 矛盾）、`TLS_UA_MISMATCH`（可信反向代理透传的 `X-BG-TLS-Fingerprint` 与浏览器 UA 矛盾）、`UNSEALED_SIGNALS`（开启 `Risk.UnsealedSignalsScore` 时收到未封装明文信号）、`CLICK_PATH_SUSPICIOUS`（点选/网格指针路径异常）、`IP_ALLOWLISTED`（命中应用 IP 白名单），以及跨网段原因码 `IP_CHANGED`（签发到解题换网段）与 `VERIFY_IP_CHANGED`（解题到业务核验换网段）。
-- **可选 `client_ip`**：核验请求可附带业务服务器经可信代理解析出的真实访客 IP（`client_ip`），gateway 比对其网段（IPv4 `/24`、IPv6 `/48`）与解题网段，不一致时在 `risk_reasons` 中加入 `VERIFY_IP_CHANGED`。`client_ip` 未传或为空字符串时各 SDK 完全省略该 JSON 字段，保持与旧网关及 `api/fixtures/hmac-signature-v1.json` 字节级兼容；非空但格式非法（如带端口或非合法 IP 字面量）时在本地直接报 `CallerError`（`INVALID_REQUEST`）。各语言 `Guard` 均在提取访客 IP 时清洗或跳过无法解析的地址，并提供显式开关拦截跨网段代答。
+- **抗 AI 与网络特征原因码**：`risk_reasons` 可包含 `WORKER_MISMATCH`（Worker 与主线程环境不一致）、`CLIENT_HINTS_MISMATCH`（`Sec-CH-UA*` / `Sec-Fetch-Mode` 与 `User-Agent` 矛盾）、`TLS_UA_MISMATCH`（可信反向代理透传的 `X-BG-TLS-Fingerprint` 与浏览器 UA 矛盾）、`IDC_NETWORK`（可信反向代理 `X-BG-ASN-Class` 标记为机房/云服务器网络）、`UNSEALED_SIGNALS`（开启 `Risk.UnsealedSignalsScore` 时收到未封装明文信号）、`CHALLENGE_GRINDING`（连续弃答挑题）、`SESSION_MISMATCH`（签发与提交会话环境不一致或剥离信号封套）、`INTENT_HIGH_RATE` / `INTENT_RECENT_FAILURES`（单 `bgi1` 意图跨代理高频或连续失败）、`AGENT_REASONING_PAUSE`（多模态 Agent 推理死寂期后突发连击）、`DWELL_SUSPICIOUS`（触屏/点击按压驻留时长异常）、`CLICK_PATH_SUSPICIOUS`（点选/网格指针路径违反 Fitts 定律）、`CRITICAL_RISK`（极高危 L4 审计标记，`risk_level` 仍保持 `"high"` 三值兼容）、`IP_ALLOWLISTED`（命中应用 IP 白名单），以及网络变化原因码 `IP_CHANGED`（签发到解题换网段）、`EXACT_IP_CHANGED`（同 `/24` 或 `/48` 网段内切换了精确出口 IPv4 `/32` 或 IPv6 `/64`）与 `VERIFY_IP_CHANGED`（解题到业务核验跨网段）。
+- **可选 `client_ip` 与精确出口 IP 锁定（`reject_exact_ip_change`）**：核验请求可附带业务服务器经可信代理解析出的真实访客 IP（`client_ip`）。未开启 `reject_exact_ip_change` 时，跨 `/24`（`/48`）变化在 `PASS` 的 `risk_reasons` 中追加 `VERIFY_IP_CHANGED`，同 `/24`（`/48`）内精确出口桶（`/32` 或 `/64`）变化追加 `EXACT_IP_CHANGED`（全部 6 款服务端 SDK 的 `IPChanged()` / `ipChanged()` / `isIpChanged()` 及 `RejectIPChange` 守卫均统一识别 `IP_CHANGED`、`EXACT_IP_CHANGED` 与 `VERIFY_IP_CHANGED`）；开启 `reject_exact_ip_change` 的高敏 action 则采用 fail-closed 原则，核验漏传 `client_ip` 或签发/解题/核验任一环节精确出口变化均直接返回 `200 Rejected`（`reason = "VERIFY_IP_CHANGED"`，不消耗原 token）。`client_ip` 未传或为空字符串时各 SDK 完全省略该 JSON 字段，保持与旧网关及 `api/fixtures/hmac-signature-v1.json` 字节级兼容；非空但格式非法（如带端口或非合法 IP 字面量）时在本地直接报 `CallerError`（`INVALID_REQUEST`）。
 
 ### 业务意图绑定（Intent Binding，`bgi1`）端到端接入
 
@@ -109,12 +109,12 @@ go get github.com/dkeepersun/BotGuard/packages/go
 go get github.com/dkeepersun/BotGuard/packages/go/gin
 go get github.com/dkeepersun/BotGuard/packages/go/gozero
 
-# Java 17+ 后端（Maven pom.xml 依赖坐标：io.botguard:botguard-sdk:0.1.0）
+# Java 17+ 后端（Maven pom.xml 依赖坐标：io.botguard:botguard-sdk:0.2.0）
 mvn -f packages/java/pom.xml install
 ```
 
 ## 持续集成与发布校验
 
-1. 服务端和全部 SDK 共用 `api/fixtures/hmac-signature-v1.json`、`api/fixtures/pow-sha256-target-v1.json`、`api/fixtures/pow-argon2id-target-v1.json`、`api/fixtures/intent-ticket-v1.json` 与 33 用例 `api/fixtures/verify-outcomes-v1.json`，确保请求签名、双算法 PoW、`bgi1` 业务意图绑定及四类核验结果（含 `INTENT_MISMATCH`、Step-Up、跨网段、来源校验、畸形响应、重定向拦截与本地参数校验）在所有语言行为完全一致。
+1. 服务端和全部 SDK 共用 `api/fixtures/hmac-signature-v1.json`、`api/fixtures/pow-sha256-target-v1.json`、`api/fixtures/pow-argon2id-target-v1.json`、`api/fixtures/intent-ticket-v1.json` 与 36 用例 `api/fixtures/verify-outcomes-v1.json`，确保请求签名、双算法 PoW、`bgi1` 业务意图绑定及四类核验结果（含 `INTENT_MISMATCH`、`VERIFY_IP_CHANGED` 拒绝、`EXACT_IP_CHANGED`、L4 `CRITICAL_RISK` Step-Up、跨网段、来源校验、畸形响应、重定向拦截与本地参数校验）在所有语言行为完全一致。
 2. `make test-sdk` 与 GitHub Actions CI 覆盖根服务测试、Go SDK 多版本测试、Java 17/21 矩阵测试、Browser 组件（含 `sdkassets` 字节级同步检查）、Node.js SDK、Python SDK、PHP 多版本矩阵与 Laravel 测试。
 3. 发布工作流分别管理服务端发布包（含 Ed25519 `checksums.txt.sig` 签名、deb/rpm 软件源与 Docker 镜像）、npm（`@botguard/browser`、`@botguard/node`）、PyPI（`botguard`）、Java JAR（`java-v*` 标签，携带 `--latest=false` 独立发布）与 Composer / Go 标签发布，详见 [`docs/release.md`](release.md)。

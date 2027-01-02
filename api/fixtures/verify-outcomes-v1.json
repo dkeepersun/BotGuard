@@ -496,6 +496,54 @@
         "outcome": "rejected",
         "reason": "INTENT_MISMATCH"
       }
+    },
+    {
+      "name": "rejected: VERIFY_IP_CHANGED",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":false,\"reason\":\"VERIFY_IP_CHANGED\"},\"request_id\":\"gw_34\"}"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reason": "VERIFY_IP_CHANGED"
+      }
+    },
+    {
+      "name": "passed: EXACT_IP_CHANGED sets ip_changed",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000039,\"challenge_kind\":\"slider_orbit\",\"risk_level\":\"low\",\"risk_reasons\":[\"EXACT_IP_CHANGED\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_35\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000039,
+        "challenge_kind": "slider_orbit",
+        "risk_level": "low",
+        "risk_reasons": ["EXACT_IP_CHANGED"],
+        "origin": "https://shop.example.com",
+        "step_up": null,
+        "ip_changed": true
+      }
+    },
+    {
+      "name": "passed: L4 CRITICAL_RISK triggers STEP_UP_HIGH_RISK",
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\"app_fixture1\",\"action\":\"login\",\"verified_at\":1790000040,\"challenge_kind\":\"motion\",\"risk_level\":\"high\",\"risk_reasons\":[\"CHALLENGE_GRINDING\",\"AGENT_REASONING_PAUSE\",\"CRITICAL_RISK\"],\"origin\":\"https://shop.example.com\"},\"request_id\":\"gw_36\"}"
+      },
+      "expect": {
+        "outcome": "passed",
+        "verified_at": 1790000040,
+        "challenge_kind": "motion",
+        "risk_level": "high",
+        "risk_reasons": ["CHALLENGE_GRINDING", "AGENT_REASONING_PAUSE", "CRITICAL_RISK"],
+        "origin": "https://shop.example.com",
+        "step_up": "STEP_UP_HIGH_RISK",
+        "ip_changed": false
+      }
     }
   ]
 }

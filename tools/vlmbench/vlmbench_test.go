@@ -7,8 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/dkeepersun/BotGuard/internal/domain"
 	"github.com/dkeepersun/BotGuard/internal/service/click"
+	"github.com/dkeepersun/BotGuard/internal/service/slitscan"
 )
 
 var sampleIDPattern = regexp.MustCompile(`Sample ID:\s*([a-z0-9_]+-\d{4})`)
@@ -29,7 +31,7 @@ var sampleIDPattern = regexp.MustCompile(`Sample ID:\s*([a-z0-9_]+-\d{4})`)
 func oracleJSONForSample(t *testing.T, s Sample, rotateViaX bool) string {
 	t.Helper()
 	switch {
-	case s.Kind == domain.KindSlider:
+	case s.Kind == domain.KindSlider || s.Kind == domain.KindSliderOrbit:
 		b, _ := json.Marshal(map[string]any{"x": s.Truth.TargetX})
 		return string(b)
 	case s.Kind == domain.KindRotate:
@@ -61,9 +63,9 @@ func oracleJSONForSample(t *testing.T, s Sample, rotateViaX bool) string {
 	}
 }
 
-func TestCorpusGenerationAndScoringAll11Kinds(t *testing.T) {
-	if len(domain.InteractiveKinds) != 11 {
-		t.Fatalf("expected 11 interactive kinds, got %d", len(domain.InteractiveKinds))
+func TestCorpusGenerationAndScoringAll20Kinds(t *testing.T) {
+	if len(domain.InteractiveKinds) != 20 {
+		t.Fatalf("expected 20 interactive kinds, got %d", len(domain.InteractiveKinds))
 	}
 
 	for _, bg := range []string{domain.BackgroundProcedural, domain.BackgroundPhoto, domain.BackgroundMixed} {
@@ -78,8 +80,8 @@ func TestCorpusGenerationAndScoringAll11Kinds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GenerateCorpus(bg=%s, lang=%s): %v", bg, lang, err)
 			}
-			if len(samples) != 11 {
-				t.Fatalf("expected 11 samples, got %d", len(samples))
+			if len(samples) != 20 {
+				t.Fatalf("expected 20 samples, got %d", len(samples))
 			}
 
 			for _, s := range samples {
@@ -90,7 +92,7 @@ func TestCorpusGenerationAndScoringAll11Kinds(t *testing.T) {
 				if img.Bounds().Dx() != s.Width || img.Bounds().Dy() != s.Height {
 					t.Fatalf("%s image size %v != %dx%d", s.ID, img.Bounds(), s.Width, s.Height)
 				}
-				if s.Kind == domain.KindClickIcon || s.Kind == domain.KindMirror {
+				if s.Kind == domain.KindClickIcon || s.Kind == domain.KindMirror || s.Kind == domain.KindSlitScan || s.Kind == domain.KindHybridPop {
 					if s.PromptImageDataURL == "" {
 						t.Fatalf("%s expected non-empty PromptImageDataURL", s.ID)
 					}
@@ -121,17 +123,17 @@ func TestCorpusGenerationAndScoringAll11Kinds(t *testing.T) {
 func TestGeometricScoringBoundaries(t *testing.T) {
 	cfg := DefaultScoreConfig()
 
-	// 1. Slider: |x - targetX| <= 4 px
+	// 1. Slider: |x - targetX| <= 7 px
 	sliderSample := Sample{Kind: domain.KindSlider, Truth: GroundTruth{TargetX: 150}}
 	for _, tc := range []struct {
 		x    float64
 		want bool
 	}{
 		{150, true},
-		{154.0, true},
-		{146.0, true},
-		{154.1, false},
-		{145.9, false},
+		{157.0, true},
+		{143.0, true},
+		{157.1, false},
+		{142.9, false},
 	} {
 		ok, _ := ScorePrediction(sliderSample, Prediction{HasX: true, X: tc.x}, cfg)
 		if ok != tc.want {
@@ -139,7 +141,7 @@ func TestGeometricScoringBoundaries(t *testing.T) {
 		}
 	}
 
-	// 2. Rotate: shortest circular angular error <= 7 degrees, plus {"x": ...}
+	// 2. Rotate: shortest circular angular error <= 10 degrees, plus {"x": ...}
 	rotSample := Sample{
 		Kind:  domain.KindRotate,
 		Track: 280,
@@ -150,9 +152,9 @@ func TestGeometricScoringBoundaries(t *testing.T) {
 		want bool
 	}{
 		{Prediction{HasDegrees: true, Degrees: 356.0}, true},
-		{Prediction{HasDegrees: true, Degrees: 3.0}, true},  // circular wraparound 7 deg
+		{Prediction{HasDegrees: true, Degrees: 6.0}, true},  // circular wraparound 10 deg
 		{Prediction{HasDegrees: true, Degrees: -4.0}, true}, // negative equivalent
-		{Prediction{HasDegrees: true, Degrees: 3.2}, false}, // 7.2 deg > 7
+		{Prediction{HasDegrees: true, Degrees: 6.2}, false}, // 10.2 deg > 10
 		{Prediction{HasX: true, X: 356.0 / 360.0 * 280}, true},
 		{Prediction{HasX: true, X: 200.0 / 360.0 * 280}, false},
 	} {
@@ -254,13 +256,13 @@ func TestHeuristicProviderEndToEndAndExport(t *testing.T) {
 	if err := json.Unmarshal(rawReport, &rep); err != nil {
 		t.Fatalf("unmarshal report json: %v", err)
 	}
-	if rep.Aggregate.Attempts != 22 || len(rep.Kinds) != 11 {
+	if rep.Aggregate.Attempts != 40 || len(rep.Kinds) != 20 {
 		t.Fatalf("unexpected report counts: attempts=%d kinds=%d", rep.Aggregate.Attempts, len(rep.Kinds))
 	}
 	if rep.Aggregate.ParseErrors != 0 || rep.Aggregate.RequestErrors != 0 {
 		t.Fatalf("heuristic had errors: parse=%d req=%d", rep.Aggregate.ParseErrors, rep.Aggregate.RequestErrors)
 	}
-	seenRanks := make(map[int]bool, 11)
+	seenRanks := make(map[int]bool, 20)
 	for _, k := range rep.Kinds {
 		if k.CILow < 0 || k.CILow > k.PassRate+1e-9 || k.PassRate > k.CIHigh+1e-9 || k.CIHigh > 1 {
 			t.Errorf("%s invalid Wilson CI [%.4f, %.4f] for rate %.4f", k.Kind, k.CILow, k.CIHigh, k.PassRate)
@@ -270,8 +272,8 @@ func TestHeuristicProviderEndToEndAndExport(t *testing.T) {
 		}
 		seenRanks[k.EmpiricalRank] = true
 	}
-	if len(seenRanks) != 11 {
-		t.Fatalf("expected 11 distinct empirical ranks 1..11, got %v", seenRanks)
+	if len(seenRanks) != 20 {
+		t.Fatalf("expected 20 distinct empirical ranks 1..20, got %v", seenRanks)
 	}
 
 	// Validate -export-dir manifest and image assets (and ensure no answer leakage).
@@ -289,8 +291,8 @@ func TestHeuristicProviderEndToEndAndExport(t *testing.T) {
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
 		t.Fatalf("unmarshal manifest.json: %v", err)
 	}
-	if len(manifest.Samples) != 22 {
-		t.Fatalf("expected 22 exported manifest entries, got %d", len(manifest.Samples))
+	if len(manifest.Samples) != 40 {
+		t.Fatalf("expected 40 exported manifest entries, got %d", len(manifest.Samples))
 	}
 	for _, entry := range manifest.Samples {
 		checkImageFile(t, filepath.Join(exportDir, entry.ImageFile), entry.Width, entry.Height)
@@ -300,13 +302,44 @@ func TestHeuristicProviderEndToEndAndExport(t *testing.T) {
 			}
 			checkImageFile(t, filepath.Join(exportDir, entry.PromptImageFile), 0, 0)
 		}
-		if entry.Kind == domain.KindSlider || entry.Kind == domain.KindRotate {
+		if entry.Kind == domain.KindSlider || entry.Kind == domain.KindSliderOrbit || entry.Kind == domain.KindRotate {
 			if entry.RawBackgroundFile == "" || entry.RawOverlayFile == "" {
 				t.Fatalf("%s missing raw bg/overlay files in manifest", entry.ID)
 			}
 			checkImageFile(t, filepath.Join(exportDir, entry.RawBackgroundFile), entry.Width, entry.Height)
 			checkImageFile(t, filepath.Join(exportDir, entry.RawOverlayFile), 0, 0)
 		}
+	}
+}
+
+func TestMotionSingleVsMultiFrameCorpus(t *testing.T) {
+	single, err := GenerateCorpus(CorpusOptions{
+		Kinds: []string{domain.KindMotion, domain.KindSlitScan}, SamplesPerKind: 1, BgMode: domain.BackgroundMixed, Lang: "en", Seed: 42, MotionMode: "single",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sImg, _, err := decodeDataURLImage(single[0].ImageDataURL)
+	if err != nil || sImg.Bounds().Dx() != 192 || sImg.Bounds().Dy() != 120 {
+		t.Fatalf("single motion image bounds: %v %v", sImg.Bounds(), err)
+	}
+	slitSingle, _, err := decodeDataURLImage(single[1].ImageDataURL)
+	if err != nil || slitSingle.Bounds().Dx() != slitscan.Width || slitSingle.Bounds().Dy() != slitscan.Height {
+		t.Fatalf("single slit_scan image bounds: %v %v", slitSingle.Bounds(), err)
+	}
+	multi, err := GenerateCorpus(CorpusOptions{
+		Kinds: []string{domain.KindMotion, domain.KindSlitScan}, SamplesPerKind: 1, BgMode: domain.BackgroundMixed, Lang: "en", Seed: 42, MotionMode: "multi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mImg, _, err := decodeDataURLImage(multi[0].ImageDataURL)
+	if err != nil || mImg.Bounds().Dx() != 192 || mImg.Bounds().Dy() != 120*10 {
+		t.Fatalf("multi motion sprite bounds: %v %v", mImg.Bounds(), err)
+	}
+	slitMulti, _, err := decodeDataURLImage(multi[1].ImageDataURL)
+	if err != nil || slitMulti.Bounds().Dx() != slitscan.Width || slitMulti.Bounds().Dy() != slitscan.Height*slitscan.Frames {
+		t.Fatalf("multi slit_scan sprite bounds: %v %v", slitMulti.Bounds(), err)
 	}
 }
 
@@ -422,11 +455,11 @@ func TestOpenAIProviderOracleFencedAndErrors(t *testing.T) {
 		Score:           DefaultScoreConfig(),
 	})
 
-	if rep.Aggregate.Attempts != 22 || rep.Aggregate.Passed != 22 || rep.Aggregate.PassRate != 1.0 {
-		t.Fatalf("expected 22/22 oracle pass across all 11 kinds, got %d/%d (parseErr=%d, reqErr=%d)",
+	if rep.Aggregate.Attempts != 40 || rep.Aggregate.Passed != 40 || rep.Aggregate.PassRate != 1.0 {
+		t.Fatalf("expected 40/40 oracle pass across all 20 kinds, got %d/%d (parseErr=%d, reqErr=%d)",
 			rep.Aggregate.Passed, rep.Aggregate.Attempts, rep.Aggregate.ParseErrors, rep.Aggregate.RequestErrors)
 	}
-	if rep.Aggregate.InputTokens != 22_000 || rep.Aggregate.OutputTokens != 1_100 {
+	if rep.Aggregate.InputTokens != 40_000 || rep.Aggregate.OutputTokens != 2_000 {
 		t.Fatalf("unexpected token totals: in=%d out=%d", rep.Aggregate.InputTokens, rep.Aggregate.OutputTokens)
 	}
 	// Each call costs (1000/1e6)*2.50 + (50/1e6)*10.00 = $0.003 -> 1,000 passes = $3.00.
@@ -558,11 +591,11 @@ func TestGeminiProviderOracleFencedAndErrors(t *testing.T) {
 		OutputCostPer1M: 2.50,
 		Score:           DefaultScoreConfig(),
 	})
-	if rep.Aggregate.Attempts != 11 || rep.Aggregate.Passed != 11 || rep.Aggregate.PassRate != 1.0 {
-		t.Fatalf("expected 11/11 gemini oracle pass, got %d/%d (parseErr=%d, reqErr=%d)",
+	if rep.Aggregate.Attempts != 20 || rep.Aggregate.Passed != 20 || rep.Aggregate.PassRate != 1.0 {
+		t.Fatalf("expected 20/20 gemini oracle pass, got %d/%d (parseErr=%d, reqErr=%d)",
 			rep.Aggregate.Passed, rep.Aggregate.Attempts, rep.Aggregate.ParseErrors, rep.Aggregate.RequestErrors)
 	}
-	if rep.Aggregate.InputTokens != 8_800 || rep.Aggregate.OutputTokens != 440 {
+	if rep.Aggregate.InputTokens != 16_000 || rep.Aggregate.OutputTokens != 800 {
 		t.Fatalf("unexpected gemini tokens: in=%d out=%d", rep.Aggregate.InputTokens, rep.Aggregate.OutputTokens)
 	}
 
@@ -611,5 +644,44 @@ func TestCLIFlagAndEnvValidation(t *testing.T) {
 		if code == 0 {
 			t.Errorf("%s: expected non-zero exit code for args %v", tc.name, tc.args)
 		}
+	}
+}
+
+func TestCompositeRotatedOverlayNRGBANoDoublePremultiply(t *testing.T) {
+	bg := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for i := 3; i < len(bg.Pix); i += 4 {
+		bg.Pix[i] = 255
+	}
+	var bgBuf bytes.Buffer
+	if err := png.Encode(&bgBuf, bg); err != nil {
+		t.Fatal(err)
+	}
+	bgURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(bgBuf.Bytes())
+
+	ov := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			ov.SetNRGBA(x, y, color.NRGBA{R: 240, G: 240, B: 240, A: 128})
+		}
+	}
+	var ovBuf bytes.Buffer
+	if err := png.Encode(&ovBuf, ov); err != nil {
+		t.Fatal(err)
+	}
+	ovURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(ovBuf.Bytes())
+
+	outURL, err := compositeRotatedOverlay(bgURL, ovURL, 8, 8, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outImg, _, err := decodeDataURLImage(outURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, _, _ := outImg.At(8, 8).RGBA()
+	got8 := int(r >> 8)
+	// Straight-alpha 240 at alpha 128/255 (~0.502) over black (0) must yield ~120, not ~60.
+	if got8 < 115 || got8 > 125 {
+		t.Fatalf("expected ~120 composited channel value (no double premultiplication), got %d", got8)
 	}
 }

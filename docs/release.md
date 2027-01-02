@@ -45,7 +45,19 @@
 
 ### 待发布
 
-当前无待发布项。
+下面的版本号已在仓库里改好或确定，**都还没有打标签**。变更说明见 [deploy.md](deploy.md)“从 v0.9.0 升级到 v0.10.0”。按表中顺序发，标签都打在合并到 `main` 的同一个提交上（gin、go-zero 除外）。
+
+| 顺序 | 内容 | 版本 | 说明 |
+|---|---|---|---|
+| 1 | 服务端 | v0.10.0 | L4 堡垒模式、9 种新题型、迁移 `0014` |
+| 2 | `@botguard/browser` | 0.7.0 | 支持 9 种新题型和第二轮追问；暂存后要人工批准 |
+| 3 | `@botguard/node` | 0.2.0 | 新增 `EXACT_IP_CHANGED`，`ipChanged()` 一并识别；暂存后要人工批准 |
+| 3 | `io.botguard:botguard-sdk` | 0.2.0 | 同上；GitHub Release |
+| 3 | `botguard/php-sdk` | 0.3.0 | 同上 |
+| 3 | Go SDK 核心包 | v0.5.0 | 同上 |
+| 3 | `botguard`（Python SDK） | 0.1.0 | 首次发布。2027-01-01 推过一次 `python-v0.1.0`，工作流因 PyPI 上没有匹配的 Trusted Publisher 而失败（`invalid-publisher`），没有发出任何文件，标签现已不在远端。先按下文 PyPI 一节配置，再在合并提交上重新打标签；不要重跑旧工作流，它用的是旧代码 |
+| 4 | `botguard/laravel` | 0.6.0 | 依赖提到 `botguard/php-sdk: ^0.3.0`，要等 php-sdk 0.3.0 被 Packagist 收录 |
+| 4 | Go SDK gin、go-zero 适配 | v0.4.0 | 核心包 v0.5.0 的标签推出后，另开 PR 更新两个 `go.mod` 和 `go.work` 再打标签 |
 
 已有发布基础设施状态：
 

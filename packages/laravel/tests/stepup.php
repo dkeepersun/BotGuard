@@ -158,8 +158,8 @@ try {
 }
 $check('verify() explicit malformed clientIp throws CallerErrorException', $caughtBadIp !== null && $caughtBadIp->errorCode === 'INVALID_REQUEST' && count($fake->bodies) === 1);
 
-// reject_ip_change policy: off by default, rejects VERIFY_IP_CHANGED and IP_CHANGED when enabled.
-foreach (['VERIFY_IP_CHANGED', 'IP_CHANGED'] as $reason) {
+// reject_ip_change policy: off by default, rejects VERIFY_IP_CHANGED, IP_CHANGED, and EXACT_IP_CHANGED when enabled.
+foreach (['VERIFY_IP_CHANGED', 'IP_CHANGED', 'EXACT_IP_CHANGED'] as $reason) {
     $extra = ',"challenge_kind":"slider","risk_level":"medium","risk_reasons":["' . $reason . '"]';
     $gDefault = new BotGuard($client($extra), new Log());
     $check("$reason allowed when reject_ip_change is false", $gDefault->passes('tok', 'login') === true && $gDefault->lastStepUp() === null);
@@ -195,7 +195,7 @@ final class RawFixtureTransport implements TransportInterface {
     }
 }
 $outcomeSuite = json_decode((string) file_get_contents(__DIR__ . '/../../../api/fixtures/verify-outcomes-v1.json'), true);
-$check('verify-outcomes-v1.json loads (33 cases)', is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 33);
+$check('verify-outcomes-v1.json loads (36 cases)', is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 36);
 $fReq = $outcomeSuite['request'];
 foreach ($outcomeSuite['cases'] as $tc) {
     $caseName = $tc['name'];

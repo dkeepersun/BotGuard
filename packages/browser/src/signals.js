@@ -9,6 +9,24 @@ import { spawnWorker } from './spawn.js';
 // Injected in memory when the gateway serves /sdk/v1/signals.js; stays null in
 // the npm package and on disk so embedded copies match src/ byte for byte.
 const SEAL_CONFIG = null;
+const SEAL_LOADED_SEC = Math.floor(Date.now() / 1000);
+const CLOCK_OFFSET_SEC = SEAL_CONFIG && Number.isFinite(Number(SEAL_CONFIG.ts)) && Number(SEAL_CONFIG.ts) > 0
+  ? Math.floor(Number(SEAL_CONFIG.ts)) - SEAL_LOADED_SEC
+  : 0;
+const configLoadSec = new WeakMap();
+
+function clockOffsetFor(config) {
+  if (!config || typeof config !== 'object') return 0;
+  if (config === SEAL_CONFIG) return CLOCK_OFFSET_SEC;
+  const cfgTs = Number(config.ts);
+  if (!Number.isFinite(cfgTs) || cfgTs <= 0) return 0;
+  let base = configLoadSec.get(config);
+  if (base === undefined) {
+    base = Math.floor(Date.now() / 1000);
+    configLoadSec.set(config, base);
+  }
+  return Math.floor(cfgTs) - base;
+}
 
 const AUTOMATION_GLOBALS = [
   '__playwright__binding__', '__pwInitScripts', '_phantom', 'callPhantom', '__nightmare',
@@ -327,12 +345,12 @@ function importSealKey(subtle, hex) {
 }
 
 /**
- * Seals signals into v1.<bucket>.<nonce_b64url>.<cipher_b64url>.<mac_b64url>
- * bound to (bucket, appKey, action) when served from /sdk/v1/signals.js with
- * an injected SEAL_CONFIG; returns null when SEAL_CONFIG is null or WebCrypto
- * is unavailable so the widget falls back to plain JSON signals.
+ * Seals signals into v1.<bucket>.<nonce>.<cipher>.<mac> (default) or, when
+ * opts ({ ts, challengeId }) is supplied, v2.<bucket>.<ts>.<nonce>.<cipher>.<mac>
+ * bound to (bucket, ts, appKey, action, challengeId) with a 60 s server replay
+ * window. Returns null when SEAL_CONFIG is null or WebCrypto is unavailable.
  */
-export async function sealSignals(signals, appKey = '', action = '', config = SEAL_CONFIG) {
+export async function sealSignals(signals, appKey = '', action = '', config = SEAL_CONFIG, opts = null) {
   try {
     if (!config || !config.bucket || !config.key || !signals || typeof signals !== 'object') return null;
     const cryptoObj = globalThis.crypto;
@@ -360,9 +378,31 @@ export async function sealSignals(signals, appKey = '', action = '', config = SE
       for (let i = off; i < end; i++) cipher[i] = plain[i] ^ stream[i - off];
     }
 
-    const header = `v1.${bucket}.${toBase64Url(nonce)}.${toBase64Url(cipher)}`;
     const appBytes = enc.encode(String(appKey || ''));
     const actBytes = enc.encode(String(action || ''));
+    if (opts && typeof opts === 'object') {
+      const ts = opts.ts != null
+        ? Math.floor(Number(opts.ts))
+        : Math.floor(Date.now() / 1000) + clockOffsetFor(config);
+      if (!Number.isFinite(ts) || ts <= 0) return null;
+      const cidBytes = enc.encode(String(opts.challengeId || ''));
+      const header = `v2.${bucket}.${ts}.${toBase64Url(nonce)}.${toBase64Url(cipher)}`;
+      const headPart = enc.encode(`bg-seal-mac-v2\0${header}\0${appBytes.length}:`);
+      const midPart = enc.encode(`\0${actBytes.length}:`);
+      const cidPart = enc.encode(`\0${cidBytes.length}:`);
+      const macIn = new Uint8Array(headPart.length + appBytes.length + midPart.length + actBytes.length + cidPart.length + cidBytes.length);
+      let p = 0;
+      macIn.set(headPart, p); p += headPart.length;
+      macIn.set(appBytes, p); p += appBytes.length;
+      macIn.set(midPart, p); p += midPart.length;
+      macIn.set(actBytes, p); p += actBytes.length;
+      macIn.set(cidPart, p); p += cidPart.length;
+      macIn.set(cidBytes, p);
+      const mac = new Uint8Array(await subtle.sign('HMAC', hmacKey, macIn));
+      return `${header}.${toBase64Url(mac)}`;
+    }
+
+    const header = `v1.${bucket}.${toBase64Url(nonce)}.${toBase64Url(cipher)}`;
     const headPart = enc.encode(`bg-seal-mac\0${header}\0${appBytes.length}:`);
     const midPart = enc.encode(`\0${actBytes.length}:`);
     const macIn = new Uint8Array(headPart.length + appBytes.length + midPart.length + actBytes.length);

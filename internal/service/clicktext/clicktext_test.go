@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
@@ -60,6 +61,8 @@ func extractTargetRunes(s string) []rune {
 	sep := "、"
 	if strings.Contains(body, " → ") {
 		sep = " → "
+	} else if strings.Contains(body, "→") {
+		sep = "→"
 	}
 	var out []rune
 	for _, part := range strings.Split(body, sep) {
@@ -92,19 +95,22 @@ func TestGenerate(t *testing.T) {
 			}
 		}
 		switch {
-		case strings.HasPrefix(p.Prompt, "请依次点击："):
+		case strings.HasPrefix(p.Prompt, "依次点：") && strings.Contains(p.Prompt, "、"):
 			variants["v0"] = true
-		case strings.HasPrefix(p.Prompt, "按顺序点选图中的 "):
+		case strings.HasPrefix(p.Prompt, "按序点："):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "请按先后顺序点击「"):
+		case strings.HasPrefix(p.Prompt, "顺次点："):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "依次找出并点击："):
+		case strings.HasPrefix(p.Prompt, "依次点：") && strings.Contains(p.Prompt, "→"):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
 		}
+		if utf8.RuneCountInString(p.Prompt) > 9 {
+			t.Fatalf("seed %d: click_text prompt %q exceeds 9 chars", i, p.Prompt)
+		}
 		words := extractTargetRunes(p.Prompt)
-		if len(words) != len(p.Targets) || len(words) < 3 || len(words) > 4 {
+		if len(words) != len(p.Targets) || len(words) < 2 || len(words) > 3 {
 			t.Fatalf("seed %d: prompt %q targets %d (parsed %d)", i, p.Prompt, len(p.Targets), len(words))
 		}
 		for j, w := range words {
@@ -197,7 +203,7 @@ func TestGenerateOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
-		if len(p.Targets) != 4 || strings.Contains(p.Prompt, target) {
+		if len(p.Targets) != 4 || strings.Contains(p.Prompt, target) || strings.Count(p.Prompt, "_") != 1 || utf8.RuneCountInString(p.Prompt) > 12 {
 			t.Fatalf("seed %d: targets=%d prompt=%q target=%q", seed, len(p.Targets), p.Prompt, target)
 		}
 		for _, lang := range prompt.Langs {
@@ -228,9 +234,17 @@ func TestGenerateOrder(t *testing.T) {
 		}
 
 		// Unambiguity guarantee: no other idiom in Idioms can be completely
-		// formed from the displayed 5-6 characters.
+		// formed from the displayed 5-6 characters, and no decoy fills any blank
+		// of target to form another idiom.
 		if completesOtherIdiom(target, displayed) {
 			t.Fatalf("seed %d: displayed runes %q for target %q complete a second idiom", seed, string(displayed), target)
+		}
+		for _, decoy := range displayed[4:] {
+			for bIdx := range 4 {
+				if fillsBlankInOtherIdiom(target, bIdx, decoy) {
+					t.Fatalf("seed %d: decoy %q fills blank %d of %q to form another idiom", seed, decoy, bIdx, target)
+				}
+			}
 		}
 
 		// Check whether at least one decoy comes from an overlapping idiom.
@@ -256,8 +270,8 @@ func TestGenerateOrder(t *testing.T) {
 			overlappingDecoys++
 		}
 	}
-	if len(variants) != 4 {
-		t.Fatalf("expected 4 click_order prompt variants, got %d", len(variants))
+	if len(variants) < 4 {
+		t.Fatalf("expected >= 4 click_order prompt variants, got %d", len(variants))
 	}
 	if overlappingDecoys < total*9/10 {
 		t.Fatalf("only %d/%d puzzles drew decoys from overlapping idioms", overlappingDecoys, total)

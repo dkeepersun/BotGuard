@@ -136,16 +136,23 @@ func newReasons(issued, final []string) []string {
 const (
 	FieldWidgetCurrent  = "widget:current"
 	FieldWidgetOutdated = "widget:outdated"
+	FieldWidgetPreL4    = "widget:pre_l4"
 )
 
 // widgetCurrent reports whether a reported widget version is at least
 // domain.MinWidget. Anything unparsable counts as outdated.
-func widgetCurrent(v string) bool {
+func widgetCurrent(v string) bool { return widgetAtLeast(v, domain.MinWidget) }
+
+// widgetL4Current reports whether a reported widget version is at least
+// domain.MinL4Widget (0.7.0+, required for L4 kinds and step_up Round 2).
+func widgetL4Current(v string) bool { return widgetAtLeast(v, domain.MinL4Widget) }
+
+func widgetAtLeast(v, minVer string) bool {
 	got, ok := semver(v)
 	if !ok {
 		return false
 	}
-	want, _ := semver(domain.MinWidget)
+	want, _ := semver(minVer)
 	for i := range got {
 		if got[i] != want[i] {
 			return got[i] > want[i]

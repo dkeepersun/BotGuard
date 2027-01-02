@@ -8,6 +8,35 @@ export const ALGORITHM = 'sha256-target-v1';
 export const ALGORITHM_ARGON2ID = 'argon2id-target-v1';
 
 const encoder = new TextEncoder();
+const FRAME_BUDGET_MS = 16;
+
+// Yields to the browser rendering / input loop when main-thread PoW fallback
+// runs past a 16 ms frame budget so animations and pointer drags never jank.
+export function yieldToMain() {
+  if (typeof globalThis.scheduler?.yield === 'function') {
+    return globalThis.scheduler.yield();
+  }
+  if (typeof globalThis.MessageChannel === 'function') {
+    return new Promise((resolve) => {
+      const ch = new globalThis.MessageChannel();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        resolve();
+      };
+      ch.port2.postMessage(null);
+    });
+  }
+  if (typeof setTimeout === 'function') {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return Promise.resolve();
+}
+
+function clockNow() {
+  if (typeof globalThis.performance?.now === 'function') return globalThis.performance.now();
+  if (typeof globalThis.Date?.now === 'function') return globalThis.Date.now();
+  return 0;
+}
 
 export function hexToBytes(hex) {
   if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error('target must be 64 lowercase hex chars');
@@ -52,11 +81,13 @@ export async function solvePuzzle(algorithm, challengeId, index, targetHex, {
   params = null,
   shouldStop = () => false,
   onAttempts = () => {},
+  yieldMain = typeof globalThis.document !== 'undefined',
 } = {}) {
   if (algorithm !== ALGORITHM && algorithm !== ALGORITHM_ARGON2ID) {
     throw new Error(`unsupported algorithm ${algorithm}`);
   }
   const target = hexToBytes(targetHex);
+  let frameDeadline = yieldMain ? clockNow() + FRAME_BUDGET_MS : Infinity;
   if (algorithm === ALGORITHM_ARGON2ID) {
     const { memoryKiB, iterations } = validateArgon2idParams(params);
     const salt = decodeChallengeSalt(challengeId);
@@ -65,7 +96,12 @@ export async function solvePuzzle(algorithm, challengeId, index, targetHex, {
     const scratch = createArgon2idScratch(memoryKiB);
     for (let n = 0; ; n++) {
       if (n > 0) {
-        await Promise.resolve();
+        if (yieldMain && clockNow() >= frameDeadline) {
+          await yieldToMain();
+          frameDeadline = clockNow() + FRAME_BUDGET_MS;
+        } else {
+          await Promise.resolve();
+        }
         if (shouldStop()) return null;
       }
       const nonce = String(n);
@@ -81,6 +117,10 @@ export async function solvePuzzle(algorithm, challengeId, index, targetHex, {
   let reported = 0;
   for (let n = 0; ; n++) {
     if ((n & 255) === 0) {
+      if (yieldMain && n > 0 && clockNow() >= frameDeadline) {
+        await yieldToMain();
+        frameDeadline = clockNow() + FRAME_BUDGET_MS;
+      }
       if (shouldStop()) return null;
       onAttempts(n - reported);
       reported = n;

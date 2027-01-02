@@ -362,3 +362,39 @@ test('sealSignals returns null when unconfigured and encrypts+authenticates when
   }
   assert.deepEqual(JSON.parse(plain.toString('utf8')), payload);
 });
+
+test('sealSignals v2 applies SEAL_CONFIG.ts clock offset to immunize skewed client clocks across long-lived SPA sessions', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const keyHex = '22'.repeat(32);
+  const serverRenderTs = 1798800000;
+  // Simulate a phone whose system clock is 2 hours (7200 s) behind server time at script load.
+  const realNow = Date.now;
+  let fakeNowMs = (serverRenderTs - 7200) * 1000;
+  Date.now = () => fakeNowMs;
+  try {
+    // 1. Test custom config object passed directly to sealSignals without explicit opts.ts.
+    const cfg = { bucket: '499666', key: keyHex, ts: serverRenderTs };
+    const immediate = await sealSignals({ pointer_type: 'touch' }, 'app_pub', 'login', cfg, {});
+    assert.match(immediate, /^v2\.499666\.1798800000\./);
+
+    // Advance client clock by 95 minutes (cross-hour long-lived SPA page), still 2 hours behind wall clock.
+    fakeNowMs += 95 * 60 * 1000;
+    const after95m = await sealSignals({ pointer_type: 'touch' }, 'app_pub', 'login', cfg, { challengeId: 'ch_95m' });
+    assert.equal(after95m.split('.')[2], String(serverRenderTs + 95 * 60));
+
+    // 2. Test gateway-injected module-level SEAL_CONFIG (exact byte replacement performed by sdkassets.go).
+    fakeNowMs = (serverRenderTs + 10800) * 1000; // client clock 3 hours AHEAD at module load
+    const rawSrc = await readFile(new URL('../src/signals.js', import.meta.url), 'utf8');
+    const injectedSrc = rawSrc
+      .replace("import { spawnWorker } from './spawn.js';", 'const spawnWorker = () => null;')
+      .replace('const SEAL_CONFIG = null;', `const SEAL_CONFIG = ${JSON.stringify(cfg)};`);
+    const modUrl = `data:text/javascript;base64,${Buffer.from(injectedSrc, 'utf8').toString('base64')}`;
+    const injectedMod = await import(modUrl);
+    // 45 minutes after page load, v2 timestamp must equal serverRenderTs + 2700 despite +3h client skew.
+    fakeNowMs += 45 * 60 * 1000;
+    const fromInjected = await injectedMod.sealSignals({ pointer_type: 'touch' }, 'app_pub', 'login', undefined, { challengeId: 'ch_inj' });
+    assert.equal(fromInjected.split('.')[2], String(serverRenderTs + 45 * 60));
+  } finally {
+    Date.now = realNow;
+  }
+});

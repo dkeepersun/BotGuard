@@ -146,7 +146,7 @@ public final class BotGuardSdkTest {
         assertEquals("v1", suite.get("version"), "verify-outcomes-v1 version");
         assertTrue(suite.get("cases") instanceof List<?>, "cases must be list");
         List<?> cases = (List<?>) suite.get("cases");
-        assertTrue(cases.size() >= 32, "expected >= 32 verify outcome cases, got " + cases.size());
+        assertTrue(cases.size() >= 36, "expected >= 36 verify outcome cases, got " + cases.size());
 
         Map<String, Object> reqSpec = asMap(suite.get("request"));
         VerifyRequest verifyReq = VerifyRequest.builder(
@@ -1082,18 +1082,21 @@ public final class BotGuardSdkTest {
         assertEquals("https://evil.example", badOriginDec.verifyResult().origin(), "preserves origin");
 
         // IP changed when rejectIpChange=true -> 403 BOTGUARD_REJECTED with VERIFY_IP_CHANGED
-        mockResp.set(TransportResponse.of(
-                200,
-                "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\""
-                        + TEST_APP_KEY
-                        + "\",\"action\":\"login\",\"verified_at\":1790000030,"
-                        + "\"challenge_kind\":\"slider\",\"risk_level\":\"low\","
-                        + "\"risk_reasons\":[\"IP_CHANGED\"],\"origin\":\"https://shop.example.com\"}}"));
-        GuardDecision ipDec = strictGuard.check("bgt1.app.ok");
-        assertFalse(ipDec.isAllowed(), "IP change rejected when rejectIpChange=true");
-        assertEquals(403, ipDec.status(), "IP change status 403");
-        assertEquals(GuardDecision.CODE_REJECTED, ipDec.code(), "IP change code");
-        assertEquals(Reasons.VERIFY_IP_CHANGED, ipDec.verifyResult().reason(), "IP change reason");
+        assertEquals("EXACT_IP_CHANGED", Reasons.EXACT_IP_CHANGED, "Reasons.EXACT_IP_CHANGED");
+        for (String ipReason : List.of(Reasons.IP_CHANGED, Reasons.EXACT_IP_CHANGED, Reasons.VERIFY_IP_CHANGED)) {
+            mockResp.set(TransportResponse.of(
+                    200,
+                    "{\"code\":\"OK\",\"data\":{\"success\":true,\"app_key\":\""
+                            + TEST_APP_KEY
+                            + "\",\"action\":\"login\",\"verified_at\":1790000030,"
+                            + "\"challenge_kind\":\"slider\",\"risk_level\":\"low\","
+                            + "\"risk_reasons\":[\"" + ipReason + "\"],\"origin\":\"https://shop.example.com\"}}"));
+            GuardDecision ipDec = strictGuard.check("bgt1.app.ok");
+            assertFalse(ipDec.isAllowed(), ipReason + " rejected when rejectIpChange=true");
+            assertEquals(403, ipDec.status(), ipReason + " status 403");
+            assertEquals(GuardDecision.CODE_REJECTED, ipDec.code(), ipReason + " code");
+            assertEquals(Reasons.VERIFY_IP_CHANGED, ipDec.verifyResult().reason(), ipReason + " reason");
+        }
 
         // Step-up rejection vs opt-in allowance across all 3 step-up types
         VerifyResult fallbackPass = VerifyResult.passed(

@@ -42,27 +42,42 @@ SHA-256 在原生代码/GPU 上比浏览器快 2–3 个数量级，所以难度
 
 浏览器和服务端用同一组跨语言 fixtures（`api/fixtures/pow-sha256-target-v1.json`、`api/fixtures/pow-argon2id-target-v1.json`，含边界：target 恰好等于 digest、target - 1、k=1、错误 nonce）校验每个算法完全位级一致。
 
-## 验证题型（kind）
+## 验证题型（kind）与安全等级（security_level）
 
-每个 action 配置一种模式（`invisible` / `interactive` / `adaptive`）和一个交互题型列表（`slider`、`click_text`、`click_shape` 的任意组合），gateway 结合风险分决定本次出什么题，题型写入签名 challenge 的 `kind` 字段。所有题型都附带 PoW。设计与规则见 `docs/challenge-types.md`、`docs/click-challenges.md`。
+每个 action 配置一种出题模式（`invisible` / `interactive` / `adaptive`）、一个安全等级（`standard` / `strict` / `fortress`，默认 `standard`）和一个交互题型列表（20 种交互题型的任意组合），gateway 结合风险分决定本次出什么题，题型写入签名 challenge 的 `kind` 字段。所有题型都附带 PoW。设计与规则见 `docs/challenge-types.md`、`docs/click-challenges.md`、`docs/challenge-catalog.md`。
 
 | kind | 浏览器要做什么 | 何时出现 |
 |---|---|---|
-| `invisible` | 只在后台算 PoW | invisible 模式；adaptive 模式且风险低 |
-| `slider` | 拖动拼图对准缺口，同时后台算 PoW | 题型列表中含 slider，且被选中 |
-| `click_text` | 按顺序点击图中的汉字，同时后台算 PoW | 题型列表中含 click_text，且被选中 |
-| `rotate` | 拖动滑块转动中央圆盘，使图案与外圈对齐（`docs/rotate-challenge.md`），同时后台算 PoW | 题型列表中含 rotate，且被选中 |
-| `jigsaw` | 推理拼图：把错位的两块图块拖动交换回来（`docs/challenge-catalog.md`），同时后台算 PoW | 题型列表中含 jigsaw，且被选中 |
-| `click_order` | 语序点选：按成语的正确顺序点击被打乱的字，同时后台算 PoW | 题型列表中含 click_order，且被选中 |
-| `click_icon` | 图标点选：按提示图标的顺序点击大图中同款图标，同时后台算 PoW | 题型列表中含 click_icon，且被选中 |
-| `spatial` | 空间推理：点击被描述图形旁边紧挨着的图形，同时后台算 PoW | 题型列表中含 spatial，且被选中 |
-| `click_shape` | 按顺序点击描述的图形（要数点数、边数），同时后台算 PoW | 题型列表中含 click_shape，且被选中 |
-| `clock` | 时钟读数：按顺序点击显示指定时间的模拟时钟（`docs/challenge-catalog.md` §7），同时后台算 PoW | 题型列表中含 clock，且被选中 |
-| `grid_count` | 九宫格计数：选出所有恰好有 N 个某种图形的格子后点“确认”，同时后台算 PoW | 题型列表中含 grid_count，且被选中 |
-| `mirror` | 镜像辨别：对照示例，选出所有被翻转过（而不只是转动）的图形后点“确认”，同时后台算 PoW | 题型列表中含 mirror，且被选中 |
-| `fallback` | 只算 PoW，难度 × 8，独立限流 | 用户在滑块面板选择“无法完成拼图？”，且风险不为高（invisible 模式下无此路径） |
+| `invisible` | 只在后台算 PoW | invisible 模式；adaptive + standard/strict 模式且风险低 |
+| `slider` | 拖动拼图对准缺口（容差 ±7px），同时后台算 PoW | 题型列表中含 slider，且被选中 |
+| `rotate` | 拖动滑块将中央无接缝三维重力地标圆盘转正（容差 ±10°，`docs/rotate-challenge.md`），同时后台算 PoW | 题型列表中含 rotate，且被选中 |
+| `jigsaw` | 推理拼图（6px 物理切缝 + 温和块级曝光）：把错位的两块图块拖动交换回来，同时后台算 PoW | 题型列表中含 jigsaw，且被选中 |
+| `slider_orbit` | 曲线轨道滑块（组件 0.7.0+，容差 ±9.5px）：拖动滑块使拼块沿二次贝塞尔曲线轨迹移动并同步等角速度（65°~110°）旋转对准缺口，同时后台算 PoW | 题型列表中含 slider_orbit，且被选中 |
+| `click_text` | 按顺序点击图中的 2~3 个汉字，同时后台算 PoW | 题型列表中含 click_text，且被选中 |
+| `click_order` | 语序点选：按半填空锚点提示的成语顺序点击汉字，同时后台算 PoW | 题型列表中含 click_order，且被选中 |
+| `click_icon` | 图标点选：按提示图标的顺序点击大图中 2~3 个同款图标，同时后台算 PoW | 题型列表中含 click_icon，且被选中 |
+| `trace_end` | 穿插丝带追踪（组件 0.7.0+）：从左侧高亮双外圈圆章出发，追踪 4 条大角度穿插丝带并按顺序点击 2 个右侧终点，同时后台算 PoW | 题型列表中含 trace_end，且被选中 |
+| `mirror` | 镜像辨别（组件 0.3.0+）：对照示例，选出所有水平翻转（而非单纯旋转）的日常剪影后点“确认”，同时后台算 PoW | 题型列表中含 mirror，且被选中 |
+| `click_shape` | 按顺序点击 2~3 个描述的图形（1~4 点感数区），同时后台算 PoW | 题型列表中含 click_shape，且被选中 |
+| `clock` | 时钟读数（组件 0.3.0+）：按顺序点击显示指定时间的正立数字表盘，同时后台算 PoW | 题型列表中含 clock，且被选中 |
+| `grid_count` | 六宫格计数（组件 0.3.0+）：在 2×3 网格中选出恰好有 2 或 3 个目标图形的格子后点“确认”，同时后台算 PoW | 题型列表中含 grid_count，且被选中 |
+| `spatial` | 空间推理：点击指定图形上/下/左/右紧邻的图形，同时后台算 PoW | 题型列表中含 spatial，且被选中 |
+| `gestalt` | 格式塔与拓扑选格（组件 0.7.0+）：在 2×3 大格中选出 2 个形成 Kanizsa 错觉轮廓或双环相扣（Hopf 链环）的格子，同时后台算 PoW | 题型列表中含 gestalt，且被选中 |
+| `shadow_anomaly` | 3D 假影子立辨（组件 0.7.0+，1-Tap）：单击桌面上唯一投射阴影偏转 135°~180° 逆向太阳的立体物，同时后台算 PoW | 题型列表中含 shadow_anomaly，且被选中 |
+| `hybrid_pop` | 背景巨像跃出（组件 0.7.0+，1-Tap）：忽略表层高频细线诱饵小图标，单击背景中 ~68px 蓝黄低频巨型剪影，同时后台算 PoW | 题型列表中含 hybrid_pop，且被选中 |
+| `gabor_pop` | 波纹圆环跃出（组件 0.7.0+，1-Tap）：在零均值随机相位 Gabor 波片场中单击切向共圆波片围成的闭合圆心，同时后台算 PoW | 题型列表中含 gabor_pop，且被选中 |
+| `motion` | 动态迷彩跃出（组件 0.7.0+，1-Tap）：在 192×120×10 帧 @ 18fps 随机散斑运动图中单击刚性滑行跃出的粗轮廓图标，同时后台算 PoW | 题型列表中含 motion，且被选中 |
+| `slit_scan` | 百叶窗狭缝透视（组件 0.7.0+，1-Tap）：在 224×140×12 帧 @ 20fps 统一百叶窗狭缝栅格中单击后方摆动的目标大图标，同时后台算 PoW | 题型列表中含 slit_scan，且被选中 |
+| `spatial_3d` | 三维空间推理（组件 0.7.0+）：纯服务端光线投射三维几何场景，按圆锥所指、底座/上方叠放或最前物体依次点击，同时后台算 PoW | 题型列表中含 spatial_3d，且被选中（常规中风险随机抽题自动避开，仅在高风险、堡垒模式或未配其他题型时签发） |
+| `fallback` | 只算 PoW，难度 × 8，独立限流 | 用户选择“无法完成验证？”，且风险不为高、安全等级不为 `fortress`（invisible 模式下无此路径） |
 
-interactive 模式每次从列表随机选题；adaptive 模式中风险随机选、高风险选列表中最难的（spatial > grid_count > clock > click_shape > mirror > click_icon > click_order > click_text > jigsaw > rotate > slider）。风险为高时，任何题型的 PoW 难度 × 4（若开启 `Challenge.Argon2id.Enabled` 则改为签发 `argon2id-target-v1`）；高风险请求即使带 `fallback: true` 也照样出列表中最难的题型，因为 fallback 只有 PoW，机器人用原生代码几毫秒就能算完。每个应用可单独配置自定义风险阈值（`risk_medium`、`risk_high`，满足 `1 ≤ risk_medium < risk_high ≤ 101`；均为 `0` 时使用网关全局 `Risk.MediumThreshold` / `Risk.HighThreshold`）。实际难度不超过 `Challenge.MaxDifficulty`。应用超过图片题配额（`RateLimit.InteractivePerAppPerMinute`），或图片生成满载且预生成题库为空时，本该出的图片题降级为 `invisible`，PoW 难度再 × `Risk.DegradedDifficultyFactor`（默认 8），且每道子题不低于 `Risk.DegradedMinDifficulty`（默认 60000，8 道子题在浏览器里约 2 秒），verify 的 `risk_reasons` 带 `CAPACITY_DEGRADED`；不返回 503。签发不需要任何工作量，为了不让少数网络替所有人用光应用配额，同一应用下同一网络（IPv4 /24、IPv6 /48）每分钟的图片题另有上限（`RateLimit.InteractivePerPrefixPerMinute`，默认 300），超出返回 429 `RATE_LIMITED`，不走降级。同一网络跨应用每分钟的签发也有上限（`RateLimit.ChallengePerPrefixPerMinute`，默认 1200），同一 IP 在失败窗口内失败达到 `Risk.FailureBlockThreshold`（默认 20）次后签发也返回 429，直到失败过期。风险分和原因码只通过 verify 返回给业务服务器，不返回给浏览器。
+interactive 模式每次从列表随机选题；adaptive 模式中风险随机选（自动避开高认知 `spatial_3d`，除非列表中只有它）、高风险选列表中最难的（`spatial_3d > slit_scan > motion > gabor_pop > hybrid_pop > shadow_anomaly > gestalt > spatial > grid_count > clock > click_shape > mirror > trace_end > click_icon > click_order > click_text > slider_orbit > jigsaw > rotate > slider`）。
+
+### L4 安全等级（`security_level`）与原地双轮异构追问（`step_up: true`）
+
+- **`standard`（默认，L3）**：单轮验证，按风险分自适应决定无感、随机交互题或最高难度题 + 4× PoW / Argon2id。
+- **`strict`（严格，异常动态追问）**：平时保持单轮体验；当第 1 轮作答命中 `AGENT_REASONING_PAUSE`（面板展开后 1.8–15 秒零移动死寂后突发机械执行）、`CHALLENGE_GRINDING`（反复放弃重抽挑题）、`TRAJECTORY_SMOOTH`、`CLICK_PATH_SUSPICIOUS`、`DWELL_SUSPICIOUS`、`SESSION_MISMATCH` 或风险已达高风险时，若客户端组件版本 `>= 0.7.0`，`POST /v1/solutions` 不立即签发 token，而是返回 HTTP 200 `{"step_up": true, ...newChallenge}` 原地无缝追问**第 2 轮异构题型**（例如第 1 轮为运动学拖动题，则第 2 轮强制切换为点选/选格/动态认知题，反之亦然，且第 2 轮使用轻量 `puzzles=2` PoW 避免二次算力卡顿）。
+- **`fortress`（堡垒，L4 强制双轮异构）**：面向大额转账、提现、改密等极高敏操作。禁用无感放行与 `fallback` 旁路，收紧触屏点选容差（`+5px` 替代常规 `+9px`），并对 `>= 0.7.0` 组件强制执行**两轮异构验证**（第 1 轮从配置的运动学拖拽族如 `slider/rotate/jigsaw` 与静态直觉高防族如 `shadow_anomaly/hybrid_pop/gabor_pop` 中随机抽题，第 2 轮强制切换到不同感知族的高防题，优先动态时空族 `motion/slit_scan` 或异构高防题，真人点两下约 `2.4 秒` 丝滑过关）。`slider_orbit` 的真缺口容易被脚本用图案比对找到，堡垒模式两轮都不出；只有去掉它就凑不出两个不同感知族时才保留。两轮的风险原因与最高风险分通过加密 `sealed` 链式合并，全部通过后才签发一次性 token。风险为高时，任何题型的 PoW 难度 × 4（若开启 `Challenge.Argon2id.Enabled` 则改为签发 `argon2id-target-v1`）；高风险请求即使带 `fallback: true` 也照样出列表中最难的题型，因为 fallback 只有 PoW，机器人用原生代码几毫秒就能算完。每个应用可单独配置自定义风险阈值（`risk_medium`、`risk_high`，满足 `1 ≤ risk_medium < risk_high ≤ 101`；均为 `0` 时使用网关全局 `Risk.MediumThreshold` / `Risk.HighThreshold`）。实际难度不超过 `Challenge.MaxDifficulty`。应用超过图片题配额（`RateLimit.InteractivePerAppPerMinute`），或图片生成满载且预生成题库为空时，本该出的图片题降级为 `invisible`，PoW 难度再 × `Risk.DegradedDifficultyFactor`（默认 8），且每道子题不低于 `Risk.DegradedMinDifficulty`（默认 60000，8 道子题在浏览器里约 2 秒），verify 的 `risk_reasons` 带 `CAPACITY_DEGRADED`；不返回 503。签发不需要任何工作量，为了不让少数网络替所有人用光应用配额，同一应用下同一网络（IPv4 /24、IPv6 /48）每分钟的图片题另有上限（`RateLimit.InteractivePerPrefixPerMinute`，默认 300），超出返回 429 `RATE_LIMITED`，不走降级。同一网络跨应用每分钟的签发也有上限（`RateLimit.ChallengePerPrefixPerMinute`，默认 1200），同一 IP 在失败窗口内失败达到 `Risk.FailureBlockThreshold`（默认 20）次后签发也返回 429，直到失败过期。风险分和原因码只通过 verify 返回给业务服务器，不返回给浏览器。
 
 ### 应用级 IP / 网段黑白名单
 
@@ -88,11 +103,11 @@ interactive 模式每次从列表随机选题；adaptive 模式中风险随机�
 - 只认 action 题型列表中启用的题型，其余（含未知名称）忽略；过滤后为空时按 action 策略出题。`invisible` 只在 adaptive 模式、风险为低时有效，所以前端不能把 interactive 模式降为无感。invisible 模式的 action 忽略前端指定，始终无感。
 - 风险为高时仍出 action 列表中最难的题型，不受前端指定影响；fallback、PoW 难度倍数和容量降级规则不变。指定了 `kinds` 时风险为低也出交互题（invisible 除外）。
 - 阶梯：gateway 按应用 + IP 段记录用户所在档位（从 0 开始）。用 `levels` 签发的 challenge 在 solve 时，PoW 或答案错误升一档，连续通过 `Risk.LadderDowngradePasses`（默认 3）次降一档；档位在最后一次 solve 后 `Risk.LadderWindowSeconds`（默认 1800）秒过期。风险为中时至少从第 2 档开始，风险为高时同上一条。某档过滤后为空时用更难的一档（已在最高档则用更易的一档）。档位最多 8 档。
-- `kinds` 最多 16 项；`levels` 最多 8 档、每档最多 16 项；超出或两者同时出现返回 400 `INVALID_REQUEST`。
+- `kinds` 最多 24 项；`levels` 最多 8 档、每档最多 24 项；超出或两者同时出现返回 400 `INVALID_REQUEST`。
 
 ## GET /sdk/v1/{file}（浏览器组件脚本）
 
-gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`，对应易盾的 `load.min.js`）、`botguard.js`、`signals.js`、`solver.js`、`worker.js`。这些是公开文件，返回 `Access-Control-Allow-Origin: *`，因为模块脚本和跨域 Worker 导入都要求 CORS；`Cache-Control: public, max-age=300`。托管版 `signals.js` 会在响应中动态注入按小时轮换的单向派生封装密钥（`HKDF-SHA256`，不泄露 challenge 签名密钥），组件据此在 `/v1/challenges` 与 `/v1/solutions` 发送绑定 `(app_key, action)` 的 `signals_sealed`（替代明文 `signals`；npm 离线包或不支持 WebCrypto 的环境仍发 `signals`）。不兼容的改动发布到新的路径版本（`/sdk/v2/`）。
+gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`，对应易盾的 `load.min.js`）、`botguard.js`、`signals.js`、`solver.js`、`worker.js`。这些是公开文件，返回 `Access-Control-Allow-Origin: *`，因为模块脚本和跨域 Worker 导入都要求 CORS；静态模块返回 `Cache-Control: public, max-age=300`（托管版 `signals.js` 因内嵌服务端渲染时刻 `ts` 校准客户端时钟偏移以适配 `v2` 60 秒时间窗，返回 `Cache-Control: public, max-age=30`）。托管版 `signals.js` 会在响应中动态注入按小时轮换的单向派生封装密钥（`HKDF-SHA256`，不泄露 challenge 签名密钥，兼容 24 小时内长驻 SPA 页面），组件据此在 `/v1/challenges`（`v2` 含 60 秒签发时间窗防录制重放）与 `/v1/solutions`（`v2` 额外将 `challenge_id` 纳入 HMAC 认证域，防止跨挑战移植信号封套）同时发送绑定 `(app_key, action)` 的 `signals_sealed` 与解封降级兜底明文 `signals`。不兼容的改动发布到新的路径版本（`/sdk/v2/`）。
 
 ## GET /v1/ui?app_key=…（浏览器）
 
@@ -131,7 +146,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 
 ## POST /v1/challenges（浏览器）
 
-请求：`app_key`、`action`，可选 `intent`（`bgi1.<secret_id>.<exp>.<intent_hash>.<mac>` 预签发业务意图票据，见上文“预签发业务意图绑定”）、`signals`（风险信号对象，字段见 `docs/challenge-types.md` §5，缺失计为 `NO_SIGNALS`）或托管组件生成的 `signals_sealed`（配置 `Risk.UnsealedSignalsScore > 0` 时，未携带有效 `signals_sealed` 的明文 `signals` 会计入 `UNSEALED_SIGNALS`；`signals_sealed` 损坏且无明文 `signals` 时按 `NO_SIGNALS` 处理）、`fallback`（布尔，选择无障碍备用路径），以及 `kinds`（字符串数组）或 `levels`（字符串数组的数组），见上文“前端指定题型”，`widget`（字符串，浏览器组件的版本号，0.3.0 起由组件自动带上）、`lang`（页面语言，BCP 47 标签，0.4.0 起由组件带上）。组件同时在 Web Worker 中交叉核验 `navigator` 环境（不一致或暴露无头标记时置 `worker_mismatch: true`，计入 `WORKER_MISMATCH`）；服务端还会比对浏览器 `Sec-CH-UA*` / `Sec-Fetch-Mode` 请求头与 `User-Agent`（明显矛盾计入 `CLIENT_HINTS_MISMATCH`），以及受信任反向代理传入的 `X-BG-TLS-Fingerprint`（JA4 或代理分类标记与浏览器 `User-Agent` 矛盾时计入 `TLS_UA_MISMATCH`；非受信任来源的该请求头会被忽略）。`signals.activation` 为 `auto` 时（组件 0.5.0 起，嵌入式 `mode="inline"`），表示没有点击就开始了验证：不计点击相关的两条风险规则，但不会出无感，低风险也出交互题。`lang` 决定 `click` / `grid` 的 `prompt` 用哪种语言：简体中文（缺省、`zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、繁体中文（`zh-TW`、`zh-HK`、`zh-MO`、`zh-Hant`）、英文（其他一切）。非中文页面不出文字点选 `click_text` 和语序点选 `click_order`（要认读汉字），从 action 的其余题型中出；只剩这两种时出滑块。`widget` 只用于管理后台统计仍在使用的旧版组件（早于 0.3.0 的组件不能显示 `clock`、`mirror`、`grid_count`），不影响出题：脚本省略它和旧组件一样容易，所以 gateway 不会因为缺少它就换题型。服务端从请求读取 Origin，按应用的允许来源校验；缺失/`null` Origin 默认拒绝。允许来源有三种写法：精确来源 `https://shop.example.com`（协议、域名、端口都要一致）；子域名通配 `https://*.example.com`，匹配任意层子域名，协议和端口要一致，不含 `example.com` 本身，`*.com` 这类只有一级的写法会被拒绝；全部允许 `*`，任何来源都通过（包括 `app://`），等于放弃来源校验，任何网站都能用这个 app_key 拿到 token（例如把验证组件嵌到别的网站、诱导访客代做验证），只在域名多且经常变化时使用，并由业务端核对 verify 返回的 `origin`。原生 App（包括 uni-app App 端从逻辑层发出的请求）没有 Origin，可改用请求头 `X-BotGuard-Origin: app://包名`，白名单里登记同样的 `app://包名`；只有请求不带 Origin 时才读这个头，所以浏览器里的网页（POST 一定带 Origin，`null` 也算）无法冒充 App。App 来源的响应不带 CORS 头。和 Origin 一样，这个头能被脚本伪造，只用于区分应用的使用场景，不构成身份。仅为允许来源返回 CORS，`Vary: Origin`，不用跨站 cookie。预检请求不带 body、无法得知应用，因此对任何 Origin 都返回允许（`Access-Control-Max-Age: 600`）；真正的请求仍按应用白名单校验，且只对允许来源返回 CORS 头。
+请求：`app_key`、`action`，可选 `intent`（`bgi1.<secret_id>.<exp>.<intent_hash>.<mac>` 预签发业务意图票据，见上文“预签发业务意图绑定”）、`signals`（风险信号对象，字段见 `docs/challenge-types.md` §5，缺失计为 `NO_SIGNALS`）或托管组件生成的 `signals_sealed`（配置 `Risk.UnsealedSignalsScore > 0` 时，未携带有效 `signals_sealed` 的明文 `signals` 会计入 `UNSEALED_SIGNALS`；`signals_sealed` 损坏且无明文 `signals` 时按 `NO_SIGNALS` 处理）、`fallback`（布尔，选择无障碍备用路径），以及 `kinds`（字符串数组）或 `levels`（字符串数组的数组），见上文“前端指定题型”，`widget`（字符串，浏览器组件的版本号，0.3.0 起由组件自动带上）、`lang`（页面语言，BCP 47 标签，0.4.0 起由组件带上）。组件同时在 Web Worker 中交叉核验 `navigator` 环境（不一致或暴露无头标记时置 `worker_mismatch: true`，计入 `WORKER_MISMATCH`）；服务端还会比对浏览器 `Sec-CH-UA*` / `Sec-Fetch-Mode` 请求头与 `User-Agent`（明显矛盾计入 `CLIENT_HINTS_MISMATCH`），以及受信任反向代理传入的 `X-BG-TLS-Fingerprint`（JA4 或代理分类标记与浏览器 `User-Agent` 矛盾时计入 `TLS_UA_MISMATCH`）和 `X-BG-ASN-Class`（标记 `idc` / `hosting` / `datacenter` / `cloud` 等机房网络时计入 `IDC_NETWORK` +25 分；非受信任来源的上述代理头均会被忽略）。`signals.activation` 为 `auto` 时（组件 0.5.0 起，嵌入式 `mode="inline"`），表示没有点击就开始了验证：不计点击相关的两条风险规则，但不会出无感，低风险也出交互题。`lang` 决定 `click` / `grid` 的 `prompt` 用哪种语言：简体中文（缺省、`zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、繁体中文（`zh-TW`、`zh-HK`、`zh-MO`、`zh-Hant`）、英文（其他一切）。非中文页面不出文字点选 `click_text` 和语序点选 `click_order`（要认读汉字），从 action 的其余题型中出；只剩这两种时出滑块。`widget` 只用于管理后台统计仍在使用的旧版组件（早于 0.3.0 的组件不能显示 `clock`、`mirror`、`grid_count`），不影响出题：脚本省略它和旧组件一样容易，所以 gateway 不会因为缺少它就换题型。服务端从请求读取 Origin，按应用的允许来源校验；缺失/`null` Origin 默认拒绝。允许来源有三种写法：精确来源 `https://shop.example.com`（协议、域名、端口都要一致）；子域名通配 `https://*.example.com`，匹配任意层子域名，协议和端口要一致，不含 `example.com` 本身，`*.com` 这类只有一级的写法会被拒绝；全部允许 `*`，任何来源都通过（包括 `app://`），等于放弃来源校验，任何网站都能用这个 app_key 拿到 token（例如把验证组件嵌到别的网站、诱导访客代做验证），只在域名多且经常变化时使用，并由业务端核对 verify 返回的 `origin`。原生 App（包括 uni-app App 端从逻辑层发出的请求）没有 Origin，可改用请求头 `X-BotGuard-Origin: app://包名`，白名单里登记同样的 `app://包名`；只有请求不带 Origin 时才读这个头，所以浏览器里的网页（POST 一定带 Origin，`null` 也算）无法冒充 App。App 来源的响应不带 CORS 头。和 Origin 一样，这个头能被脚本伪造，只用于区分应用的使用场景，不构成身份。仅为允许来源返回 CORS，`Vary: Origin`，不用跨站 cookie。预检请求不带 body、无法得知应用，因此对任何 Origin 都返回允许（`Access-Control-Max-Age: 600`）；真正的请求仍按应用白名单校验，且只对允许来源返回 CORS 头。
 
 签发前校验应用/action 启用并完成签发限流。签发是无状态的：不写入任何 per-challenge 的 Redis 记录，只更新有界的限流计数。
 
@@ -148,9 +163,9 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 }
 ```
 
-`kind` 为 `click_text` / `click_shape` 时响应带 `click` 对象：`width`、`height`（320×200）、`image`（JPEG data URL）、`prompt`（纯文本提示，如“请依次点击：有 5 个点的方块、六边形、红色的三角形”）、`targets`（需点击的个数，3 或 4）。
+`kind` 为点选类（`click_text` / `click_order` / `click_icon` / `trace_end` / `click_shape` / `clock` / `spatial` / `shadow_anomaly` / `hybrid_pop` / `gabor_pop` / `motion` / `slit_scan` / `spatial_3d`）时响应带 `click` 对象：`width`、`height`、`image`（JPEG data URL；`motion` 为 `192 × (120 * 10)` 纵向精灵帧图并携带 `"frames": 10, "fps": 18`，`slit_scan` 为 `224 × (140 * 12)` 纵向精灵帧图并携带 `"frames": 12, "fps": 20`）、`prompt`（纯文本提示）、`targets`（需点击的个数，1-Tap 直觉题为 `1`），`click_icon`、`slit_scan`、`hybrid_pop` 及 `motion` 多矢量语义子模式另有 `prompt_image`。
 
-`kind` 为 `slider` 时响应还带 `slider` 对象：`width`、`height`（原图尺寸 320×160）、`background`（JPEG data URL）、`piece`（PNG data URL）、`piece_y`、`piece_size`。正确答案不在响应里。
+`kind` 为 `slider` 时响应带 `slider` 对象：`width`、`height`（原图尺寸 320×160）、`background`（JPEG data URL）、`piece`（PNG data URL）、`piece_y`、`piece_size`。`kind` 为 `slider_orbit` 时响应带 `orbit` 对象：`width`、`height`（320×160）、`background`、`piece`、`piece_size`、`p0`、`p1`、`p2`（二次贝塞尔曲线控制点 `[x, y]`）、`theta0`（初始旋转角）、`omega`（全程角速度）与 `track`（滑轨总行程 264）。正确答案不在响应里。
 
 `challenge` 是服务端签名的不透明字符串，格式为 `v1.<kid>.<payload_b64>.<mac_b64>`：
 
@@ -171,7 +186,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 {"x": 172.4, "trajectory": [[0, 0, 0], [16.7, 3.2, 0.5], [33.4, 9.8, 1.1]]}
 ```
 
-`x` 是拼块左边缘在原图坐标中的位置；`trajectory` 每项为 `[自按下起的毫秒数, x, y]`，最多 400 个点。位置容差 ±4 像素（`Slider.Tolerance`）；轨迹规则（时长、点数、瞬移、等间隔、匀速、纯直线、终点不一致）见 `docs/challenge-types.md` §6.3。位置错和轨迹不像人都返回同一个 422 `ANSWER_INVALID`，具体原因只记服务端日志。点选类（`click_text`、`click_order`、`click_icon`、`click_shape`、`clock`、`spatial`）共用点选的 `answer` 格式；`click_icon` 的签发响应在 `click.prompt_image` 中给出提示图标条。推理拼图（`jigsaw`）的签发响应带 `jigsaw`（`image`、`rows`、`cols`），`answer` 为 `{"swap": [被拖动的块, 放下的块], "trajectory": [[ms, x, y], ...]}`，块按行从 0 编号，轨迹为图片坐标，校验交换的两块、轨迹起止块，以及与滑块相同的轨迹规则。旋转题（`rotate`）的 `answer` 与滑块格式相同：`x` 是拖动距离（0 到签发响应中的 `rotate.track`），换算为旋转角 `x / track × 360°`，容差 ±7°（`Rotate.ToleranceDegrees`），轨迹规则与滑块一致。点选题的 `answer` 为 `{"clicks": [[ms, x, y], ...], "moves_between": [n, ...], "path": [[ms, x, y], ...]}`：`clicks` 按点击顺序、坐标为原图坐标、时间自面板显示起；`moves_between[i]` 为第 i 次点击前的指针移动次数；`path`（可选，组件 0.6.0 起上报）为答题面板开启期间按 ≥16 ms 降采样记录的可信指针轨迹（原图坐标 `[ms, x, y]`，组件上限 120 个点，服务端对超过 200 个点的 `answer.path` 返回 400 `INVALID_REQUEST`）。校验数量、位置（目标半径 + 4 像素，触摸输入 + 9 像素）、顺序、读题时间、点击间隔和鼠标移动，规则见 `docs/click-challenges.md` §5。对鼠标和触控笔输入，服务端还会对 `clicks` 与 `answer.path` 进行 Fitts 定律及多段轨迹共线性/末段减速分析：跨目标超人类瞬移、全段笔直共线或接近点击点无减速特征时计入风险原因 `CLICK_PATH_SUSPICIOUS`（权重 25，并统计 `solve_reason:CLICK_PATH_SUSPICIOUS`；旧组件未传 `path` 或触摸输入不触发）。`pointer_type` 只认 `mouse`、`touch`、`pen`、`keyboard`，其他值（含大小写不同）一律按 `mouse` 处理，即最严格的规则。用键盘完成的滑块走宽松规则，并在 verify 中带上 `KEYBOARD_INPUT` 原因码；点选题不能用键盘完成，声称 `keyboard` 时按鼠标规则校验。选格题（`grid_count`、`mirror`）的签发响应带 `grid`（`image`、`prompt`、`rows`、`cols`，`mirror` 另有示例图 `prompt_image`），格子把图片均分为 `rows × cols`，按行从 0 编号。`answer` 与点选格式相同（含可选 `path` 及 `CLICK_PATH_SUSPICIOUS` 分析）：`clicks` 是每一次点格子（选中或取消）的 `[ms, x, y]`，最多 24 次，`moves_between` 同点选；服务端按点击重放得出最后选中的格子，必须与答案完全一致，并沿用点选的读题时间、点击间隔和鼠标移动规则。触摸输入免去鼠标专用的检查（纯直线拖动、点击间无移动），verify 中带 `TOUCH_INPUT`（权重 0，仅供业务方参考）。PoW 或滑块失败都会计入该 IP 及其网段的失败次数（10 分钟窗口），提高其后续风险分。签发时 gateway 把激活组件的指针类型、客户端网段和签发时间封进 challenge：解题声称 `touch` / `pen` 而激活时不是，按鼠标规则校验并带 `POINTER_MISMATCH`；解题换了网段带 `IP_CHANGED`；图片题 800 ms 内提交带 `SOLVE_TOO_FAST`。这些只加风险分，不拒绝。
+`x` 是拼块左边缘在原图坐标中的位置；`trajectory` 每项为 `[自按下起的毫秒数, x, y]`，最多 400 个点。位置容差 ±6 像素（`Slider.Tolerance`，`slider_orbit` 为 ±7 像素）；轨迹规则（时长、点数、瞬移、等间隔、匀速、纯直线、终点不一致）见 `docs/challenge-types.md` §6.3。位置错和轨迹不像人都返回同一个 422 `ANSWER_INVALID`，具体原因只记服务端日志。点选类（含 5 款 `targets = 1` 的 1-Tap 莫拉维克直觉题）共用点选的 `answer` 格式；`click_icon`、`slit_scan`、`hybrid_pop` 及 `motion` 语义子模式的签发响应在 `click.prompt_image` 中给出参考图标。推理拼图（`jigsaw`）的签发响应带 `jigsaw`（`image`、`rows`、`cols`），`answer` 为 `{"swap": [被拖动的块, 放下的块], "trajectory": [[ms, x, y], ...]}`，块按行从 0 编号，轨迹为图片坐标，校验交换的两块、轨迹起止块，以及与滑块相同的轨迹规则。旋转题（`rotate`）的 `answer` 与滑块格式相同：`x` 是拖动距离（0 到签发响应中的 `rotate.track`），换算为旋转角 `x / track × 360°`，容差 ±10°（`Rotate.ToleranceDegrees`），轨迹规则与滑块一致。点选题的 `answer` 为 `{"clicks": [[ms, x, y], ...], "moves_between": [n, ...], "path": [[ms, x, y], ...]}`：`clicks` 按点击顺序、坐标为原图坐标、时间自面板显示起；`moves_between[i]` 为第 i 次点击前的指针移动次数；`path`（可选，组件 0.6.0 起上报）为答题面板开启期间按 ≥16 ms 降采样记录的可信指针轨迹（原图坐标 `[ms, x, y]`，组件上限 120 个点，服务端对超过 200 个点的 `answer.path` 返回 400 `INVALID_REQUEST`）。校验数量、位置（目标半径 + 4 像素，触摸输入 + 9 像素）、顺序、读题时间、点击间隔和鼠标移动，规则见 `docs/click-challenges.md` §5。对鼠标和触控笔输入，服务端还会对 `clicks` 与 `answer.path` 进行 Fitts 定律及多段轨迹共线性/末段减速分析：跨目标超人类瞬移、全段笔直共线或接近点击点无减速特征时计入风险原因 `CLICK_PATH_SUSPICIOUS`（权重 25，并统计 `solve_reason:CLICK_PATH_SUSPICIOUS`；旧组件未传 `path` 或触摸输入不触发）。`pointer_type` 只认 `mouse`、`touch`、`pen`、`keyboard`，其他值（含大小写不同）一律按 `mouse` 处理，即最严格的规则。用键盘完成的滑块走宽松规则，并在 verify 中带上 `KEYBOARD_INPUT` 原因码；点选题不能用键盘完成，声称 `keyboard` 时按鼠标规则校验。选格题（`grid_count`、`mirror`）的签发响应带 `grid`（`image`、`prompt`、`rows`、`cols`，`mirror` 另有示例图 `prompt_image`），格子把图片均分为 `rows × cols`，按行从 0 编号。`answer` 与点选格式相同（含可选 `path` 及 `CLICK_PATH_SUSPICIOUS` 分析）：`clicks` 是每一次点格子（选中或取消）的 `[ms, x, y]`，最多 24 次，`moves_between` 同点选；服务端按点击重放得出最后选中的格子，必须与答案完全一致，并沿用点选的读题时间、点击间隔和鼠标移动规则。触摸输入免去鼠标专用的检查（纯直线拖动、点击间无移动），verify 中带 `TOUCH_INPUT`（权重 0，仅供业务方参考）。PoW 或滑块失败都会计入该 IP 及其网段的失败次数（10 分钟窗口），提高其后续风险分。签发时 gateway 把激活组件的指针类型、客户端网段和签发时间封进 challenge：解题声称 `touch` / `pen` 而激活时不是，按鼠标规则校验并带 `POINTER_MISMATCH`；解题换了网段带 `IP_CHANGED`；图片题 800 ms 内提交带 `SOLVE_TOO_FAST`。这些只加风险分，不拒绝。
 
 服务端按从廉价到昂贵的顺序校验，任一步失败即返回：
 
@@ -185,7 +200,7 @@ gateway 托管浏览器组件：`load.js`（经典脚本，提供 `initBotGuard`
 
 通过第 6 步后、校验哈希之前，无论证明对错，服务端都会以 `SET bg:pow:used:<challenge_id> 1 NX EX <exp+2×skew+1-now>` 标记 challenge 已用（多出的时钟偏差余量保证时钟稍慢的副本也认得这个标记；再加 1 秒，因为 `exp+skew` 这一整秒内仍可提交）：一个 challenge 只有一次提交机会，防止把服务端当作求解预言机。标记已存在返回 409 `CHALLENGE_USED`；证明错误返回 422 `PROOF_INVALID`；证明正确则生成随机 256 位 token 并写入 token 状态。若标记成功而 token 写入失败，返回 503，浏览器重新获取 challenge。这一路径只会少发 token，不会多发，所以 solve 不需要多 key Lua 脚本。
 
-响应 data：`token`、`expires_at`（建议 60 秒）、`expires_in`（剩余秒数）。浏览器应以 `expires_in` 计时，因为客户端时钟可能不准；`expires_at` 保留给旧版组件。challenge 默认 120 秒；TTL 由服务端控制。token 为 opaque，不是可由业务端离线接受的 JWT。
+响应 data：单轮或最终轮通过时返回 `token`、`expires_at`（建议 60 秒）、`expires_in`（剩余秒数）；当命中 L4 `strict` / `fortress` 二轮异构追问时返回 `{"step_up": true, "challenge": {"kind": "...", "challenge": "...", "challenge_id": "...", "algorithm": "...", "params": {...}, "expires_at": ...}}`（`challenge` 子对象与 `/v1/challenges` 题目载荷完全同构，组件原地无缝进入第 2 轮）。浏览器应以 `expires_in` 计时，因为客户端时钟可能不准；`expires_at` 保留给旧版组件。challenge 默认 120 秒；TTL 由服务端控制。token 为 opaque，不是可由业务端离线接受的 JWT。
 
 签发后策略变更（如提高难度）不追溯已签发且未过期的 challenge；应用/action 禁用、Origin 移除会在第 3、5 步立即生效。
 
@@ -271,9 +286,9 @@ HTTP 状态码只描述“这次调用是否被正确处理”，`data.success` 
  "origin":"https://shop.example.com"},"request_id":"..."}
 ```
 
-`challenge_kind`（invisible / slider / click_text / click_shape / fallback 等）、`risk_level`（low / medium / high）、`risk_reasons` 是新增字段，告诉业务方这个 token 是怎么拿到的，便于对高风险、fallback 或 `CAPACITY_DEGRADED`（容量不足降级）追加验证。常见风险与抗自动化原因码包括：`NO_SIGNALS`、`UNSEALED_SIGNALS`（未用托管动态密钥封装信号）、`WORKER_MISMATCH`（Worker 与主线程环境不一致或暴露自动化特征）、`CLIENT_HINTS_MISMATCH`（`Sec-CH-UA*` / `Sec-Fetch-Mode` 与 UA 矛盾）、`TLS_UA_MISMATCH`（受信任代理传入的 TLS/JA4 指纹与浏览器 UA 不符）、`TRAJECTORY_SMOOTH`（拖动速度曲线过于平滑对称）、`CLICK_PATH_SUSPICIOUS`（点选/选格指针轨迹违反 Fitts 定律或呈合成直线）、`IP_CHANGED`（签发到解题之间切换了 IPv4 `/24` 或 IPv6 `/48` 网段）、`VERIFY_IP_CHANGED`（核验传入的 `client_ip` 与解题网段不一致）、`IP_ALLOWLISTED`（命中应用 IP 白名单放行）。`origin` 是 token 签发时页面的来源（已规范化），应用使用通配或 `*` 时，业务端可以用它核对自己的域名清单。它们不改变通过与否；旧版 SDK 忽略即可。
+`challenge_kind`（invisible / slider / click_text / click_shape / fallback 等）、`risk_level`（low / medium / high）、`risk_reasons` 是新增字段，告诉业务方这个 token 是怎么拿到的，便于对高风险、fallback 或 `CAPACITY_DEGRADED`（容量不足降级）追加验证。常见风险与抗自动化原因码包括：`NO_SIGNALS`、`UNSEALED_SIGNALS`（未用托管动态密钥封装信号）、`WORKER_MISMATCH`（Worker 与主线程环境不一致或暴露自动化特征）、`CLIENT_HINTS_MISMATCH`（`Sec-CH-UA*` / `Sec-Fetch-Mode` 与 UA 矛盾）、`TLS_UA_MISMATCH`（受信任代理传入的 TLS/JA4 指纹与浏览器 UA 不符）、`IDC_NETWORK`（受信任代理 `X-BG-ASN-Class` 标记为机房/云服务器网络）、`TRAJECTORY_SMOOTH`（拖动速度曲线过于平滑对称）、`CLICK_PATH_SUSPICIOUS`（点选/选格指针轨迹违反 Fitts 定律或呈合成直线）、`IP_CHANGED`（签发到解题之间切换了 IPv4 `/24` 或 IPv6 `/48` 网段）、`EXACT_IP_CHANGED`（同 `/24` 或 `/48` 网段内切换了精确出口 IPv4 `/32` 或 IPv6 `/64`）、`VERIFY_IP_CHANGED`（核验传入的 `client_ip` 与解题网段不一致）、`IP_ALLOWLISTED`（命中应用 IP 白名单放行）。`origin` 是 token 签发时页面的来源（已规范化），应用使用通配或 `*` 时，业务端可以用它核对自己的域名清单。它们不改变通过与否；旧版 SDK 忽略即可。
 
-**跨网段检测（`IP_CHANGED` / `VERIFY_IP_CHANGED`）**：移动网络用户在 Wi-Fi 与蜂窝网络之间切换时网段也可能变化，因此这两项**默认不计入下方自动拦下的三类 step-up**，避免误拦正常移动访客。对代答中继敏感的接口可通过 SDK 的 `res.IPChanged()` / `$result->ipChanged()` 自行判断，或开启中间件/适配器的显式开关（Go `botguard.RejectIPChange()`、Laravel `reject_ip_change => true`）。
+**跨网段与精确出口 IP 检测（`IP_CHANGED` / `EXACT_IP_CHANGED` / `VERIFY_IP_CHANGED`）**：移动网络用户在 Wi-Fi 与蜂窝网络之间切换时网段也可能变化，因此 `IP_CHANGED`、`EXACT_IP_CHANGED` 与 `VERIFY_IP_CHANGED` **默认不计入下方自动拦下的三类 step-up**，避免误拦正常移动访客（各语言服务端 SDK 的 `IPChanged()` / `ipChanged()` / `isIpChanged()` 及 `RejectIPChange` 守卫选项均统一识别这三项原因码）。未开启 `reject_exact_ip_change` 且 `/v1/verify` 传入了合法 `client_ip` 时，跨 `/24`（IPv6 `/48`）变化在 `PASS` 的 `risk_reasons` 中追加 `VERIFY_IP_CHANGED`，同 `/24`（IPv6 `/48`）内精确出口桶（IPv4 `/32`、IPv6 `/64`）变化追加 `EXACT_IP_CHANGED`。对同 `/24` 住宅代理池秒级轮换出口或异地打码中继零容忍的高价值 action，可在管理后台或 `botguard-ctl action set -reject-exact-ip` 开启**精确出口 IP 锁定**（`reject_exact_ip_change`）：开启后采用与 `require_intent` 一致的 **fail-closed** 原则——无论业务端核验时漏传 `client_ip`，还是签发→解题或解题→核验任一环节的精确桶（IPv4 `/32`、IPv6 `/64`）不一致，网关均在原子消费前直接拒绝并返回 HTTP 200 `{"success": false, "reason": "VERIFY_IP_CHANGED"}`（不消耗原 token）。`risk_level` 严格保持 `"low" | "medium" | "high"` 三值契约以确保全部 6 款服务端 SDK 100% 向后兼容；极高风险（分数 ≥ 90 或堡垒高危命中）在 `risk_reasons` 中附加信息性原因码 `CRITICAL_RISK`，连同 `CHALLENGE_GRINDING`、`SESSION_MISMATCH`、`INTENT_HIGH_RATE`、`INTENT_RECENT_FAILURES`、`AGENT_REASONING_PAUSE`、`DWELL_SUSPICIOUS`、`IDC_NETWORK`、`EXACT_IP_CHANGED` 供业务风控审计。
 
 **需要再验一次（step-up）**：下面三类 token 虽然返回通过，机器人拿到它们的成本却很低。业务方必须用另一种方式再验一次（例如短信验证码），不能只凭 `success: true` 放行；也不要直接拒绝，看不了图的用户只能走 fallback。
 
@@ -300,12 +315,13 @@ Go 中间件、Java `BotGuardGuard`、Node.js `createGuard`、Python `Guard` 和
 | token 的 action 与请求不符 | 200 | `ACTION_MISMATCH` | Rejected | 同上 |
 | 签发 Origin 已不在允许列表 | 200 | `ORIGIN_NOT_ALLOWED` | Rejected | 同上 |
 | token 绑定的业务意图与核验请求 `intent_hash` 不一致（双向检查） | 200 | `INTENT_MISMATCH` | Rejected | 同上 |
+| 开启 `reject_exact_ip_change` 时核验漏传 `client_ip`，或签发/解题/核验任一环节精确出口 IP（`/32` 或 `/64`）变化 | 200 | `VERIFY_IP_CHANGED` | Rejected | 同上（未消耗原 token） |
 | app_key/action/request_id 缺失或格式错误、非空 client_ip 或 intent_hash 格式错误、畸形 JSON、body 超限 | 400 | `INVALID_REQUEST` | CallerError | 不重试，告警修代码 |
 | secret_id 未知、已吊销或过期，签名错误，签名头缺失或格式错误 | 401 | `UNAUTHORIZED` | CallerError | 不重试，告警修配置 |
 | 时间戳超出 ±300 秒 | 401 | `TIMESTAMP_EXPIRED` | CallerError | 检查业务服务器时钟（NTP） |
 | nonce 已用过（同一签名请求被重放） | 401 | `NONCE_REUSED` | CallerError | 检查重试逻辑：重试必须重新签名 |
 | 密钥对与 app_key 不属于同一应用、应用已停用 | 403 | `APP_FORBIDDEN` | CallerError | 不重试，告警 |
-| 同 request_id 但请求体（含 client_ip 所属网段、intent_hash）不同 | 409 | `IDEMPOTENCY_CONFLICT` | CallerError | 不重试，修复 request_id 生成 |
+| 同 request_id 但请求体（含 client_ip 精确桶/网段、intent_hash）不同 | 409 | `IDEMPOTENCY_CONFLICT` | CallerError | 不重试，修复 request_id 生成 |
 | 限流（每个密钥对的配额，或该 IP 验签失败过多） | 429 | `RATE_LIMITED` | Unknown | 按 Retry-After 用原 request_id 重试 |
 | 依赖不可用、内部错误 | 503/5xx | `UNAVAILABLE` | Unknown | 用原 request_id 重试或提示稍后再试 |
 | 网络错误、超时、响应体畸形、缺 `success`，或 `success: true` 但 app_key/action 与请求不符 | — | — | Unknown | 同上 |

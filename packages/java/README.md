@@ -18,14 +18,14 @@ BotGuard 官方 Java 服务端核验与业务意图预签发 SDK：**零第三�
 <dependency>
   <groupId>io.botguard</groupId>
   <artifactId>botguard-sdk</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
 ### Gradle (Kotlin DSL)
 
 ```kotlin
-implementation("io.botguard:botguard-sdk:0.1.0")
+implementation("io.botguard:botguard-sdk:0.2.0")
 ```
 
 ## 快速开始（Plain Java）

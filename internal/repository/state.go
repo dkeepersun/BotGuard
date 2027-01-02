@@ -14,14 +14,15 @@ import (
 // Verify outcomes stored in the idempotency record. PassPrefix is followed by
 // the verified_at unix second; the others are contract reason codes.
 const (
-	PassPrefix     = "PASS:"
-	ReasonInvalid  = "TOKEN_INVALID"
-	ReasonExpired  = "TOKEN_EXPIRED"
-	ReasonConsumed = "TOKEN_CONSUMED"
-	ReasonAction   = "ACTION_MISMATCH"
-	ReasonOrigin   = "ORIGIN_NOT_ALLOWED"
-	ReasonApp      = "APP_MISMATCH"
-	ReasonIntent   = "INTENT_MISMATCH"
+	PassPrefix      = "PASS:"
+	ReasonInvalid   = "TOKEN_INVALID"
+	ReasonExpired   = "TOKEN_EXPIRED"
+	ReasonConsumed  = "TOKEN_CONSUMED"
+	ReasonAction    = "ACTION_MISMATCH"
+	ReasonOrigin    = "ORIGIN_NOT_ALLOWED"
+	ReasonApp       = "APP_MISMATCH"
+	ReasonIntent    = "INTENT_MISMATCH"
+	ReasonIPChanged = "VERIFY_IP_CHANGED"
 )
 
 var ErrIdempotencyConflict = errors.New("request_id reused with a different request")
@@ -33,8 +34,9 @@ var ErrIdempotencyConflict = errors.New("request_id reused with a different requ
 // KEYS[1] result key, KEYS[2] token key
 // ARGV[1] request digest, ARGV[2] now, ARGV[3] result ttl, ARGV[4] action,
 // ARGV[5] forced rejection reason or ”, ARGV[6] visitor network prefix from
-// verify client_ip or ”, ARGV[7] expected intent_hash or ”, ARGV[8..] allowed
-// origin patterns, matched as domain.OriginMatches does
+// verify client_ip or ”, ARGV[7] expected intent_hash or ”,
+// ARGV[8] visitor exact IP bucket digest or ”, ARGV[9] '1' when action
+// rejects exact IP changes else '0', ARGV[10..] allowed origin patterns
 //
 // A pass is PASS:verified_at:kind:level:reasons:origin; origin is last since
 // it contains colons.
@@ -52,7 +54,7 @@ local function finish(outcome)
   return {'NEW', outcome}
 end
 if ARGV[5] ~= '' then return finish(ARGV[5]) end
-local t = redis.call('HMGET', KEYS[2], 'action', 'origin', 'exp', 'consumed', 'kind', 'level', 'reasons', 'prefix', 'intent')
+local t = redis.call('HMGET', KEYS[2], 'action', 'origin', 'exp', 'consumed', 'kind', 'level', 'reasons', 'prefix', 'intent', 'bucket')
 if not t[1] then return finish('TOKEN_INVALID') end
 if t[4] == '1' then return finish('TOKEN_CONSUMED') end
 if tonumber(t[3]) <= tonumber(ARGV[2]) then return finish('TOKEN_EXPIRED') end
@@ -66,26 +68,47 @@ local function matches(p, o)
   return #o > #prefix + #suffix and string.sub(o, 1, #prefix) == prefix and string.sub(o, -#suffix) == suffix
 end
 local allowed = false
-for i = 8, #ARGV do
+for i = 10, #ARGV do
   if matches(ARGV[i], t[2]) then allowed = true break end
 end
 if not allowed then return finish('ORIGIN_NOT_ALLOWED') end
-redis.call('HSET', KEYS[2], 'consumed', '1')
 local reasons = t[7] or ''
 local tprefix = t[8] or ''
-if ARGV[6] ~= '' and tprefix ~= '' and tprefix ~= 'unknown' and ARGV[6] ~= tprefix then
-  if reasons == '' then
-    reasons = 'VERIFY_IP_CHANGED'
-  else
-    reasons = reasons .. ',VERIFY_IP_CHANGED'
+local tbucket = t[10] or ''
+if ARGV[9] == '1' then
+  local wrapped = ',' .. reasons .. ','
+  if string.find(wrapped, ',EXACT_IP_CHANGED,', 1, true) or string.find(wrapped, ',IP_CHANGED,', 1, true) then
+    return finish('VERIFY_IP_CHANGED')
   end
+  if tbucket ~= '' and (ARGV[8] == '' or ARGV[8] ~= tbucket) then
+    return finish('VERIFY_IP_CHANGED')
+  end
+  if tprefix ~= '' and tprefix ~= 'unknown' and (ARGV[6] == '' or ARGV[6] ~= tprefix) then
+    return finish('VERIFY_IP_CHANGED')
+  end
+end
+redis.call('HSET', KEYS[2], 'consumed', '1')
+local function append_reason(r)
+  local wrapped = ',' .. reasons .. ','
+  if not string.find(wrapped, ',' .. r .. ',', 1, true) then
+    if reasons == '' then
+      reasons = r
+    else
+      reasons = reasons .. ',' .. r
+    end
+  end
+end
+if ARGV[6] ~= '' and tprefix ~= '' and tprefix ~= 'unknown' and ARGV[6] ~= tprefix then
+  append_reason('VERIFY_IP_CHANGED')
+elseif ARGV[8] ~= '' and tbucket ~= '' and ARGV[8] ~= tbucket then
+  append_reason('EXACT_IP_CHANGED')
 end
 return finish('PASS:' .. ARGV[2] .. ':' .. (t[5] or '') .. ':' .. (t[6] or '') .. ':' .. reasons .. ':' .. t[2])
 `
 
 const putTokenScript = `
 redis.call('HSET', KEYS[1], 'action', ARGV[1], 'origin', ARGV[2], 'exp', ARGV[3], 'consumed', '0',
-  'kind', ARGV[5], 'level', ARGV[6], 'reasons', ARGV[7], 'prefix', ARGV[8], 'intent', ARGV[9])
+  'kind', ARGV[5], 'level', ARGV[6], 'reasons', ARGV[7], 'prefix', ARGV[8], 'intent', ARGV[9], 'bucket', ARGV[10])
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 return 1
 `
@@ -187,6 +210,62 @@ func (s *State) Failures(ctx context.Context, ipBucket string) (int, error) {
 	return strconv.Atoi(v)
 }
 
+const grindIncrScript = `
+local n = redis.call('INCR', KEYS[1])
+if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return n
+`
+
+const grindDecrScript = `
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+if not cur or cur <= 1 then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+return redis.call('DECR', KEYS[1])
+`
+
+func grindKey(appID int64, ipBucket string) string {
+	return fmt.Sprintf("bg:{%d}:grind:%s", appID, ipBucket)
+}
+
+// GrindingCount returns how many consecutive interactive challenges ipBucket
+// has requested on appID without completing a solve.
+func (s *State) GrindingCount(ctx context.Context, appID int64, ipBucket string) (int, error) {
+	v, err := s.rds.GetCtx(ctx, grindKey(appID, ipBucket))
+	if errors.Is(err, redis.Nil) || (err == nil && v == "") {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(v)
+}
+
+// IncrGrinding increments the uncompleted interactive challenge counter for ipBucket.
+func (s *State) IncrGrinding(ctx context.Context, appID int64, ipBucket string, window time.Duration) (int, error) {
+	res, err := s.rds.EvalCtx(ctx, grindIncrScript, []string{grindKey(appID, ipBucket)}, ceilSeconds(window))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.(int64)
+	return int(n), nil
+}
+
+// ClearGrinding resets the uncompleted interactive challenge counter upon a valid solve.
+func (s *State) ClearGrinding(ctx context.Context, appID int64, ipBucket string) error {
+	_, err := s.rds.DelCtx(ctx, grindKey(appID, ipBucket))
+	return err
+}
+
+// DecrGrinding cancels one issued interactive challenge's grinding increment
+// once that challenge has been genuinely attempted (PoW verified), without
+// erasing prior abandoned-challenge debt.
+func (s *State) DecrGrinding(ctx context.Context, appID int64, ipBucket string) error {
+	_, err := s.rds.EvalCtx(ctx, grindDecrScript, []string{grindKey(appID, ipBucket)})
+	return err
+}
+
 // MarkNonce reports false when this secret already used the nonce within ttl,
 // i.e. the signed request is a replay.
 func (s *State) MarkNonce(ctx context.Context, secretID, nonce string, ttl time.Duration) (bool, error) {
@@ -209,6 +288,9 @@ type TokenRecord struct {
 	// Prefix is the solver's network prefix (IPv4 /24, IPv6 /48), compared
 	// against verify's optional client_ip.
 	Prefix string
+	// ExactBucket is a keyed digest of the solver's exact IP bucket (/32 or /64)
+	// for actions with RejectExactIPChange enabled.
+	ExactBucket string
 	// IntentHash is the optional 64-char hex SHA-256 of the pre-signed bgi1
 	// business intent subject sealed into the challenge.
 	IntentHash string
@@ -219,19 +301,21 @@ type TokenRecord struct {
 func (s *State) PutToken(ctx context.Context, appID int64, tokenHash string, rec TokenRecord, keyTTL time.Duration) error {
 	_, err := s.rds.EvalCtx(ctx, putTokenScript, []string{tokenKey(appID, tokenHash)},
 		rec.Action, rec.Origin, strconv.FormatInt(rec.ExpiresAt, 10), strconv.Itoa(ceilSeconds(keyTTL)),
-		rec.Kind, rec.RiskLevel, strings.Join(rec.Reasons, ","), rec.Prefix, rec.IntentHash)
+		rec.Kind, rec.RiskLevel, strings.Join(rec.Reasons, ","), rec.Prefix, rec.IntentHash, rec.ExactBucket)
 	return err
 }
 
 type ConsumeInput struct {
-	AppID          int64
-	RequestID      string
-	RequestDigest  string
-	TokenHash      string
-	Action         string
-	UserPrefix     string
-	IntentHash     string
-	AllowedOrigins []string
+	AppID           int64
+	RequestID       string
+	RequestDigest   string
+	TokenHash       string
+	Action          string
+	UserPrefix      string
+	UserExactBucket string
+	RejectExactIP   bool
+	IntentHash      string
+	AllowedOrigins  []string
 	// Forced records this rejection without touching the token, for tokens
 	// rejected before lookup (malformed, other app). It still goes through
 	// the idempotency record so request_id conflicts are detected.
@@ -243,7 +327,11 @@ type ConsumeInput struct {
 // Consume returns the stored outcome (PassPrefix+verified_at or a reason) and
 // whether it was replayed from an earlier identical request.
 func (s *State) Consume(ctx context.Context, in ConsumeInput) (outcome string, replayed bool, err error) {
-	args := []any{in.RequestDigest, strconv.FormatInt(in.Now, 10), strconv.Itoa(ceilSeconds(in.ResultTTL)), in.Action, in.Forced, in.UserPrefix, in.IntentHash}
+	rejectExact := "0"
+	if in.RejectExactIP {
+		rejectExact = "1"
+	}
+	args := []any{in.RequestDigest, strconv.FormatInt(in.Now, 10), strconv.Itoa(ceilSeconds(in.ResultTTL)), in.Action, in.Forced, in.UserPrefix, in.IntentHash, in.UserExactBucket, rejectExact}
 	for _, o := range in.AllowedOrigins {
 		args = append(args, o)
 	}

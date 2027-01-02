@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"path"
 	"sync/atomic"
+	"time"
 )
 
 //go:embed v1/*.js
@@ -40,13 +41,28 @@ func Handler(name string) http.HandlerFunc {
 
 type cachedSeal struct {
 	bucket, key string
+	ts          int64
 	body        []byte
 }
 
 // HandlerWithSeal serves one file like Handler, and for signals.js injects the
-// current rotating signal-sealing key returned by seal into SEAL_CONFIG in
-// memory without altering the embedded source on disk.
+// current rotating signal-sealing key returned by seal (stamped with current
+// server Unix seconds) into SEAL_CONFIG in memory without altering disk files.
 func HandlerWithSeal(name string, seal func() (bucket string, keyHex string)) http.HandlerFunc {
+	var clockSeal func() (string, string, int64)
+	if seal != nil {
+		clockSeal = func() (string, string, int64) {
+			b, k := seal()
+			return b, k, time.Now().Unix()
+		}
+	}
+	return HandlerWithSealClock(name, clockSeal)
+}
+
+// HandlerWithSealClock serves one file like HandlerWithSeal, injecting both the
+// rotating hourly key and the server render timestamp ts so browsers with
+// skewed local clocks compute accurate v2 seal timestamps.
+func HandlerWithSealClock(name string, seal func() (bucket string, keyHex string, ts int64)) http.HandlerFunc {
 	body, err := files.ReadFile(path.Join("v1", name))
 	var cache atomic.Pointer[cachedSeal]
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -56,17 +72,18 @@ func HandlerWithSeal(name string, seal func() (bucket string, keyHex string)) ht
 		}
 		out := body
 		if name == "signals.js" && seal != nil {
-			if bucket, keyHex := seal(); bucket != "" && keyHex != "" {
-				if cur := cache.Load(); cur != nil && cur.bucket == bucket && cur.key == keyHex {
+			if bucket, keyHex, ts := seal(); bucket != "" && keyHex != "" {
+				if cur := cache.Load(); cur != nil && cur.bucket == bucket && cur.key == keyHex && cur.ts == ts {
 					out = cur.body
 				} else if cfg, merr := json.Marshal(struct {
 					Bucket string `json:"bucket"`
 					Key    string `json:"key"`
-				}{Bucket: bucket, Key: keyHex}); merr == nil {
+					TS     int64  `json:"ts"`
+				}{Bucket: bucket, Key: keyHex, TS: ts}); merr == nil {
 					repl := append([]byte("const SEAL_CONFIG = "), cfg...)
 					repl = append(repl, ';')
 					injected := bytes.Replace(body, sealPlaceholder, repl, 1)
-					cache.Store(&cachedSeal{bucket: bucket, key: keyHex, body: injected})
+					cache.Store(&cachedSeal{bucket: bucket, key: keyHex, ts: ts, body: injected})
 					out = injected
 				}
 			}
@@ -76,8 +93,14 @@ func HandlerWithSeal(name string, seal func() (bucket string, keyHex string)) ht
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Cross-Origin-Resource-Policy", "cross-origin")
 		h.Set("X-Content-Type-Options", "nosniff")
-		// Short cache: v1 changes in place for fixes, and signals.js rotates hourly.
-		h.Set("Cache-Control", "public, max-age=300")
+		// Short cache: static SDK modules cache for 300 s; hosted signals.js
+		// embeds server render timestamp ts for v2 60 s seal offset calibration,
+		// so cap its HTTP cache lifetime at 30 s (well within 60 s + skew).
+		if name == "signals.js" && seal != nil {
+			h.Set("Cache-Control", "public, max-age=30")
+		} else {
+			h.Set("Cache-Control", "public, max-age=300")
+		}
 		_, _ = w.Write(out)
 	}
 }

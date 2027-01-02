@@ -127,6 +127,38 @@ func TestNormalize(t *testing.T) {
 	if _, err := Normalize([]byte("<svg></svg>")); err == nil {
 		t.Error("accepted a non-image")
 	}
+
+	// Extreme pure-white (#FFFFFF) and pure-black (#000000) custom uploads are
+	// softly clamped into [26, 224] so foreground glyphs/icons never vanish.
+	solidPNG := func(v uint8) []byte {
+		im := image.NewRGBA(image.Rect(0, 0, 720, 450))
+		for i := 0; i < len(im.Pix); i += 4 {
+			im.Pix[i], im.Pix[i+1], im.Pix[i+2], im.Pix[i+3] = v, v, v, 255
+		}
+		var b bytes.Buffer
+		if err := png.Encode(&b, im); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	whiteJPG, err := Normalize(solidPNG(255))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blackJPG, err := Normalize(solidPNG(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sWhite := Source{Photos: NewLibrary([][]byte{whiteJPG}), Share: 1}
+	bgW, _ := sWhite.Background(seeded(3), 320, 200)
+	if m := MeanLuma(bgW, bgW.Rect); m > 224 {
+		t.Fatalf("pure-white upload background too bright (mean luma %.1f > 224)", m)
+	}
+	sBlack := Source{Photos: NewLibrary([][]byte{blackJPG}), Share: 1}
+	bgB, _ := sBlack.Background(seeded(3), 320, 200)
+	if m := MeanLuma(bgB, bgB.Rect); m < 26 {
+		t.Fatalf("pure-black upload background too dark (mean luma %.1f < 26)", m)
+	}
 }
 
 func BenchmarkPhotoBackground(b *testing.B) {

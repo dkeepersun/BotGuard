@@ -116,6 +116,10 @@ func TestShippedGatewayConfigValidates(t *testing.T) {
 		c.Challenge.Argon2id.Puzzles != 4 || c.Challenge.Argon2id.Difficulty != 4 || c.Challenge.Argon2id.MaxMemoryMB != 256 {
 		t.Fatalf("unexpected Argon2id defaults: %+v", c.Challenge.Argon2id)
 	}
+	if c.Slider.Tolerance != 7 || c.Risk.GrindingEscalateThreshold != 8 || c.Risk.GrindingBlockThreshold != 20 {
+		t.Fatalf("unexpected slider/grinding defaults: slider=%d escalate=%d block=%d",
+			c.Slider.Tolerance, c.Risk.GrindingEscalateThreshold, c.Risk.GrindingBlockThreshold)
+	}
 	badArgon := c
 	badArgon.Challenge.Argon2id.MemoryKiB = 66
 	if err := badArgon.Validate(); err == nil || !strings.Contains(err.Error(), "Argon2id.MemoryKiB") {

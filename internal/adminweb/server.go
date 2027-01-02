@@ -87,12 +87,23 @@ func itoa(n int) string { return strconv.Itoa(n) }
 
 var kindNames = map[string]string{
 	domain.KindInvisible: "无感", domain.KindSlider: "滑块拼图", domain.KindRotate: "旋转对齐", domain.KindJigsaw: "推理拼图",
-	domain.KindClickText: "文字点选", domain.KindClickOrder: "语序点选", domain.KindClickIcon: "图标点选",
-	domain.KindClickShape: "图形点选", domain.KindClock: "时钟读数", domain.KindGridCount: "九宫格计数", domain.KindMirror: "镜像辨别", domain.KindSpatial: "空间推理", domain.KindFallback: "无障碍备用",
+	domain.KindSliderOrbit: "曲线轨道滑块",
+	domain.KindClickText:   "文字点选", domain.KindClickOrder: "语序点选", domain.KindClickIcon: "图标点选", domain.KindTraceEnd: "穿插丝带追踪",
+	domain.KindClickShape: "图形点选", domain.KindClock: "时钟读数", domain.KindGridCount: "六宫格计数", domain.KindMirror: "镜像辨别",
+	domain.KindSpatial: "空间推理", domain.KindGestalt: "格式塔与拓扑选格",
+	domain.KindShadowAnomaly: "3D假影子立辨", domain.KindHybridPop: "背景巨像跃出", domain.KindGaborPop: "波纹圆环跃出",
+	domain.KindMotion: "动态迷彩跃出", domain.KindSlitScan: "百叶窗狭缝透视", domain.KindSpatial3D: "三维空间推理",
+	domain.KindFallback: "无障碍备用",
 }
 
 var modeNames = map[string]string{
 	domain.ModeInvisible: "无感", domain.ModeInteractive: "交互（随机题型）", domain.ModeAdaptive: "自适应（按风险）",
+}
+
+var securityNames = map[string]string{
+	domain.SecurityStandard: "标准（L3）",
+	domain.SecurityStrict:   "严格（异常追问）",
+	domain.SecurityFortress: "堡垒（L4 双轮异构）",
 }
 
 var levelNames = map[string]string{"low": "低", "medium": "中", "high": "高"}
@@ -112,9 +123,10 @@ func (s *Server) funcs() template.FuncMap {
 			}
 			return k
 		},
-		"mode":   func(m string) string { return modeNames[m] },
-		"level":  func(l string) string { return levelNames[l] },
-		"reason": reasonText,
+		"mode":     func(m string) string { return modeNames[m] },
+		"security": func(sec string) string { return securityNames[domain.NormalizeSecurityLevel(sec)] },
+		"level":    func(l string) string { return levelNames[l] },
+		"reason":   reasonText,
 		"time": func(t time.Time) string {
 			if t.IsZero() {
 				return "—"
@@ -141,7 +153,9 @@ func (s *Server) funcs() template.FuncMap {
 		// need widget domain.MinWidget.
 		"defaultKinds":  func() []string { return domain.DefaultKinds },
 		"newWidget":     domain.NeedsNewWidget,
+		"l4Widget":      domain.NeedsL4Widget,
 		"usesNewWidget": UsesNewWidget,
+		"usesL4Widget":  UsesL4Widget,
 		"add":           func(a, b int) int { return a + b },
 		"kb":            func(n int) string { return fmt.Sprintf("%d KB", (n+512)/1024) },
 		"sub64":         func(a, b int64) int64 { return a - b },

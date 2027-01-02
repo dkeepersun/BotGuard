@@ -120,7 +120,7 @@ BOTGUARD_ORIGINS=https://shop.example.com,https://*.example.com
 
 ```dotenv
 BOTGUARD_SEND_CLIENT_IP=true      # 若 $request->ip() 为合法 IP 则作为 client_ip 发送，否则安全省略
-BOTGUARD_REJECT_IP_CHANGE=true    # passes() 与验证规则将跨网段（VERIFY_IP_CHANGED / IP_CHANGED）按未通过处理并记 info 日志
+BOTGUARD_REJECT_IP_CHANGE=true    # passes() 与验证规则将网络/精确出口变化（VERIFY_IP_CHANGED / EXACT_IP_CHANGED / IP_CHANGED）按未通过处理并记 info 日志
 ```
 
 两项默认均为 `false`（手机用户在 Wi-Fi 与蜂窝网络之间切换时网段也会变化）。`verify($token, 'login', $requestId, $clientIp)` 仍原样返回网关结果，可通过 `$result->ipChanged()` 自行判断。

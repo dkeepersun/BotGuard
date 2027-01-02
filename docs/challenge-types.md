@@ -42,7 +42,7 @@
 |---|---|---|
 | low | invisible | action 配置值 |
 | medium | 从 action 的题型列表随机抽一种（第一期只有 slider） | action 配置值 |
-| high | 列表中最难的题型（spatial > grid_count > clock > click_shape > mirror > click_icon > click_order > click_text > jigsaw > rotate > slider）；选 fallback 也照样出这个题型 | action 配置值 × 4 |
+| high | 列表中最难的题型（`spatial_3d > slit_scan > motion > gabor_pop > hybrid_pop > shadow_anomaly > gestalt > spatial > grid_count > clock > click_shape > mirror > trace_end > click_icon > click_order > click_text > slider_orbit > jigsaw > rotate > slider`）；选 fallback 也照样出这个题型 | action 配置值 × 4 |
 
 **第一期不做“直接拒绝”**（已确认）。误判会把真实用户挡在门外，而高风险用户仍需解出更难的题。等有真实流量数据后再评估是否加入按 action 开启的硬拒绝。
 
@@ -217,14 +217,14 @@
 
 solve 时按从便宜到贵的顺序校验：签名 → 期限 → 应用 / Origin → 限流 → 格式 → 标记“已提交一次” → PoW → 滑块位置 → 轨迹规则。
 
-- **位置**：`|x - 答案| ≤ 4` 像素（原图坐标）。
+- **位置**：`|x - 答案| ≤ 6` 像素（原图坐标，`Slider.Tolerance` 默认 6，保留双假缺口与 8px 边缘柔化并优选宏观背景梯度清晰处）。
 - **轨迹规则**（命中任一即判为 `ANSWER_INVALID`，并计入该 IP 的失败次数）：
 
 | 规则 | 判定 |
 |---|---|
 | 太快 / 太慢 | 总时长 < 300 毫秒或 > 30 秒 |
 | 点太少 | 少于 8 个采样点 |
-| 瞬移 | 相邻两点位移超过总距离的 50% |
+| 瞬移 | 相邻两点位移超过拖动范围的 50%；短拖动放宽到 65%，且不超过 30px |
 | 匀速 | 速度的变异系数接近 0（人手先加速后减速） |
 | 等间隔 | 采样时间间隔几乎完全相等（程序生成的特征） |
 | 纯直线 | y 方向完全没有抖动 |
@@ -263,7 +263,7 @@ ALTER TABLE botguard_app_action
 - 列默认值为 `invisible`，因此**已有 action 的行为不变**。
 - **新建 action 默认 `adaptive`**（已确认）：`botguard-ctl action set` 新建 action 时，不带 `-mode` 即为 `adaptive`；修改已有 action 时，不带 `-mode` 则保持原值。
 - 命令行：`botguard-ctl action set -app app_xxx -action login -mode adaptive`；`app show` 显示每个 action 的模式。
-- 网关配置新增 `Risk.MediumThreshold`（默认 30）、`Risk.HighThreshold`（默认 70）、`Risk.HighDifficultyFactor`（默认 4）、`Risk.FallbackDifficultyFactor`（默认 8）、`RateLimit.FallbackPerIPPerMinute`（默认 5）、`Slider.Tolerance`（默认 4）。
+- 网关配置新增 `Risk.MediumThreshold`（默认 30）、`Risk.HighThreshold`（默认 70）、`Risk.HighDifficultyFactor`（默认 4）、`Risk.FallbackDifficultyFactor`（默认 8）、`Risk.GrindingEscalateThreshold`（默认 8）、`RateLimit.FallbackPerIPPerMinute`（默认 5）、`Slider.Tolerance`（默认 7）、`Rotate.ToleranceDegrees`（默认 10）。
 - Redis 新增：`bg:ipfail:<ip桶>`（10 分钟窗口的失败计数）；token 记录新增 `kind`、`risk`、`reasons` 三个字段。
 
 ## 8. 前端组件

@@ -50,6 +50,16 @@ func TestCheck(t *testing.T) {
 	if got := Check(p, long, nil, "mouse"); got != click.ReasonCount {
 		t.Errorf("too many clicks: %q", got)
 	}
+
+	// Single-cell grid (e.g. mirror): Round 1 requires pre-click mouse moves,
+	// whereas Round 2+ allows resting cursor (movesBetween=[0]) directly on cell.
+	oneCell := Puzzle{Width: 320, Height: 200, Rows: 2, Cols: 4, Answer: []int{2}}
+	if got := CheckRound(oneCell, [][3]float64{{900, 200, 50}}, []int{0}, "mouse", 1); got != click.ReasonTeleport {
+		t.Errorf("Round-1 1-cell grid resting cursor must reject TELEPORT, got %q", got)
+	}
+	if got := CheckRound(oneCell, [][3]float64{{900, 200, 50}}, []int{0}, "mouse", 2); got != "" {
+		t.Errorf("Round-2 1-cell grid resting cursor rejected: %q", got)
+	}
 }
 
 func makeGridPath(clicks [][3]float64, curvePx float64, decelerate bool) [][3]float64 {
@@ -109,7 +119,9 @@ func TestFittsSuspicious(t *testing.T) {
 	humanPath := makeGridPath(humanClicks, 10.0, true)
 	fastPath := makeGridPath(fastClicks, 8.0, true)
 	laserPath := makeGridPath(humanClicks, 0.0, true)
-	undecelPath := makeGridPath(humanClicks, 9.5, false)
+	slowUndecelPath := makeGridPath(humanClicks, 9.5, false)
+	ballisticGridClicks := [][3]float64{{1400, 53, 33}, {1625, 266, 33}, {1855, 53, 166}, {2080, 266, 166}}
+	fastUndecelPath := makeGridPath(ballisticGridClicks, 9.5, false)
 	jumpPath := [][3]float64{
 		{1370, 53, 33},
 		{2135, 266, 33},
@@ -130,7 +142,8 @@ func TestFittsSuspicious(t *testing.T) {
 		{"keyboard input", humanClicks, laserPath, "keyboard", false},
 		{"superhuman Fitts grid leaps", fastClicks, fastPath, "mouse", true},
 		{"laser straight grid hops", humanClicks, laserPath, "mouse", true},
-		{"constant/accelerating grid hops without deceleration", humanClicks, undecelPath, "mouse", true},
+		{"slow grid hops while checking PromptImage", humanClicks, slowUndecelPath, "mouse", false},
+		{"fast unpaused ballistic grid hops without deceleration", ballisticGridClicks, fastUndecelPath, "mouse", true},
 		{"teleport jumps straight to grid cell centres", humanClicks, jumpPath, "mouse", true},
 	}
 

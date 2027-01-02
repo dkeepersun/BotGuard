@@ -149,6 +149,7 @@ func Bucket(a netip.Addr) string {
 	if !a.IsValid() {
 		return "unknown"
 	}
+	a = a.Unmap()
 	if a.Is6() {
 		p, _ := a.Prefix(64)
 		return p.String()

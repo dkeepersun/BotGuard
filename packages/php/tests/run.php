@@ -145,6 +145,7 @@ foreach (['IPv4' => '203.0.113.5', 'IPv6' => '2001:db8::1', 'mapped IPv6' => '::
     check($hIp['X-BG-Signature'] === $expectedSig, "client_ip $label: signed");
 }
 check(VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', 'slider', 'low', [VerifyResult::IP_CHANGED])->ipChanged() === true, 'ipChanged: IP_CHANGED');
+check(VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', 'slider_orbit', 'low', [VerifyResult::EXACT_IP_CHANGED])->ipChanged() === true, 'ipChanged: EXACT_IP_CHANGED');
 check(VerifyResult::ofPass('app_demo', 'login', 1, 'req-1', 'slider', 'low', ['NO_SIGNALS'])->ipChanged() === false, 'ipChanged: none');
 check(VerifyResult::ofReject('TOKEN_EXPIRED', 'req-1')->ipChanged() === false, 'ipChanged: rejected');
 
@@ -352,7 +353,7 @@ check(!str_contains((string) file_get_contents(__DIR__ . '/../src/Transport/Curl
 
 // Shared cross-language /v1/verify outcome contract fixtures.
 $outcomeSuite = json_decode((string) file_get_contents(__DIR__ . '/../../../api/fixtures/verify-outcomes-v1.json'), true);
-check(is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 33, 'verify-outcomes-v1.json loads (33 cases)');
+check(is_array($outcomeSuite) && ($outcomeSuite['version'] ?? null) === 'v1' && count($outcomeSuite['cases'] ?? []) >= 36, 'verify-outcomes-v1.json loads (36 cases)');
 $fixtureReq = new VerifyRequest(
     $outcomeSuite['request']['app_key'],
     $outcomeSuite['request']['token'],

@@ -63,16 +63,21 @@ const usage = `用法：botguard-ctl <命令> [参数]
   list remove -app app_key -ip IP|CIDR              移除应用 IP/网段黑白名单规则
   list show   -app app_key                          查看应用的 IP/网段黑白名单
   action set -app app_key -action 名称 [-mode adaptive] [-kinds slider,rotate,click_text,click_shape] [-client-kinds=false]
-             [-require-intent=false] [-durable-consume=false] [-enabled=true] [-puzzles 8] [-difficulty 2000]
+             [-require-intent=false] [-durable-consume=false] [-security-level standard] [-reject-exact-ip=false]
+             [-enabled=true] [-puzzles 8] [-difficulty 2000]
                                                     新增或修改 action；只修改显式给出的参数。
                                                     mode：invisible（无感）、interactive（每次从 kinds 随机出题）、
                                                     adaptive（按风险出题，新建 action 的默认值）；slider 等同
                                                     interactive 且只出滑块。kinds：可出的交互题型，默认为任何版本
                                                     的浏览器组件都能显示的 8 种；mirror、clock、grid_count 需要
-                                                    组件 0.3.0 及以上，要显式加上
+                                                    组件 0.3.0 及以上，slider_orbit、trace_end、gestalt、
+                                                    shadow_anomaly、hybrid_pop、gabor_pop、motion、slit_scan、
+                                                    spatial_3d 需要组件 0.7.0 及以上，要显式加上
                                                     client-kinds：是否采纳页面请求里的 kinds / levels，默认否
                                                     require-intent：是否强制要求服务端预签发 bgi1 业务意图，默认否
                                                     durable-consume：是否开启 SQL 持久化防双花账本，默认否
+                                                    security-level：安全等级 standard（默认）| strict | fortress（L4 双轮追问）
+                                                    reject-exact-ip：是否禁止单 IP（/32 或 /64）在签发/解题/核验间漂移，默认否
   policy save     -app app_key [-note 备注]         保存当前应用策略快照（保留最近 50 份）
   policy list     -app app_key                      列出应用的策略快照
   policy rollback -app app_key -id 编号             一键回滚应用策略到指定快照（自动保存回滚前快照）
@@ -439,9 +444,12 @@ func (a *App) appShow(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.Out, "  （无）")
 	} else {
 		w := tabwriter.NewWriter(a.Out, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "  名称\t状态\t模式\t题型\t页面指定\tpuzzles\tdifficulty\t意图绑定\t防双花账本")
+		fmt.Fprintln(w, "  名称\t状态\t模式\t题型\t页面指定\tpuzzles\tdifficulty\t意图绑定\t防双花账本\t安全等级\t精确IP锁定")
 		for _, x := range d.Actions {
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n", x.Action, enabledText(x.Enabled), x.Mode, x.Kinds, allowedText(x.Client), x.Puzzles, x.Difficulty, enabledText(x.RequireIntent), enabledText(x.DurableConsume))
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\n",
+				x.Action, enabledText(x.Enabled), x.Mode, x.Kinds,
+				allowedText(x.Client), x.Puzzles, x.Difficulty, enabledText(x.RequireIntent), enabledText(x.DurableConsume),
+				domain.NormalizeSecurityLevel(x.SecurityLevel), enabledText(x.RejectExactIPChange))
 		}
 		_ = w.Flush()
 	}
@@ -651,6 +659,12 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 	clientKinds := fs.Bool("client-kinds", false, "")
 	requireIntent := fs.Bool("require-intent", false, "")
 	durableConsume := fs.Bool("durable-consume", false, "")
+	var secLevelVal string
+	var rejectExactVal bool
+	fs.StringVar(&secLevelVal, "security-level", domain.SecurityStandard, "")
+	fs.StringVar(&secLevelVal, "security", domain.SecurityStandard, "")
+	fs.BoolVar(&rejectExactVal, "reject-exact-ip", false, "")
+	fs.BoolVar(&rejectExactVal, "reject-exact-ip-change", false, "")
 	if err := parse(fs, args, "app", "action"); err != nil {
 		return err
 	}
@@ -669,12 +683,13 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 	}
 	// Start from the stored policy so unspecified flags keep their values.
 	p := domain.ActionPolicy{Enabled: true, Mode: domain.ModeAdaptive, Kinds: domain.DefaultKinds,
-		Puzzles: logic.DefaultPuzzles, Difficulty: logic.DefaultDifficulty}
+		Puzzles: logic.DefaultPuzzles, Difficulty: logic.DefaultDifficulty, SecurityLevel: domain.SecurityStandard}
 	for _, x := range d.Actions {
 		if x.Action == *action {
 			p = domain.ActionPolicy{Enabled: x.Enabled, Mode: x.Mode, Kinds: repository.ParseKinds(x.Kinds),
 				ClientSelect: x.Client, Puzzles: x.Puzzles, Difficulty: x.Difficulty,
-				RequireIntent: x.RequireIntent, DurableConsume: x.DurableConsume}
+				RequireIntent: x.RequireIntent, DurableConsume: x.DurableConsume,
+				SecurityLevel: domain.NormalizeSecurityLevel(x.SecurityLevel), RejectExactIPChange: x.RejectExactIPChange}
 		}
 	}
 	fs.Visit(func(f *flag.Flag) {
@@ -693,6 +708,10 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 			p.RequireIntent = *requireIntent
 		case "durable-consume":
 			p.DurableConsume = *durableConsume
+		case "security-level", "security":
+			p.SecurityLevel = strings.ToLower(strings.TrimSpace(secLevelVal))
+		case "reject-exact-ip", "reject-exact-ip-change":
+			p.RejectExactIPChange = rejectExactVal
 		case "kinds":
 			p.Kinds = nil
 			for _, k := range strings.Split(*kinds, ",") {
@@ -708,8 +727,8 @@ func (a *App) actionSet(ctx context.Context, args []string) error {
 	if p.Mode == domain.ModeSlider {
 		p.Mode, p.Kinds = domain.ModeInteractive, []string{domain.KindSlider}
 	}
-	fmt.Fprintf(a.Out, "action %s：%s，模式 %s，题型 %s，页面指定题型 %s，意图绑定 %s，防双花账本 %s，puzzles=%d，difficulty=%d（每次验证期望总尝试次数约 %d）\n",
-		*action, enabledText(p.Enabled), p.Mode, strings.Join(p.Kinds, ","), allowedText(p.ClientSelect), enabledText(p.RequireIntent), enabledText(p.DurableConsume), p.Puzzles, p.Difficulty, uint64(p.Puzzles)*p.Difficulty)
+	fmt.Fprintf(a.Out, "action %s：%s，模式 %s，题型 %s，页面指定题型 %s，意图绑定 %s，防双花账本 %s，安全等级 %s，精确IP锁定 %s，puzzles=%d，difficulty=%d（每次验证期望总尝试次数约 %d）\n",
+		*action, enabledText(p.Enabled), p.Mode, strings.Join(p.Kinds, ","), allowedText(p.ClientSelect), enabledText(p.RequireIntent), enabledText(p.DurableConsume), p.SecurityLevel, enabledText(p.RejectExactIPChange), p.Puzzles, p.Difficulty, uint64(p.Puzzles)*p.Difficulty)
 	fmt.Fprintln(a.Out, "注意：gateway 的 Challenge.MaxDifficulty 会限制实际难度。")
 	return nil
 }

@@ -8,11 +8,12 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/domain"
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/rotate"
+	"github.com/dkeepersun/BotGuard/internal/service/sliderorbit"
 )
 
 const (
-	DefaultSliderTolerance    = 4
-	DefaultRotateToleranceDeg = 7.0
+	DefaultSliderTolerance    = 7
+	DefaultRotateToleranceDeg = 10.0
 )
 
 // ScoreConfig holds geometric scoring tolerances matching BotGuard Gateway.
@@ -57,13 +58,23 @@ func ScorePrediction(s Sample, pred Prediction, cfg ScoreConfig) (bool, string) 
 	}
 
 	switch {
-	case s.Kind == domain.KindSlider:
+	case s.Kind == domain.KindSlider || s.Kind == domain.KindSliderOrbit:
 		if !pred.HasX || math.IsNaN(pred.X) || math.IsInf(pred.X, 0) {
 			return false, "missing x"
 		}
-		errPx := math.Abs(pred.X - float64(s.Truth.TargetX))
-		ok := errPx <= float64(cfg.SliderTolerance)
-		return ok, fmt.Sprintf("|%.1f - %d| = %.1f px (tol %d px)", pred.X, s.Truth.TargetX, errPx, cfg.SliderTolerance)
+		tol := float64(cfg.SliderTolerance)
+		targetX := float64(s.Truth.TargetX)
+		if s.Kind == domain.KindSliderOrbit {
+			if tol < sliderorbit.Tolerance {
+				tol = sliderorbit.Tolerance
+			}
+			if s.Truth.AnswerX > 0 {
+				targetX = s.Truth.AnswerX
+			}
+		}
+		errPx := math.Abs(pred.X - targetX)
+		ok := errPx <= tol
+		return ok, fmt.Sprintf("|%.1f - %.1f| = %.1f px (tol %.1f px)", pred.X, targetX, errPx, tol)
 
 	case s.Kind == domain.KindRotate:
 		var predDeg float64

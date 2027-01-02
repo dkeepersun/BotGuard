@@ -407,4 +407,30 @@ func TestPolicySnapshotsAndActionSwitchesCLI(t *testing.T) {
 	if out := r.run(0, "data", "purge"); !strings.Contains(out, "过期消费记录 1 条") {
 		t.Fatalf("data purge consumed tokens: %s", out)
 	}
+
+	// Verify L4 security_level (fortress/strict/standard), reject-exact-ip, and 5 new L4 kinds in CLI + snapshot rollback.
+	l4Out := r.run(0, "action", "set", "-app", app, "-action", "vault",
+		"-mode", "interactive",
+		"-kinds", "slider_orbit,motion,trace_end,spatial_3d,gestalt",
+		"-security-level", "fortress",
+		"-reject-exact-ip")
+	if !strings.Contains(l4Out, "安全等级 fortress，精确IP锁定 启用") {
+		t.Fatalf("l4 action set output: %s", l4Out)
+	}
+	r.run(1, "action", "set", "-app", app, "-action", "vault", "-security-level", "ultra")
+	snapL4 := r.run(0, "policy", "save", "-app", app, "-note", "l4-fortress")
+	if !strings.Contains(snapL4, "已保存策略快照") {
+		t.Fatalf("save l4 snapshot: %s", snapL4)
+	}
+	r.run(0, "action", "set", "-app", app, "-action", "vault", "-security-level", "standard", "-reject-exact-ip=false")
+	// Verify flag aliases (-security, -reject-exact-ip-change) also work cleanly.
+	aliasOut := r.run(0, "action", "set", "-app", app, "-action", "vault", "-security", "strict", "-reject-exact-ip-change")
+	if !strings.Contains(aliasOut, "安全等级 strict，精确IP锁定 启用") {
+		t.Fatalf("alias flags output: %s", aliasOut)
+	}
+	r.run(0, "policy", "rollback", "-app", app, "-id", "3")
+	afterL4 := strings.Join(strings.Fields(r.run(0, "app", "show", "-app", app)), " ")
+	if !strings.Contains(afterL4, "vault 启用 interactive slider_orbit,motion,trace_end,spatial_3d,gestalt") || !strings.Contains(afterL4, "fortress 启用") {
+		t.Fatalf("restored l4 action show: %s", afterL4)
+	}
 }

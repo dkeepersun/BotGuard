@@ -178,3 +178,29 @@ test('rotate turns the disc with the drag and answers with the drag distance', a
   assert.equal(disc.hidden, true);
   assert.equal(handle.hasAttribute('aria-valuetext'), false);
 });
+
+test('host CSS transform: scale(0.5) maps viewport pointer delta via getBoundingClientRect while keeping unscaled CSS left', async () => {
+  const { el, handle, pointer } = await slider();
+  const stage = $(el, '.stage');
+  const track = $(el, '.track');
+  const piece = $(el, '.piece');
+  // Unscaled layout inside modal: 320 px wide, 60 px handle (260 px CSS travel).
+  // Viewport bounding rects under transform: scale(0.5): 160 px wide, 30 px handle (130 px viewport travel).
+  Object.defineProperty(stage, 'clientWidth', { configurable: true, get: () => 320 });
+  Object.defineProperty(track, 'clientWidth', { configurable: true, get: () => 320 });
+  Object.defineProperty(handle, 'offsetWidth', { configurable: true, get: () => 60 });
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 160, height: 80, right: 160, bottom: 80 });
+  track.getBoundingClientRect = () => ({ left: 0, top: 0, width: 160, height: 17, right: 160, bottom: 17 });
+  handle.getBoundingClientRect = () => ({ left: 0, top: 0, width: 30, height: 17, right: 30, bottom: 17 });
+
+  // Dragging 65 viewport pixels (half of the 130 px scaled travel) must reach x = 130 and write 130px unscaled CSS left.
+  pointer('pointerdown', { id: 1, x: 0, y: 0, t: 0 });
+  for (let t = 15; t <= 450; t += 15) {
+    pointer('pointermove', { id: 1, x: 65 * (t / 450), y: 1, t });
+  }
+  assert.equal(handle.style.left, '130px');
+  assert.equal(piece.style.left, '130px');
+  pointer('pointerup', { id: 1, x: 65, y: 1, t: 465 });
+  await solveAll();
+  assert.equal(solutions()[0].body.answer.x, 130);
+});

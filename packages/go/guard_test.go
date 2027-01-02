@@ -294,9 +294,9 @@ func TestGuardClientIPAndRejectIPChange(t *testing.T) {
 	}
 
 	// By default IP changes are allowed through (mobile Wi-Fi/cellular switch),
-	// while RejectIPChange holds both VERIFY_IP_CHANGED and IP_CHANGED with
-	// ReasonVerifyIPChanged and preserves risk fields for OnReject.
-	for _, reason := range []string{ReasonVerifyIPChanged, ReasonIPChanged} {
+	// while RejectIPChange holds VERIFY_IP_CHANGED, IP_CHANGED, and EXACT_IP_CHANGED
+	// with ReasonVerifyIPChanged and preserves risk fields for OnReject.
+	for _, reason := range []string{ReasonVerifyIPChanged, ReasonIPChanged, ReasonExactIPChanged} {
 		reply := func(_ int, b map[string]string) (int, http.Header, string) {
 			return 200, nil, `{"code":"OK","data":{"success":true,"app_key":"` + b["app_key"] +
 				`","action":"login","verified_at":1,"challenge_kind":"slider","risk_level":"medium","risk_reasons":["` + reason + `"],"origin":"https://shop.example.com"}}`

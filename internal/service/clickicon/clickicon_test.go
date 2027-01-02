@@ -55,7 +55,7 @@ func TestGenerate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Targets) < 3 || len(p.Targets) > 4 || !strings.HasPrefix(p.PromptImage, "data:image/png;base64,") {
+		if len(p.Targets) < 2 || len(p.Targets) > 3 || !strings.HasPrefix(p.PromptImage, "data:image/png;base64,") {
 			t.Fatalf("%+v", p.Targets)
 		}
 		if seed%4 == 0 {
@@ -63,7 +63,7 @@ func TestGenerate(t *testing.T) {
 			start = time.Now()
 		}
 	}
-	if per > 50*time.Millisecond {
+	if per > 50*time.Millisecond && !raceEnabled {
 		t.Fatalf("too slow: %v", per)
 	}
 	if dir := os.Getenv("KIND_SAMPLE_DIR"); dir != "" {
@@ -80,6 +80,52 @@ func BenchmarkGenerate(b *testing.B) {
 	for b.Loop() {
 		if _, err := Generate(r, imagegen.Source{}); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestClickIconCentroidAndHitCoverage(t *testing.T) {
+	const gridN = 200
+	for _, ic := range icons {
+		var sx, sy, maxR float64
+		var cnt int
+		for gy := range gridN {
+			y := -1.2 + (float64(gy)+0.5)*(2.4/gridN)
+			for gx := range gridN {
+				x := -1.2 + (float64(gx)+0.5)*(2.4/gridN)
+				if ic.shape(x, y) {
+					sx += x
+					sy += y
+					cnt++
+					maxR = max(maxR, math.Hypot(x, y))
+				}
+			}
+		}
+		cx, cy := sx/float64(cnt), sy/float64(cnt)
+		if math.Hypot(cx, cy) > 0.025 || maxR > 0.95 {
+			t.Fatalf("icon %s centroid=(%.3f, %.3f) maxR=%.3f", ic.name, cx, cy, maxR)
+		}
+
+		// Even at max CompositeWarped displacement (2.2 px) and min radius r=16,
+		// >= 97% of icon pixels fall inside r + 4.0 = 20.0 px.
+		const rad = 16.0
+		const warp = 2.2
+		const hitLim = rad + 4.0
+		totalPx, coveredPx := 0, 0
+		for py := -24; py <= 24; py++ {
+			for px := -24; px <= 24; px++ {
+				fx, fy := float64(px)+0.5, float64(py)+0.5
+				if ic.shape(fx/rad, fy/rad) {
+					totalPx++
+					if math.Hypot(fx+warp, fy) <= hitLim {
+						coveredPx++
+					}
+				}
+			}
+		}
+		cov := float64(coveredPx) / float64(max(1, totalPx))
+		if cov < 0.97 {
+			t.Fatalf("icon %s warped coverage %.3f < 0.97", ic.name, cov)
 		}
 	}
 }

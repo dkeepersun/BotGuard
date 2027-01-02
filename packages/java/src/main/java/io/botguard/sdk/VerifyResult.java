@@ -175,14 +175,15 @@ public final class VerifyResult {
     }
 
     /**
-     * Returns {@code true} when passed and the visitor switched network prefixes between challenge
-     * issue and solve ({@code IP_CHANGED}) or between solve and server verify
-     * ({@code VERIFY_IP_CHANGED}).
+     * Returns {@code true} when passed and the visitor switched network prefixes or exact IP
+     * buckets between challenge issue, solve, and server verify ({@code IP_CHANGED},
+     * {@code EXACT_IP_CHANGED}, or {@code VERIFY_IP_CHANGED}).
      */
     public boolean isIpChanged() {
         return passed
                 && (riskReasons.contains(Reasons.VERIFY_IP_CHANGED)
-                        || riskReasons.contains(Reasons.IP_CHANGED));
+                        || riskReasons.contains(Reasons.IP_CHANGED)
+                        || riskReasons.contains(Reasons.EXACT_IP_CHANGED));
     }
 
     @Override

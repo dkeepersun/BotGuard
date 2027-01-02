@@ -326,3 +326,146 @@ func TestSmooth(t *testing.T) {
 		t.Error("sinusoidal ease-in-out + timing jitter bot must be flagged Smooth")
 	}
 }
+
+func TestAgentReasoningPause(t *testing.T) {
+	human := humanDrag(180)
+	if AgentReasoningPause(human, 480, "mouse") {
+		t.Error("normal human drag flagged AgentReasoningPause")
+	}
+	// GUI Agent waits 3.8s in dead pointer silence for VLM coordinates, then executes a 320ms ballistic drag without fine alignment.
+	var agentPts []Point
+	for i := 0; i <= 18; i++ {
+		u := float64(i) / 18
+		agentPts = append(agentPts, Point{T: u * 320, X: u * 180, Y: math.Sin(u*3) * 2})
+	}
+	if !AgentReasoningPause(agentPts, 3800, "mouse") {
+		t.Error("VLM GUI agent 3.8s dead silence + rapid ballistic drag not flagged AgentReasoningPause")
+	}
+	if AgentReasoningPause(agentPts, 3800, "touch") {
+		t.Error("touch drag after reading puzzle must never trigger AgentReasoningPause")
+	}
+}
+
+func TestCheckPullbackAndShortDragNoFalseTeleport(t *testing.T) {
+	// 1. Human sweeps right to 230 px exploring decoys (with brisk 38 px steps > 65*0.5),
+	// then pulls back left to align at 65 px. Must NOT trigger ReasonTeleport!
+	r := seeded(515)
+	var pullback []Point
+	tm, x, y := 0.0, 0.0, 0.0
+	pullback = append(pullback, Point{T: 0, X: 0, Y: 0})
+	for _, stepX := range []float64{18, 38, 41, 36, 34, 29, 21, 13, -12, -28, -35, -33, -27, -18, -9, -4, 1} {
+		tm += 14 + r.Float64()*9
+		x += stepX
+		y += (r.Float64() - 0.45) * 1.4
+		pullback = append(pullback, Point{T: tm, X: x, Y: y})
+	}
+	if math.Abs(x-65.0) > 1e-6 {
+		t.Fatalf("expected final x=65, got %.1f", x)
+	}
+	if got := Check(65.0, 65.0, 9.5, pullback, "mouse"); got != "" {
+		t.Fatalf("human sweep to 230px + pullback to 65px false-rejected: %q", got)
+	}
+
+	// 2. Small-angle rotate drag (25 px total) with natural initial brisk step (16 px > 25*0.5):
+	// up to 65% of a short drag in one step is no TELEPORT.
+	shortDrag := []Point{
+		{0, 0, 0},
+		{18, 4.5, 0.4},
+		{35, 19.5, 1.1}, // dx = 15.0 px (> 25*0.5 = 12.5 px, <= 25.5*0.65)
+		{54, 23.2, 1.3},
+		{76, 25.4, 1.2},
+		{110, 26.1, 0.9},
+		{165, 25.6, 0.8},
+		{240, 25.1, 0.7},
+		{335, 25.0, 0.7},
+	}
+	if got := Check(25.0, 25.0, 8.0, shortDrag, "mouse"); got != "" {
+		t.Fatalf("25px short human drag false-rejected: %q", got)
+	}
+
+	// 3. Fractional tolerance (9.5 px) honours exact 0.5 px half-pixel margin.
+	drag744 := humanDrag(74.4)
+	if got := Check(65.0, 74.4, 9.5, drag744, "mouse"); got != "" {
+		t.Fatalf("offset 9.4 px within 9.5 tolerance rejected: %q", got)
+	}
+	drag746 := humanDrag(74.6)
+	if got := Check(65.0, 74.6, 9.5, drag746, "mouse"); got != ReasonPosition {
+		t.Fatalf("offset 9.6 px outside 9.5 tolerance must reject POSITION, got %q", got)
+	}
+
+	// 4. Genuine synthetic single-step teleport jump (> max(span*0.5, 45)) still rejects.
+	fakeJump := []Point{
+		{0, 0, 0}, {22, 1.2, 0.2}, {45, 2.5, 0.5}, {71, 3.4, 0.8},
+		{98, 4.1, 1.0}, {132, 5.0, 1.1}, {175, 5.8, 0.9}, {340, 80.0, 1.2},
+	}
+	if got := Check(80.0, 80.0, 9.5, fakeJump, "mouse"); got != ReasonTeleport {
+		t.Fatalf("74.2px single-step teleport across 80px span must reject TELEPORT, got %q", got)
+	}
+}
+
+func TestSliderFlatSkyLandmarksAndAntiAliasedPiece(t *testing.T) {
+	// Synthesize a completely flat sky-blue custom photo upload (coreStd == 0)
+	// and verify Generate paints symmetric geometric ribbon landmarks so the
+	// cut piece carries high visual structure (std > 18) and smooth NRGBA alpha.
+	flat := bytes.NewBuffer(nil)
+	sky := imagegen.NewLayer(Width, Height)
+	for i := 0; i < len(sky.Pix); i += 4 {
+		sky.Pix[i], sky.Pix[i+1], sky.Pix[i+2], sky.Pix[i+3] = 148, 188, 226, 255
+	}
+	if err := jpeg.Encode(flat, sky, &jpeg.Options{Quality: 92}); err != nil {
+		t.Fatal(err)
+	}
+	src := imagegen.Source{Photos: imagegen.NewLibrary([][]byte{flat.Bytes()}), Share: 1}
+
+	for seed := uint64(1); seed <= 25; seed++ {
+		p, err := Generate(seeded(seed), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := png.Decode(bytes.NewReader(decode(t, p.Piece, "data:image/png;base64,")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum, sq float64
+		var opaqueN, partialAlphaN int
+		for y := range PieceSize {
+			for x := range PieceSize {
+				r0, g0, b0, a0 := pc.At(x, y).RGBA()
+				a8 := a0 >> 8
+				if a8 > 8 && a8 < 247 {
+					partialAlphaN++
+				}
+				if a8 == 255 {
+					l := 0.299*float64(r0>>8) + 0.587*float64(g0>>8) + 0.114*float64(b0>>8)
+					sum += l
+					sq += l * l
+					opaqueN++
+				}
+			}
+		}
+		if partialAlphaN < 15 {
+			t.Fatalf("seed %d: expected smooth anti-aliased NRGBA piece border, got %d partial-alpha pixels", seed, partialAlphaN)
+		}
+		mean := sum / float64(max(1, opaqueN))
+		std := math.Sqrt(math.Max(0, sq/float64(max(1, opaqueN))-mean*mean))
+		if std < 14.0 {
+			t.Fatalf("seed %d: flat-sky piece lacks landmark ribbon contrast (std=%.2f)", seed, std)
+		}
+	}
+}
+
+func TestCheckShortDragTeleportRejected(t *testing.T) {
+	for _, tc := range []struct{ answer, jump float64 }{{25, 23}, {40, 38}, {60, 44}, {80, 44}} {
+		from := (tc.answer - tc.jump) / 2
+		to := from + tc.jump
+		pts := []Point{
+			{0, 0, 0}, {24, from * 0.3, 0.4}, {51, from * 0.7, 1.1}, {83, from, 1.3},
+			{101, to, 1.2},
+			{148, to + (tc.answer-to)*0.5, 0.9}, {203, to + (tc.answer-to)*0.8, 0.8},
+			{262, tc.answer, 0.7}, {345, tc.answer, 0.7},
+		}
+		if got := Check(tc.answer, tc.answer, 9.5, pts, "mouse"); got != ReasonTeleport {
+			t.Errorf("%.0f px jump in a %.0f px drag: got %q, want %q", tc.jump, tc.answer, got, ReasonTeleport)
+		}
+	}
+}

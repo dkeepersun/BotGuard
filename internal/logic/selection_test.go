@@ -103,7 +103,7 @@ func TestIssueSelection(t *testing.T) {
 	// High risk keeps the action's hardest kind, whatever the page asks.
 	headless := clean()
 	headless.Webdriver, headless.SoftwareGL = true, true
-	if c := h.issueSel(t, "mixed", headless, Selection{Kinds: []string{domain.KindSlider}}); c.Kind != domain.KindSpatial {
+	if c := h.issueSel(t, "mixed", headless, Selection{Kinds: []string{domain.KindSlider}}); c.Kind != domain.KindSpatial3D {
 		t.Fatalf("high risk: %s", c.Kind)
 	}
 	// Kinds the action does not offer are dropped; the policy decides.

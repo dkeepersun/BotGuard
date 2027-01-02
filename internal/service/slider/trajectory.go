@@ -27,8 +27,8 @@ const (
 
 // Check returns "" when the answer is accepted, otherwise the first failing
 // reason. input is the pointer type: mouse, touch, pen or keyboard.
-func Check(answerX, submittedX float64, tolerance int, points []Point, input string) string {
-	if math.Abs(submittedX-answerX) > float64(tolerance) {
+func Check(answerX, submittedX, tolerance float64, points []Point, input string) string {
+	if math.Abs(submittedX-answerX) > tolerance {
 		return ReasonPosition
 	}
 	minPoints, minMs := 8, 300.0
@@ -60,12 +60,21 @@ func Check(answerX, submittedX float64, tolerance int, points []Point, input str
 	}
 
 	total := math.Abs(last.X - first.X)
+	minX, maxX := first.X, first.X
+	for _, p := range points[1:] {
+		minX = math.Min(minX, p.X)
+		maxX = math.Max(maxX, p.X)
+	}
+	span := maxX - minX
+	// A brisk first step can cover more than half of a short drag, but never nearly
+	// all of it: allow up to 65% of the span, capped at 30 px, before the 50% rule.
+	maxStep := max(span*0.5, min(span*0.65, 30.0))
 	var dts, speeds []float64
 	maxY := 0.0
 	for i := 1; i < len(points); i++ {
 		dx := math.Abs(points[i].X - points[i-1].X)
 		dt := points[i].T - points[i-1].T
-		if total > 20 && dx > total*0.5 {
+		if span > 20 && dx > maxStep {
 			return ReasonTeleport
 		}
 		dts = append(dts, dt)
@@ -261,4 +270,55 @@ func Smooth(points []Point) bool {
 	return (velTurnRate <= 0.22 && d2VelNorm < 0.14) ||
 		(vExcess < 0.045 && d2VelNorm < 0.18) ||
 		(symNorm < 0.16 && velTurnRate <= 0.28 && vExcess < 0.08)
+}
+
+// AgentReasoningPause detects the multimodal GUI Agent signature on drag/swap
+// challenges: >= 1.5 s of pre-action pointer silence after challenge display,
+// followed by a fast one-shot ballistic drag (< 480 ms) with zero reversals and
+// no late visual alignment slowdown.
+func AgentReasoningPause(points []Point, firstMoveMs float64, input string) bool {
+	if input == "keyboard" || input == "touch" || len(points) < 8 || math.IsNaN(firstMoveMs) || math.IsInf(firstMoveMs, 0) {
+		return false
+	}
+	if firstMoveMs < 1500 || firstMoveMs > 15000 {
+		return false
+	}
+	dur := points[len(points)-1].T - points[0].T
+	if dur <= 0 || dur >= 480 {
+		return false
+	}
+	dxTotal := points[len(points)-1].X - points[0].X
+	dyTotal := points[len(points)-1].Y - points[0].Y
+	chord := math.Hypot(dxTotal, dyTotal)
+	if chord <= 60 {
+		return false
+	}
+	ux, uy := dxTotal/chord, dyTotal/chord
+	var steps, dts []float64
+	var sum float64
+	for i := 1; i < len(points); i++ {
+		dt := points[i].T - points[i-1].T
+		if dt <= 0 {
+			continue
+		}
+		dx, dy := points[i].X-points[i-1].X, points[i].Y-points[i-1].Y
+		if dx*ux+dy*uy < -0.35 {
+			return false
+		}
+		d := math.Hypot(dx, dy)
+		steps = append(steps, d)
+		dts = append(dts, dt)
+		sum += d
+	}
+	if sum <= 0 {
+		return false
+	}
+	var lateTime, cum float64
+	for i, d := range steps {
+		if cum >= 0.80*sum {
+			lateTime += dts[i]
+		}
+		cum += d
+	}
+	return lateTime/dur < 0.22
 }

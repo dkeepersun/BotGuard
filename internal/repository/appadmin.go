@@ -149,15 +149,18 @@ func (r *AppAdmin) upsertAction() string {
 		return `
 ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), challenge_mode = VALUES(challenge_mode),
   challenge_kinds = VALUES(challenge_kinds), client_select = VALUES(client_select), pow_puzzles = VALUES(pow_puzzles),
-  pow_difficulty = VALUES(pow_difficulty), require_intent = VALUES(require_intent), durable_consume = VALUES(durable_consume)`
+  pow_difficulty = VALUES(pow_difficulty), require_intent = VALUES(require_intent), durable_consume = VALUES(durable_consume),
+  security_level = VALUES(security_level), reject_exact_ip_change = VALUES(reject_exact_ip_change)`
 	}
 	return `
 ON CONFLICT (app_id, action) DO UPDATE SET enabled = excluded.enabled, challenge_mode = excluded.challenge_mode,
   challenge_kinds = excluded.challenge_kinds, client_select = excluded.client_select, pow_puzzles = excluded.pow_puzzles,
-  pow_difficulty = excluded.pow_difficulty, require_intent = excluded.require_intent, durable_consume = excluded.durable_consume`
+  pow_difficulty = excluded.pow_difficulty, require_intent = excluded.require_intent, durable_consume = excluded.durable_consume,
+  security_level = excluded.security_level, reject_exact_ip_change = excluded.reject_exact_ip_change`
 }
 
 func (r *AppAdmin) UpsertAction(ctx context.Context, appKey, action string, p domain.ActionPolicy) error {
+	p.SecurityLevel = domain.NormalizeSecurityLevel(p.SecurityLevel)
 	return r.conn.TransactCtx(ctx, func(ctx context.Context, s sqlx.Session) error {
 		id, err := r.appIDForUpdate(ctx, s, appKey)
 		if err != nil {
@@ -166,17 +169,18 @@ func (r *AppAdmin) UpsertAction(ctx context.Context, appKey, action string, p do
 		// Saving the same policy again is a no-op: no new policy version, no
 		// audit row (seed scripts and retries re-apply configuration).
 		var cur []actionRow
-		if err := s.QueryRowsCtx(ctx, &cur, "SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume FROM botguard_app_action WHERE app_id = ? AND action = ?"+r.conn.ForUpdate(), id, action); err != nil {
+		if err := s.QueryRowsCtx(ctx, &cur, "SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume, security_level, reject_exact_ip_change FROM botguard_app_action WHERE app_id = ? AND action = ?"+r.conn.ForUpdate(), id, action); err != nil {
 			return err
 		}
 		if len(cur) == 1 && cur[0].Enabled == p.Enabled && cur[0].Mode == p.Mode && cur[0].Kinds == strings.Join(p.Kinds, ",") &&
 			cur[0].Client == p.ClientSelect && cur[0].Puzzles == p.Puzzles && cur[0].Difficulty == p.Difficulty &&
-			cur[0].RequireIntent == p.RequireIntent && cur[0].DurableConsume == p.DurableConsume {
+			cur[0].RequireIntent == p.RequireIntent && cur[0].DurableConsume == p.DurableConsume &&
+			domain.NormalizeSecurityLevel(cur[0].SecurityLevel) == p.SecurityLevel && cur[0].RejectExactIPChange == p.RejectExactIPChange {
 			return nil
 		}
-		if _, err := s.ExecCtx(ctx, `INSERT INTO botguard_app_action (app_id, action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`+r.upsertAction(),
-			id, action, p.Enabled, p.Mode, strings.Join(p.Kinds, ","), p.ClientSelect, p.Puzzles, p.Difficulty, p.RequireIntent, p.DurableConsume); err != nil {
+		if _, err := s.ExecCtx(ctx, `INSERT INTO botguard_app_action (app_id, action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume, security_level, reject_exact_ip_change)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`+r.upsertAction(),
+			id, action, p.Enabled, p.Mode, strings.Join(p.Kinds, ","), p.ClientSelect, p.Puzzles, p.Difficulty, p.RequireIntent, p.DurableConsume, p.SecurityLevel, p.RejectExactIPChange); err != nil {
 			return err
 		}
 		if err := bumpPolicy(ctx, s, id); err != nil {
@@ -322,15 +326,17 @@ func (r *AppAdmin) ListApps(ctx context.Context) ([]AppSummary, error) {
 }
 
 type ActionDetail struct {
-	Action         string `db:"action"`
-	Enabled        bool   `db:"enabled"`
-	Mode           string `db:"challenge_mode"`
-	Kinds          string `db:"challenge_kinds"`
-	Client         bool   `db:"client_select"`
-	Puzzles        int    `db:"pow_puzzles"`
-	Difficulty     uint64 `db:"pow_difficulty"`
-	RequireIntent  bool   `db:"require_intent"`
-	DurableConsume bool   `db:"durable_consume"`
+	Action              string `db:"action"`
+	Enabled             bool   `db:"enabled"`
+	Mode                string `db:"challenge_mode"`
+	Kinds               string `db:"challenge_kinds"`
+	Client              bool   `db:"client_select"`
+	Puzzles             int    `db:"pow_puzzles"`
+	Difficulty          uint64 `db:"pow_difficulty"`
+	RequireIntent       bool   `db:"require_intent"`
+	DurableConsume      bool   `db:"durable_consume"`
+	SecurityLevel       string `db:"security_level"`
+	RejectExactIPChange bool   `db:"reject_exact_ip_change"`
 }
 
 type SecretDetail struct {
@@ -396,7 +402,7 @@ func (r *AppAdmin) AppDetail(ctx context.Context, appKey string) (*AppDetail, er
 		return nil, err
 	}
 	if err := r.conn.QueryRowsCtx(ctx, &d.Actions,
-		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume FROM botguard_app_action WHERE app_id = ? ORDER BY action", id); err != nil {
+		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume, security_level, reject_exact_ip_change FROM botguard_app_action WHERE app_id = ? ORDER BY action", id); err != nil {
 		return nil, err
 	}
 	if err := r.conn.QueryRowsCtx(ctx, &d.Secrets,

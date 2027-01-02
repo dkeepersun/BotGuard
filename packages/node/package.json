@@ -1,6 +1,6 @@
 {
   "name": "@botguard/node",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Official zero-dependency Node.js and TypeScript server SDK for BotGuard (/v1/verify with BG1-HMAC-SHA256 signing, step-up checks, and Web/Express middleware)",
   "type": "commonjs",
   "license": "MIT",

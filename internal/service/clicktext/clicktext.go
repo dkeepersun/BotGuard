@@ -127,10 +127,21 @@ func (g glyph) coverage(a *image.Gray, x, y float64) float64 {
 	return c
 }
 
+// maxHalo8 samples the max glyph coverage on an 8-point ring of radius d in
+// atlas pixels, providing a thick, continuous 360° border around every stroke.
+func maxHalo8(a *image.Gray, idx int, u, v, d float64) float64 {
+	diag := d * 0.7071
+	m := math.Max(math.Max(sample(a, idx, u-d, v), sample(a, idx, u+d, v)),
+		math.Max(sample(a, idx, u, v-d), sample(a, idx, u, v+d)))
+	m2 := math.Max(math.Max(sample(a, idx, u-diag, v-diag), sample(a, idx, u+diag, v-diag)),
+		math.Max(sample(a, idx, u-diag, v+diag), sample(a, idx, u+diag, v+diag)))
+	return math.Max(m, m2)
+}
+
 // draw renders the glyph by inverse-mapping each destination pixel into the
 // atlas cell: rotate, shear, then scale.
 func draw(img *image.RGBA, a *image.Gray, g glyph) {
-	half := g.size*0.8 + float64(g.depth)*math.Hypot(g.ex, g.ey)
+	half := g.size*0.85 + float64(g.depth)*math.Hypot(g.ex, g.ey)
 	x0, x1 := max(0, int(g.x-half)), min(Width, int(g.x+half)+1)
 	y0, y1 := max(0, int(g.y-half)), min(Height, int(g.y+half)+1)
 	light := color.RGBA{255, 255, 255, 255}
@@ -138,8 +149,16 @@ func draw(img *image.RGBA, a *image.Gray, g glyph) {
 		for x := x0; x < x1; x++ {
 			px, py := float64(x)+0.5, float64(y)+0.5
 			cov := g.coverage(a, px, py)
+			u, v, _, _ := g.local(px, py)
 			switch g.style {
 			case styleExtrude:
+				// Dark outer rim around the front face so light extruded faces
+				// never vanish into bright regions on the non-extruded side.
+				rim := maxHalo8(a, g.idx, u, v, 2.3)
+				if rim > cov {
+					darkRim := color.RGBA{g.edge.R / 2, g.edge.G / 2, g.edge.B / 2, 255}
+					imagegen.Blend(img, x, y, darkRim, math.Min(1, (rim-cov)*0.94))
+				}
 				// Nearer layers of the extrusion are darker, as if lit from
 				// the front.
 				for k := g.depth; k >= 1; k-- {
@@ -150,20 +169,17 @@ func draw(img *image.RGBA, a *image.Gray, g glyph) {
 						break
 					}
 				}
-			default:
-				u, v, _, _ := g.local(px, py)
-				d := 3.0
-				if g.style == styleHollow {
-					d = 1.6
-				}
-				halo := math.Max(math.Max(sample(a, g.idx, u-d, v), sample(a, g.idx, u+d, v)),
-					math.Max(sample(a, g.idx, u, v-d), sample(a, g.idx, u, v+d)))
+			case styleHollow:
+				// Thick 2-ring 8-way dark outline (~1.4 px image-space) guarantees
+				// crisp readability even on bright photo regions.
+				halo := math.Max(maxHalo8(a, g.idx, u, v, 3.1), maxHalo8(a, g.idx, u, v, 1.7))
 				if halo > cov {
-					if g.style == styleHollow {
-						imagegen.Blend(img, x, y, g.edge, (halo-cov)*0.95)
-					} else {
-						imagegen.Blend(img, x, y, light, (halo-cov)*g.haloOpac)
-					}
+					imagegen.Blend(img, x, y, g.edge, math.Min(1, (halo-cov)*0.98))
+				}
+			default:
+				halo := maxHalo8(a, g.idx, u, v, 3.0)
+				if halo > cov {
+					imagegen.Blend(img, x, y, light, (halo-cov)*g.haloOpac)
 				}
 			}
 			if cov > 0 {
@@ -177,7 +193,7 @@ func darkColor(r *rand.Rand) color.RGBA {
 	for {
 		c := imagegen.RandomColor(r)
 		c.R, c.G, c.B = c.R/2, c.G/2, c.B/2
-		if imagegen.Luma(c) < 90 {
+		if imagegen.Luma(c) < 68 {
 			return c
 		}
 	}
@@ -218,67 +234,72 @@ func textPrompt(variant int, words []string) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: "按顺序点选图中的 " + prompt.Join(prompt.ZhCN, words),
-			prompt.ZhTW: "按順序點選圖中的 " + prompt.Join(prompt.ZhTW, words),
-			prompt.En:   "Select these characters in sequence: " + prompt.Join(prompt.En, words),
+			prompt.ZhCN: "按序点：" + strings.Join(words, "→"),
+			prompt.ZhTW: "按序點：" + strings.Join(words, "→"),
+			prompt.En:   "Tap in order: " + strings.Join(words, " -> "),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: "请按先后顺序点击「" + strings.Join(words, "」「") + "」",
-			prompt.ZhTW: "請按先後順序點擊「" + strings.Join(words, "」「") + "」",
-			prompt.En:   "Tap one by one in this order: " + strings.Join(words, " -> "),
+			prompt.ZhCN: "顺次点：" + prompt.Join(prompt.ZhCN, words),
+			prompt.ZhTW: "順次點：" + prompt.Join(prompt.ZhTW, words),
+			prompt.En:   "Select in sequence: " + prompt.Join(prompt.En, words),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: "依次找出并点击：" + strings.Join(words, " → "),
-			prompt.ZhTW: "依次找出並點擊：" + strings.Join(words, " → "),
-			prompt.En:   "Find and click from first to last: " + prompt.Join(prompt.En, words),
+			prompt.ZhCN: "依次点：" + strings.Join(words, "→"),
+			prompt.ZhTW: "依次點：" + strings.Join(words, "→"),
+			prompt.En:   "Find and click: " + strings.Join(words, " -> "),
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, words),
-			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, words),
+			prompt.ZhCN: "依次点：" + prompt.Join(prompt.ZhCN, words),
+			prompt.ZhTW: "依次點：" + prompt.Join(prompt.ZhTW, words),
 			prompt.En:   "Click in order: " + prompt.Join(prompt.En, words),
 		}
 	}
 }
 
-func orderPrompt(variant int) prompt.Text {
-	switch variant % 4 {
-	case 1:
+// orderPrompt reveals 3 of the 4 idiom characters and leaves 1 blank ("给 3 字留 1 空")
+// so the target idiom is unmistakable with zero multi-idiom ambiguity.
+func orderPrompt(blankIdx int, target string) prompt.Text {
+	rs := []rune(target)
+	var hint string
+	switch blankIdx % 4 {
+	case 0:
+		hint = fmt.Sprintf("_ %c %c %c", rs[1], rs[2], rs[3])
 		return prompt.Text{
-			prompt.ZhCN: "图中藏有一个四字成语，请按语序依次点出这 4 个字",
-			prompt.ZhTW: "圖中藏有一個四字成語，請按語序依次點出這 4 個字",
-			prompt.En:   "Find the four-character Chinese idiom and tap its 4 characters in sequence",
+			prompt.ZhCN: "点成语：" + hint,
+			prompt.ZhTW: "點成語：" + hint,
+			prompt.En:   "Tap the 4-character Chinese idiom in sequence",
+		}
+	case 1:
+		hint = fmt.Sprintf("%c _ %c %c", rs[0], rs[2], rs[3])
+		return prompt.Text{
+			prompt.ZhCN: "补成语：" + hint,
+			prompt.ZhTW: "補成語：" + hint,
+			prompt.En:   "Identify and click the 4-character Chinese idiom in order",
 		}
 	case 2:
+		hint = fmt.Sprintf("%c %c _ %c", rs[0], rs[1], rs[3])
 		return prompt.Text{
-			prompt.ZhCN: "找出能组成四字熟语或成语的 4 个字，并按顺序点击",
-			prompt.ZhTW: "找出能組成四字熟語或成語的 4 個字，並按順序點擊",
-			prompt.En:   "Identify the 4 characters that make a Chinese idiom and select them in order",
-		}
-	case 3:
-		return prompt.Text{
-			prompt.ZhCN: "请拼出图中的四字成语，按先后顺序点击对应的字",
-			prompt.ZhTW: "請拼出圖中的四字成語，按先後順序點擊對應的字",
-			prompt.En:   "Spell out the hidden 4-character Chinese idiom by clicking each character in turn",
+			prompt.ZhCN: "按成语点：" + hint,
+			prompt.ZhTW: "按成語點：" + hint,
+			prompt.En:   "Spell out the 4-character Chinese idiom in order",
 		}
 	default:
+		hint = fmt.Sprintf("%c %c %c _", rs[0], rs[1], rs[2])
 		return prompt.Text{
-			prompt.ZhCN: "请按成语的正确顺序，依次点击图中的 4 个字",
-			prompt.ZhTW: "請按成語的正確順序，依次點擊圖中的 4 個字",
-			prompt.En:   "Click the 4 characters in the order of the Chinese idiom they form",
+			prompt.ZhCN: "选成语：" + hint,
+			prompt.ZhTW: "選成語：" + hint,
+			prompt.En:   "Click the 4 characters of the Chinese idiom in order",
 		}
 	}
 }
 
-// Generate draws 3 targets (4 a quarter of the time) and 1–2 decoys.
+// Generate draws 2–3 targets and 2 decoys.
 func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
-	n := 3
-	if r.IntN(4) == 0 {
-		n = 4
-	}
-	total := n + 1 + r.IntN(2)
+	n := 2 + r.IntN(2)
+	total := n + 2
 	perm := r.Perm(len(runes))[:total]
 	variant := r.IntN(4)
 	return compose(r, src, perm, n, func(words []string) prompt.Text {
@@ -307,10 +328,25 @@ func completesOtherIdiom(target string, set []rune) bool {
 	return false
 }
 
+// fillsBlankInOtherIdiom reports whether substituting decoy c into position
+// blankIdx of target forms any other idiom in Idioms.
+func fillsBlankInOtherIdiom(target string, blankIdx int, c rune) bool {
+	rs := []rune(target)
+	rs[blankIdx%4] = c
+	cand := string(rs)
+	for _, other := range Idioms {
+		if other != target && other == cand {
+			return true
+		}
+	}
+	return false
+}
+
 // pickOrderDecoys chooses 1–2 decoy characters preferentially from other
 // idioms that share 2+ (then 1) characters with target, while guaranteeing no
-// second idiom in Idioms can be completely formed from the displayed runes.
-func pickOrderDecoys(r *rand.Rand, target string, count int) []rune {
+// decoy can fill blankIdx to form another idiom and no second idiom in Idioms
+// can be formed from the displayed runes.
+func pickOrderDecoys(r *rand.Rand, target string, blankIdx, count int) []rune {
 	base := []rune(target)
 	seen2 := map[rune]bool{}
 	seen1 := map[rune]bool{}
@@ -347,7 +383,7 @@ func pickOrderDecoys(r *rand.Rand, target string, count int) []rune {
 	chosen := make([]rune, len(base), len(base)+count)
 	copy(chosen, base)
 	tryAdd := func(c rune) bool {
-		if slices.Contains(chosen, c) {
+		if slices.Contains(chosen, c) || fillsBlankInOtherIdiom(target, blankIdx, c) {
 			return false
 		}
 		next := append(chosen, c)
@@ -390,11 +426,12 @@ func GenerateOrder(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 
 func generateOrder(r *rand.Rand, src imagegen.Source) (click.Puzzle, string, []rune, error) {
 	target := Idioms[r.IntN(len(Idioms))]
+	blankIdx := r.IntN(4)
 	index := make(map[rune]int, len(runes))
 	for i, c := range runes {
 		index[c] = i
 	}
-	displayed := pickOrderDecoys(r, target, 1+r.IntN(2))
+	displayed := pickOrderDecoys(r, target, blankIdx, 1+r.IntN(2))
 	glyphs := make([]int, 0, len(displayed))
 	for _, c := range displayed {
 		i, ok := index[c]
@@ -403,9 +440,8 @@ func generateOrder(r *rand.Rand, src imagegen.Source) (click.Puzzle, string, []r
 		}
 		glyphs = append(glyphs, i)
 	}
-	variant := r.IntN(4)
 	p, err := compose(r, src, glyphs, len([]rune(target)), func([]string) prompt.Text {
-		return orderPrompt(variant)
+		return orderPrompt(blankIdx, target)
 	})
 	return p, target, displayed, err
 }
@@ -442,11 +478,10 @@ func compose(r *rand.Rand, src imagegen.Source, perm []int, n int, text func(wor
 	}
 
 	bg, photo := src.Background(r, Width, Height)
-	// Washed lighter so dark glyphs read; a photo less, since every style
-	// carries its own contrast (halo, extrusion or outline).
-	wash := 0.35
+	// Washed lighter so dark glyphs read; photos get ~0.30 wash for effortless readability.
+	wash := 0.36
 	if photo {
-		wash = 0.2
+		wash = 0.30
 	}
 	white := color.RGBA{255, 255, 255, 255}
 	for y := 0; y < Height; y++ {

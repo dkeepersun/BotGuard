@@ -657,23 +657,58 @@ func TestRotatingSignalSealingAndUnsealedPenalty(t *testing.T) {
 		t.Fatalf("plain unsealed verify: %+v", vPlain)
 	}
 
-	// Previous hour (unixHour-1) still accepted; two hours later (unixHour+2) rejected as NO_SIGNALS.
-	h.clock = h.clock.Add(50 * time.Minute)
+	// Up to 24 hours (unixHour-24) still accepted for long-lived SPA tabs; >24h rejected as NO_SIGNALS when no plaintext fallback is sent.
+	h.clock = h.clock.Add(20 * time.Hour)
 	cPrev, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: h.ip, SignalsSealed: sealed})
 	if err != nil || cPrev.Kind != domain.KindInvisible {
-		t.Fatalf("previous hour bucket must still open: %+v %v", cPrev, err)
+		t.Fatalf("20h SPA seal bucket must still open: %+v %v", cPrev, err)
 	}
 
-	// Wrong action binding or expired bucket without plain signals is treated as nil signals (NO_SIGNALS).
+	// Wrong action binding or >24h expired bucket without plain signals is treated as nil signals (NO_SIGNALS).
 	wrongAction := sealForTest(t, bucket, keyHex, appA, "login", clean())
 	cBadBind, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: h.ip, SignalsSealed: wrongAction})
 	if err != nil || cBadBind.Kind != domain.KindSlider {
 		t.Fatalf("wrong action seal must fall back to nil signals: %+v %v", cBadBind, err)
 	}
-	h.clock = h.clock.Add(2 * time.Hour)
+	h.clock = h.clock.Add(6 * time.Hour)
 	cExpired, _, err := h.g.Issue(ctx, IssueInput{AppKey: appA, Action: "adaptive", Origin: originA, ClientIP: h.ip, SignalsSealed: sealed})
 	if err != nil || cExpired.Kind != domain.KindSlider {
-		t.Fatalf("2h old seal must expire to nil signals: %+v %v", cExpired, err)
+		t.Fatalf("26h old seal without plaintext fallback must expire to nil signals: %+v %v", cExpired, err)
+	}
+
+	// Expired seal WITH plaintext fallback (e.g. touch phone after >24h or severe clock jump)
+	// falls back to plaintext signals (preserving pointer_type="touch" and charging only
+	// UnsealedSignalsScore, never NO_SIGNALS or SESSION_MISMATCH on Solve).
+	touchSig := touch()
+	cFallbackPlain, _, err := h.g.Issue(ctx, IssueInput{
+		AppKey: appA, Action: "slide", Origin: originA, ClientIP: h.ip,
+		Signals: touchSig, SignalsSealed: sealed, // sealed is 26h expired
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.clock = h.clock.Add(2 * time.Second)
+	noncesFB, _ := pow.Solve(cFallbackPlain.Algorithm, cFallbackPlain.ChallengeID, cFallbackPlain.Params)
+	levelDrag := humanDrag(answerX)
+	for i := range levelDrag {
+		levelDrag[i][2] = 0
+	}
+	solFB, _, err := h.g.Solve(ctx, SolveInput{
+		AppKey: appA, Challenge: cFallbackPlain.Challenge, Nonces: noncesFB,
+		Origin: originA, ClientIP: h.ip,
+		Answer:        &SliderAnswer{X: answerX, Trajectory: levelDrag},
+		Signals:       touchSig,
+		SignalsSealed: "v2.1.1.aaaaaaaaaaaa.bbbb.ccccccccccccccccccccccccccccccccccccccccccc",
+	})
+	if err != nil {
+		t.Fatalf("expired seal with plaintext touch fallback rejected: %v", err)
+	}
+	vFB, err := h.verify(solFB.Token, "slide", "r-expired-seal-touch-fallback")
+	if err != nil || !vFB.Success || slices.Contains(vFB.RiskReasons, risk.ReasonNoSignals) ||
+		slices.Contains(vFB.RiskReasons, risk.ReasonSessionMismatch) ||
+		!slices.Contains(vFB.RiskReasons, risk.ReasonTouchInput) ||
+		!slices.Contains(vFB.RiskReasons, risk.ReasonUnsealedSignals) {
+		t.Fatalf("expected plaintext touch fallback without NO_SIGNALS/SESSION_MISMATCH, got %+v %v", vFB, err)
 	}
 }
 
@@ -697,13 +732,13 @@ func TestWorkerMismatchCounterAndVerifyClientIP(t *testing.T) {
 		t.Fatalf("worker mismatch counters: %v", counts)
 	}
 
-	// Solve from 192.0.2.10, verify with same /24, different /24, and bad client_ip.
+	// Solve from 192.0.2.10, verify with same /24 (different /32), different /24, and bad client_ip.
 	tok1 := h.token(t)
 	inSame := signed(keyA, secretA, h.clock, appA, tok1, "login", "r-ip-same")
 	inSame.UserIPRaw = "192.0.2.250"
 	vSame, err := h.g.Verify(ctx, inSame)
-	if err != nil || !vSame.Success || slices.Contains(vSame.RiskReasons, risk.ReasonVerifyIPChanged) {
-		t.Fatalf("same /24: %+v %v", vSame, err)
+	if err != nil || !vSame.Success || slices.Contains(vSame.RiskReasons, risk.ReasonVerifyIPChanged) || !slices.Contains(vSame.RiskReasons, risk.ReasonExactIPChanged) {
+		t.Fatalf("same /24 different /32: %+v %v", vSame, err)
 	}
 
 	tok2 := h.token(t)

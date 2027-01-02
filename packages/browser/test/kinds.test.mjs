@@ -189,3 +189,62 @@ test('click and grid kinds record downsampled image-scaled pointer path, cap at 
     assert.ok(gridAns.path[i][0] - gridAns.path[i - 1][0] >= 16);
   }
 });
+
+test('non-uniform scaleX/scaleY and pre-index round1(clamp) prevent 320.0 OUTSIDE and seam-rounding splits across click, grid, and jigsaw', async () => {
+  // 1. Grid (3x3 on 320x200) stretched non-uniformly to 160x100 vs 240x100 (scaleX = 0.75, scaleY = 0.5).
+  gateway.kind = 'grid_count';
+  const el = widget();
+  // Verify CSS fallbacks (.jstage 100% and .cstage .cell.on color-mix).
+  const cssText = el.shadowRoot.querySelector('style').textContent;
+  assert.match(cssText, /\.jstage\s*\{\s*height:\s*calc\(min\(100%,/);
+  assert.doesNotMatch(cssText, /min\(100vw,\s*var\(--bg-img-h\)/);
+  assert.match(cssText, /\.cstage\s+\.cell\.on\s*\{\s*background:\s*color-mix\(in srgb,\s*var\(--bg-accent\)/);
+
+  el.verify().catch(() => {});
+  await flush();
+  const cstage = $(el, '.cstage');
+  const panel = $(el, '.panel');
+  cstage.getBoundingClientRect = () => ({ left: 10, top: 20, width: 240, height: 100, right: 250, bottom: 120 });
+  const cells = $(el, '.cells').querySelectorAll('.cell');
+
+  // Panel pre-move outside .cstage before first grid click must increment moves_between[0].
+  pointer(panel, 'pointermove', 5, 5, 400);
+  pointer(panel, 'pointermove', 8, 12, 440);
+
+  // Seam boundary test: rawX = 106.66 -> round1(106.66) = 106.7 >= 320/3 (106.6667), so BOTH client & server must toggle cell 1 (not cell 0!).
+  // clientX = 10 + 106.66 * 0.75 = 89.995, clientY = 20 + 30 * 0.5 = 35 -> rawY = 30.
+  pointer(cstage, 'pointerdown', 89.995, 35, 900);
+  assert.equal(cells[0].classList.contains('on'), false, 'must not split cell 0 on client vs cell 1 on server');
+  assert.equal(cells[1].classList.contains('on'), true, 'rounded 106.7 selects cell 1 on both client and server');
+
+  // Exact right-bottom border click: clientX = 250 (rawX = 320.0), clientY = 120 (rawY = 200.0) -> clamped to (319.9, 199.9) in cell 8!
+  pointer(cstage, 'pointerdown', 250, 120, 1750);
+  assert.equal(cells[8].classList.contains('on'), true);
+  $(el, '.confirm').click();
+  await solveAll();
+
+  const gridAns = solutions()[0].body.answer;
+  assert.deepEqual(gridAns.moves_between, [2, 0]);
+  assert.deepEqual(gridAns.clicks.map((c) => c.slice(1)), [[106.7, 30], [319.9, 199.9]]);
+
+  // 2. Jigsaw (2x4 on 320x200 -> 80x100 tiles) with non-uniform 240x100 rect:
+  // Grab at rawX = 79.96 (rounds to 80.0 -> tile 1, not tile 0) and drop at right-bottom border (320.0, 200.0 -> clamped 319.9, 199.9 -> tile 7).
+  gateway.kind = 'jigsaw';
+  el.reset();
+  el.verify().catch(() => {});
+  await flush();
+  const jstage = $(el, '.jstage');
+  jstage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 240, height: 100, right: 240, bottom: 100 });
+  pointer(jstage, 'pointerdown', 79.96 * 0.75, 40 * 0.5, 1000);
+  for (let i = 1; i <= 12; i++) {
+    const p = i / 12;
+    pointer(jstage, 'pointermove', (80 + 240 * p) * 0.75, (40 + 160 * p) * 0.5, 1000 + i * 25);
+  }
+  pointer(jstage, 'pointerup', 240, 100, 1340);
+  await solveAll();
+
+  const jigAns = solutions()[1].body.answer;
+  assert.deepEqual(jigAns.swap, [1, 7], '80.0 starts in tile 1 and 319.9x199.9 lands in tile 7');
+  assert.deepEqual(jigAns.trajectory[0].slice(1), [80, 40]);
+  assert.deepEqual(jigAns.trajectory.at(-1).slice(1), [319.9, 199.9]);
+});

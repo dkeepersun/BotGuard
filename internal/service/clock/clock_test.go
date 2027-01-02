@@ -84,27 +84,36 @@ func TestGenerate(t *testing.T) {
 			}
 		}
 		switch {
-		case strings.HasPrefix(p.Prompt, "请依次点击："):
+		case strings.HasPrefix(p.Prompt, "依次点 "):
 			variants["v0"] = true
-		case strings.HasPrefix(p.Prompt, "先点指向 "):
+		case strings.HasPrefix(p.Prompt, "按序点 "):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "按先后顺序找出时间为 "):
+		case strings.HasPrefix(p.Prompt, "先点 "):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "请按顺序点选钟面："):
+		case strings.HasPrefix(p.Prompt, "点钟面："):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
 		}
 		for j, f := range faces {
+			if f.rot != 0 || (f.style != styleArabic && f.style != styleQuarters) {
+				t.Fatalf("seed %d: unexpected face style=%d rot=%v", i, f.style, f.rot)
+			}
 			if !f.t.readable() {
 				t.Fatalf("seed %d: %s has overlapping hands", i, f.t)
 			}
 			if f.x-f.r < 0 || f.y-f.r < 0 || f.x+f.r > Width || f.y+f.r > Height {
 				t.Fatalf("seed %d: clock outside the image", i)
 			}
+			if j < Targets && int(f.t)%60 >= 50 {
+				t.Fatalf("seed %d: target %s uses :50/:55 wrap-prone minute", i, f.t)
+			}
 			for k, g := range faces {
-				if k != j && apart(f.t, g.t) < 5 {
-					t.Fatalf("seed %d: two clocks show %s and %s", i, f.t, g.t)
+				if k != j && apart(f.t, g.t) < 15 {
+					t.Fatalf("seed %d: two clocks too close (<15m): %s and %s", i, f.t, g.t)
+				}
+				if j >= Targets && k < Targets && apart(f.t, g.t) == 60 {
+					t.Fatalf("seed %d: decoy %s is same-minute ±1h from target %s", i, f.t, g.t)
 				}
 			}
 		}

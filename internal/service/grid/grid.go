@@ -79,6 +79,13 @@ func Equal(a, b []int) bool { return slices.Equal(a, b) }
 // Check validates an answer: the clicks must leave exactly the answer cells
 // selected, and pass click.Rhythm. input is the pointer type.
 func Check(p Puzzle, clicks [][3]float64, movesBetween []int, input string) string {
+	return CheckRound(p, clicks, movesBetween, input, 1)
+}
+
+// CheckRound is Check aware of L4 step-up round index: on Round 2+ 1-click
+// grid challenges (e.g. single-cell mirror), a target cell may appear directly
+// underneath the resting cursor so movesBetween[0] >= 0 is permitted.
+func CheckRound(p Puzzle, clicks [][3]float64, movesBetween []int, input string, round int) string {
 	if len(clicks) == 0 || len(clicks) > MaxClicks {
 		return click.ReasonCount
 	}
@@ -89,7 +96,7 @@ func Check(p Puzzle, clicks [][3]float64, movesBetween []int, input string) stri
 	if !Equal(cells, p.Answer) {
 		return ReasonSelection
 	}
-	return click.Rhythm(clicks, movesBetween, input)
+	return click.RhythmRound(clicks, movesBetween, input, round)
 }
 
 // FittsSuspicious checks downsampled pointer path telemetry for a multi-cell

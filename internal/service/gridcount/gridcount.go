@@ -15,6 +15,7 @@ import (
 	"image/color"
 	"math"
 	"math/rand/v2"
+	"unicode/utf8"
 
 	"github.com/dkeepersun/BotGuard/internal/service/click"
 	"github.com/dkeepersun/BotGuard/internal/service/grid"
@@ -25,11 +26,10 @@ import (
 const (
 	Width  = 320
 	Height = 200
-	Rows   = 3
+	Rows   = 2
 	Cols   = 3
-	// maxItems is the most shapes one cell holds; with radius ≤ 10 and the
-	// gaps between them, more would crowd a 106×66 cell.
-	maxItems = 7
+	// maxItems caps total shapes per 106×100 cell at 4 (instant subitizing).
+	maxItems = 4
 )
 
 // shapes are the kinds a prompt can count; each stays recognisable when
@@ -37,8 +37,8 @@ const (
 // diamonds).
 // names translates the shape names (Traditional Chinese, English singular).
 var names = map[string]struct{ tw, en string }{
-	"圆形": {"圓形", "circle"}, "三角形": {"三角形", "triangle"}, "正方形": {"正方形", "square"},
-	"五角星": {"五角星", "star"}, "十字": {"十字", "cross"},
+	"圆": {"圓", "circle"}, "三角": {"三角", "triangle"}, "方块": {"方塊", "square"},
+	"星": {"星", "star"}, "十字": {"十字", "cross"},
 }
 
 var (
@@ -62,15 +62,15 @@ var shapes = []struct {
 	inside func(x, y float64) bool // unit coordinates, centred
 	spin   float64                 // largest rotation, radians
 }{
-	{"圆形", func(x, y float64) bool { return x*x+y*y <= 1 }, 0},
-	{"三角形", func(x, y float64) bool {
+	{"圆", func(x, y float64) bool { return x*x+y*y <= 1 }, 0},
+	{"三角", func(x, y float64) bool {
 		return imagegen.InPolygon(x, y, triPts)
 	}, math.Pi},
-	{"正方形", func(x, y float64) bool { return math.Abs(x) <= 0.8 && math.Abs(y) <= 0.8 }, 0.25},
-	{"五角星", star, math.Pi},
+	{"方块", func(x, y float64) bool { return math.Abs(x) <= 0.8 && math.Abs(y) <= 0.8 }, 0.18},
+	{"星", star, math.Pi},
 	{"十字", func(x, y float64) bool {
 		return math.Abs(x) <= 0.32 && math.Abs(y) <= 1 || math.Abs(y) <= 0.32 && math.Abs(x) <= 1
-	}, math.Pi / 4},
+	}, 0.18},
 }
 
 func star(x, y float64) bool {
@@ -85,7 +85,7 @@ type item struct {
 }
 
 // counts plans how many target shapes each cell holds: k cells with n, the
-// rest preferring n±1.
+// rest preferring n±1 within [0, maxItems].
 func counts(r *rand.Rand, n, k int) []int {
 	out := make([]int, Rows*Cols)
 	cells := r.Perm(Rows * Cols)
@@ -96,16 +96,16 @@ func counts(r *rand.Rand, n, k int) []int {
 		}
 		var near []int
 		for _, v := range []int{n - 1, n + 1} {
-			if v >= 0 && v <= 6 {
+			if v >= 0 && v <= maxItems {
 				near = append(near, v)
 			}
 		}
-		if r.IntN(3) > 0 {
+		if r.IntN(8) > 0 {
 			out[c] = near[r.IntN(len(near))]
 			continue
 		}
 		for {
-			v := r.IntN(7)
+			v := r.IntN(maxItems + 1)
 			if v != n {
 				out[c] = v
 				break
@@ -116,12 +116,19 @@ func counts(r *rand.Rand, n, k int) []int {
 }
 
 // fill places want shapes of the target kind and some others in one cell
-// without overlap; false when the cell is too crowded.
+// (total <= maxItems = 4) without overlap; false when the cell is too crowded.
 func fill(r *rand.Rand, cell int, target, want int) ([]item, bool) {
 	x0, y0, x1, y1 := grid.Cell(Width, Height, Rows, Cols, cell)
-	others := min(maxItems-want, 1+r.IntN(3))
+	rem := maxItems - want
+	others := 0
 	if want == 0 {
-		others = 2 + r.IntN(3)
+		others = 2 + r.IntN(3) // 2..4
+	} else if rem > 0 {
+		lo := 0
+		if rem >= 2 {
+			lo = 1
+		}
+		others = lo + r.IntN(rem-lo+1)
 	}
 	var placed []click.Target
 	var items []item
@@ -133,12 +140,12 @@ func fill(r *rand.Rand, cell int, target, want int) ([]item, bool) {
 				kind++
 			}
 		}
-		rad := 7.5 + r.Float64()*2.5
+		rad := 10.0 + r.Float64()*2.8
 		found := false
 		for try := 0; try < 200; try++ {
-			x := x0 + 3 + rad + r.Float64()*(x1-x0-6-2*rad)
-			y := y0 + 3 + rad + r.Float64()*(y1-y0-6-2*rad)
-			if !click.Overlaps(placed, x, y, rad, 3) {
+			x := x0 + 4 + rad + r.Float64()*(x1-x0-8-2*rad)
+			y := y0 + 4 + rad + r.Float64()*(y1-y0-8-2*rad)
+			if !click.Overlaps(placed, x, y, rad, 4) {
 				placed = append(placed, click.Target{X: x, Y: y, R: rad})
 				items = append(items, item{shape: kind, x: x, y: y, r: rad, rot: (r.Float64()*2 - 1) * shapes[kind].spin,
 					fill: imagegen.HSV(r.Float64()*360, 0.55+r.Float64()*0.35, 0.55+r.Float64()*0.35)})
@@ -163,8 +170,11 @@ func Generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, error) {
 func generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, [][]item, error) {
 	for attempt := 0; attempt < 50; attempt++ {
 		target := r.IntN(len(shapes))
-		n := 2 + r.IntN(4)
-		k := 2 + r.IntN(3)
+		n := 2 + r.IntN(2) // locked to 2 or 3
+		k := 2
+		if r.IntN(4) == 0 {
+			k = 3
+		}
 		plan := counts(r, n, k)
 		cells := make([][]item, len(plan))
 		ok := true
@@ -187,7 +197,7 @@ func generate(r *rand.Rand, src imagegen.Source) (grid.Puzzle, [][]item, error) 
 		white := color.RGBA{255, 255, 255, 255}
 		for y := 0; y < Height; y++ {
 			for x := 0; x < Width; x++ {
-				imagegen.Blend(bg, x, y, white, 0.42)
+				imagegen.Blend(bg, x, y, white, 0.55)
 			}
 		}
 		imagegen.Clutter(r, bg, false)
@@ -217,34 +227,59 @@ func gridCountPrompt(variant, n int, cnShape string) prompt.Text {
 	if n == 1 {
 		plural = name.en
 	}
+	twoRune := utf8.RuneCountInString(cnShape) >= 2
 	switch variant % 4 {
 	case 1:
+		if twoRune {
+			return prompt.Text{
+				prompt.ZhCN: fmt.Sprintf("点有%d个%s的格", n, cnShape),
+				prompt.ZhTW: fmt.Sprintf("點有%d個%s的格", n, name.tw),
+				prompt.En:   fmt.Sprintf("Tap cells with %d %s", n, plural),
+			}
+		}
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("找出刚好含 %d 个%s的全部方格", n, cnShape),
-			prompt.ZhTW: fmt.Sprintf("找出剛好含 %d 個%s的全部方格", n, name.tw),
-			prompt.En:   fmt.Sprintf("Find all grid squares containing precisely %d %s", n, plural),
+			prompt.ZhCN: fmt.Sprintf("点有%d个%s的格子", n, cnShape),
+			prompt.ZhTW: fmt.Sprintf("點有%d個%s的格子", n, name.tw),
+			prompt.En:   fmt.Sprintf("Tap cells with %d %s", n, plural),
 		}
 	case 2:
+		if twoRune {
+			return prompt.Text{
+				prompt.ZhCN: fmt.Sprintf("选%d个%s的格子", n, cnShape),
+				prompt.ZhTW: fmt.Sprintf("選%d個%s的格子", n, name.tw),
+				prompt.En:   fmt.Sprintf("Pick tiles with %d %s", n, plural),
+			}
+		}
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("把正好有 %d 个%s的格子都选出来", n, cnShape),
-			prompt.ZhTW: fmt.Sprintf("把正好有 %d 個%s的格子都選出來", n, name.tw),
-			prompt.En:   fmt.Sprintf("Pick all the tiles that have an exact count of %d %s", n, plural),
+			prompt.ZhCN: fmt.Sprintf("选正好%d个%s的格", n, cnShape),
+			prompt.ZhTW: fmt.Sprintf("選正好%d個%s的格", n, name.tw),
+			prompt.En:   fmt.Sprintf("Pick tiles with %d %s", n, plural),
 		}
 	case 3:
-		en := fmt.Sprintf("Mark every square where %s appear %d times in total", plural, n)
-		if n == 1 {
-			en = fmt.Sprintf("Mark every square where a %s appears 1 time in total", name.en)
+		if twoRune {
+			return prompt.Text{
+				prompt.ZhCN: fmt.Sprintf("找%d个%s的方格", n, cnShape),
+				prompt.ZhTW: fmt.Sprintf("找%d個%s的方格", n, name.tw),
+				prompt.En:   fmt.Sprintf("Find squares with %d %s", n, plural),
+			}
 		}
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请勾选图中%s数量恰好为 %d 的所有方格", cnShape, n),
-			prompt.ZhTW: fmt.Sprintf("請勾選圖中%s數量恰好為 %d 的所有方格", name.tw, n),
-			prompt.En:   en,
+			prompt.ZhCN: fmt.Sprintf("找出%d个%s的方格", n, cnShape),
+			prompt.ZhTW: fmt.Sprintf("找出%d個%s的方格", n, name.tw),
+			prompt.En:   fmt.Sprintf("Find squares with %d %s", n, plural),
 		}
 	default:
+		if twoRune {
+			return prompt.Text{
+				prompt.ZhCN: fmt.Sprintf("选含%d个%s的格", n, cnShape),
+				prompt.ZhTW: fmt.Sprintf("選含%d個%s的格", n, name.tw),
+				prompt.En:   fmt.Sprintf("Select cells with %d %s", n, plural),
+			}
+		}
 		return prompt.Text{
-			prompt.ZhCN: fmt.Sprintf("请选出所有恰好有 %d 个%s的格子", n, cnShape),
-			prompt.ZhTW: fmt.Sprintf("請選出所有恰好有 %d 個%s的格子", n, name.tw),
-			prompt.En:   fmt.Sprintf("Select every cell with exactly %d %s", n, plural),
+			prompt.ZhCN: fmt.Sprintf("选含%d个%s的格子", n, cnShape),
+			prompt.ZhTW: fmt.Sprintf("選含%d個%s的格子", n, name.tw),
+			prompt.En:   fmt.Sprintf("Select cells with %d %s", n, plural),
 		}
 	}
 }

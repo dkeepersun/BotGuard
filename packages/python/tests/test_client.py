@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from botguard import (
     MIN_TIMEOUT,
+    REASON_EXACT_IP_CHANGED,
     REASON_INTENT_MISMATCH,
     REASON_IP_CHANGED,
     REASON_ORIGIN_NOT_ALLOWED,
@@ -623,7 +624,9 @@ class BotGuardClientTests(unittest.TestCase):
         self.assertEqual(query_only.reason, REASON_TOKEN_INVALID)
 
         # reject_ip_change
-        for ip_reason in (REASON_IP_CHANGED, REASON_VERIFY_IP_CHANGED):
+        self.assertEqual(REASON_EXACT_IP_CHANGED, "EXACT_IP_CHANGED")
+        self.assertEqual(VerifyResult.EXACT_IP_CHANGED, "EXACT_IP_CHANGED")
+        for ip_reason in (REASON_IP_CHANGED, REASON_EXACT_IP_CHANGED, REASON_VERIFY_IP_CHANGED):
             ip_gw = self.start_gateway(
                 lambda _n, b, r=ip_reason: (200, {}, pass_envelope(b, risk_reasons=[r]))
             )

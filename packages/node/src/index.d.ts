@@ -28,6 +28,7 @@ export const STEP_UP_DEGRADED: 'STEP_UP_DEGRADED';
 export const STEP_UP_HIGH_RISK: 'STEP_UP_HIGH_RISK';
 
 export const REASON_IP_CHANGED: 'IP_CHANGED';
+export const REASON_EXACT_IP_CHANGED: 'EXACT_IP_CHANGED';
 export const REASON_VERIFY_IP_CHANGED: 'VERIFY_IP_CHANGED';
 
 export const KIND_FALLBACK: 'fallback';
@@ -152,6 +153,7 @@ export class VerifyResult {
   static readonly STEP_UP_DEGRADED: typeof STEP_UP_DEGRADED;
   static readonly STEP_UP_HIGH_RISK: typeof STEP_UP_HIGH_RISK;
   static readonly IP_CHANGED: typeof REASON_IP_CHANGED;
+  static readonly EXACT_IP_CHANGED: typeof REASON_EXACT_IP_CHANGED;
   static readonly VERIFY_IP_CHANGED: typeof REASON_VERIFY_IP_CHANGED;
 
   readonly passed: boolean;

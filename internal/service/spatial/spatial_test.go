@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Every question names a unique shape whose neighbour in that direction is
@@ -38,6 +39,15 @@ func TestQuestionsAreUnambiguous(t *testing.T) {
 			if n != 1 {
 				t.Fatalf("seed %d: %s is not unique", seed, a.name(prompt.ZhCN))
 			}
+			for k := 2; ; k++ {
+				nc, nr := a.col+k*q.dir.dc, a.row+k*q.dir.dr
+				if nc < 0 || nc >= cols || nr < 0 || nr >= rows {
+					break
+				}
+				if seen[[2]int{nc, nr}] {
+					t.Fatalf("seed %d: ray behind target (%d,%d) occupied at (%d,%d)", seed, b.col, b.row, nc, nr)
+				}
+			}
 		}
 	}
 }
@@ -62,14 +72,20 @@ func TestGenerate(t *testing.T) {
 				t.Fatalf("seed %d: English prompt %q contains Han", seed, p.Prompts[prompt.En])
 			}
 		}
+		if utf8.RuneCountInString(p.Prompt) > 12 {
+			t.Fatalf("seed %d: spatial prompt %q exceeds 12 runes (%d)", seed, p.Prompt, utf8.RuneCountInString(p.Prompt))
+		}
+		if !strings.Contains(p.Prompt, "邻") {
+			t.Fatalf("seed %d: spatial prompt %q degraded to truncated single-char direction", seed, p.Prompt)
+		}
 		switch {
-		case strings.HasPrefix(p.Prompt, "依次点击：") && strings.Contains(p.Prompt, "紧挨着的图形"):
+		case strings.HasPrefix(p.Prompt, "点") && strings.Contains(p.Prompt, "→"):
 			variants["v0"] = true
-		case strings.HasPrefix(p.Prompt, "先点击") && strings.Contains(p.Prompt, "相邻的那个图形"):
+		case strings.HasPrefix(p.Prompt, "先") && strings.Contains(p.Prompt, "→"):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "请按顺序点选：1)") && strings.Contains(p.Prompt, "紧靠"):
+		case strings.HasPrefix(p.Prompt, "选") && strings.Contains(p.Prompt, "→"):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "按先后顺序找出：") && strings.Contains(p.Prompt, "紧邻处的图形"):
+		case strings.HasPrefix(p.Prompt, "找") && strings.Contains(p.Prompt, "→"):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", seed, p.Prompt)

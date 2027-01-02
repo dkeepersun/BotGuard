@@ -42,11 +42,16 @@ const (
 
 // Network-change risk reasons. ReasonIPChanged means the solve came from a
 // different network prefix (IPv4 /24, IPv6 /48) than issue;
+// ReasonExactIPChanged means the exact IP bucket (IPv4 /32, IPv6 /64) changed
+// within the same prefix between issue, solve, or verify;
 // ReasonVerifyIPChanged means VerifyRequest.ClientIP is in a different
-// network prefix than solve. When RejectIPChange is enabled on a Guard,
-// ReasonVerifyIPChanged is also used as Result.Reason on rejection.
+// network prefix than solve (or the gateway rejected the token directly when
+// reject_exact_ip_change is enabled on the action). When RejectIPChange is
+// enabled on a Guard, ReasonVerifyIPChanged is also used as Result.Reason on
+// rejection.
 const (
 	ReasonIPChanged       = "IP_CHANGED"
+	ReasonExactIPChanged  = "EXACT_IP_CHANGED"
 	ReasonVerifyIPChanged = "VERIFY_IP_CHANGED"
 )
 
@@ -145,13 +150,15 @@ func IsStepUp(reason string) bool {
 }
 
 // IPChanged reports whether a passed token switched network prefixes
-// (IPv4 /24, IPv6 /48) between issue and solve (ReasonIPChanged) or between
-// solve and verify (ReasonVerifyIPChanged, when VerifyRequest.ClientIP was
-// provided). StepUp leaves this off by default because mobile visitors may
-// switch between Wi-Fi and cellular; check it explicitly or enable
+// (IPv4 /24, IPv6 /48) or exact IP buckets (IPv4 /32, IPv6 /64) between issue,
+// solve, and verify (ReasonIPChanged, ReasonExactIPChanged, or
+// ReasonVerifyIPChanged). StepUp leaves this off by default because mobile
+// visitors may switch between Wi-Fi and cellular; check it explicitly or enable
 // RejectIPChange on Guard.
 func (r *Result) IPChanged() bool {
-	return r.Passed && (slices.Contains(r.RiskReasons, ReasonVerifyIPChanged) || slices.Contains(r.RiskReasons, ReasonIPChanged))
+	return r.Passed && (slices.Contains(r.RiskReasons, ReasonVerifyIPChanged) ||
+		slices.Contains(r.RiskReasons, ReasonIPChanged) ||
+		slices.Contains(r.RiskReasons, ReasonExactIPChanged))
 }
 
 // CallerError is a mistake the caller has to fix in code or configuration:

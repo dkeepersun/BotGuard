@@ -19,15 +19,17 @@ const (
 )
 
 type SnapshotAction struct {
-	Action         string   `json:"action"`
-	Enabled        bool     `json:"enabled"`
-	Mode           string   `json:"mode"`
-	Kinds          []string `json:"kinds"`
-	ClientSelect   bool     `json:"client_select"`
-	Puzzles        int      `json:"puzzles"`
-	Difficulty     uint64   `json:"difficulty"`
-	RequireIntent  bool     `json:"require_intent"`
-	DurableConsume bool     `json:"durable_consume"`
+	Action              string   `json:"action"`
+	Enabled             bool     `json:"enabled"`
+	Mode                string   `json:"mode"`
+	Kinds               []string `json:"kinds"`
+	ClientSelect        bool     `json:"client_select"`
+	Puzzles             int      `json:"puzzles"`
+	Difficulty          uint64   `json:"difficulty"`
+	RequireIntent       bool     `json:"require_intent"`
+	DurableConsume      bool     `json:"durable_consume"`
+	SecurityLevel       string   `json:"security_level,omitempty"`
+	RejectExactIPChange bool     `json:"reject_exact_ip_change,omitempty"`
 }
 
 type SnapshotListEntry struct {
@@ -92,22 +94,24 @@ func captureSnapshotJSON(ctx context.Context, s sqlx.Session, app snapshotAppRow
 	}
 	var actRows []ActionDetail
 	if err := s.QueryRowsCtx(ctx, &actRows,
-		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume FROM botguard_app_action WHERE app_id = ? ORDER BY action",
+		"SELECT action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume, security_level, reject_exact_ip_change FROM botguard_app_action WHERE app_id = ? ORDER BY action",
 		app.ID); err != nil {
 		return "", err
 	}
 	actions := make([]SnapshotAction, 0, len(actRows))
 	for _, a := range actRows {
 		actions = append(actions, SnapshotAction{
-			Action:         a.Action,
-			Enabled:        a.Enabled,
-			Mode:           a.Mode,
-			Kinds:          ParseKinds(a.Kinds),
-			ClientSelect:   a.Client,
-			Puzzles:        a.Puzzles,
-			Difficulty:     a.Difficulty,
-			RequireIntent:  a.RequireIntent,
-			DurableConsume: a.DurableConsume,
+			Action:              a.Action,
+			Enabled:             a.Enabled,
+			Mode:                a.Mode,
+			Kinds:               ParseKinds(a.Kinds),
+			ClientSelect:        a.Client,
+			Puzzles:             a.Puzzles,
+			Difficulty:          a.Difficulty,
+			RequireIntent:       a.RequireIntent,
+			DurableConsume:      a.DurableConsume,
+			SecurityLevel:       domain.NormalizeSecurityLevel(a.SecurityLevel),
+			RejectExactIPChange: a.RejectExactIPChange,
 		})
 	}
 	var listRows []ListEntryDetail
@@ -284,6 +288,11 @@ func validateSnapshotData(d *PolicySnapshotData) error {
 		if !domain.ValidAction(a.Action) || !domain.ValidMode(a.Mode) || a.Puzzles < 1 || a.Difficulty < 1 {
 			return fmt.Errorf("invalid snapshot action %q", a.Action)
 		}
+		if a.SecurityLevel == "" {
+			a.SecurityLevel = domain.SecurityStandard
+		} else if !domain.ValidSecurityLevel(a.SecurityLevel) {
+			return fmt.Errorf("invalid snapshot action security_level %q", a.SecurityLevel)
+		}
 		a.Kinds = ParseKinds(strings.Join(a.Kinds, ","))
 	}
 	for i := range d.IPList {
@@ -366,9 +375,9 @@ func (r *AppAdmin) RollbackPolicySnapshot(ctx context.Context, appKey string, sn
 		}
 		for _, a := range data.Actions {
 			if _, err := s.ExecCtx(ctx,
-				`INSERT INTO botguard_app_action (app_id, action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				app.ID, a.Action, a.Enabled, a.Mode, strings.Join(a.Kinds, ","), a.ClientSelect, a.Puzzles, a.Difficulty, a.RequireIntent, a.DurableConsume); err != nil {
+				`INSERT INTO botguard_app_action (app_id, action, enabled, challenge_mode, challenge_kinds, client_select, pow_puzzles, pow_difficulty, require_intent, durable_consume, security_level, reject_exact_ip_change)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				app.ID, a.Action, a.Enabled, a.Mode, strings.Join(a.Kinds, ","), a.ClientSelect, a.Puzzles, a.Difficulty, a.RequireIntent, a.DurableConsume, domain.NormalizeSecurityLevel(a.SecurityLevel), a.RejectExactIPChange); err != nil {
 				return err
 			}
 		}

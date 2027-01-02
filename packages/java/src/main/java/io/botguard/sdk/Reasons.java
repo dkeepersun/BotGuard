@@ -17,6 +17,7 @@ public final class Reasons {
     public static final String INTENT_MISMATCH = "INTENT_MISMATCH";
 
     public static final String IP_CHANGED = "IP_CHANGED";
+    public static final String EXACT_IP_CHANGED = "EXACT_IP_CHANGED";
     public static final String VERIFY_IP_CHANGED = "VERIFY_IP_CHANGED";
     public static final String CAPACITY_DEGRADED = "CAPACITY_DEGRADED";
 

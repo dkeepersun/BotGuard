@@ -35,11 +35,11 @@ const (
 )
 
 var kindNames = map[kind]prompt.Text{
-	triangle: {prompt.ZhCN: "三角形", prompt.ZhTW: "三角形", prompt.En: "triangle"},
+	triangle: {prompt.ZhCN: "三角", prompt.ZhTW: "三角", prompt.En: "triangle"},
 	pentagon: {prompt.ZhCN: "五边形", prompt.ZhTW: "五邊形", prompt.En: "pentagon"},
 	hexagon:  {prompt.ZhCN: "六边形", prompt.ZhTW: "六邊形", prompt.En: "hexagon"},
 	circle:   {prompt.ZhCN: "圆", prompt.ZhTW: "圓", prompt.En: "circle"},
-	star:     {prompt.ZhCN: "五角星", prompt.ZhTW: "五角星", prompt.En: "star"},
+	star:     {prompt.ZhCN: "星", prompt.ZhTW: "星", prompt.En: "star"},
 }
 
 type namedColor struct {
@@ -49,11 +49,11 @@ type namedColor struct {
 
 // Five colours people can name without hesitation.
 var palette = []namedColor{
-	{prompt.Text{prompt.ZhCN: "红色", prompt.ZhTW: "紅色", prompt.En: "red"}, color.RGBA{220, 50, 55, 255}},
-	{prompt.Text{prompt.ZhCN: "蓝色", prompt.ZhTW: "藍色", prompt.En: "blue"}, color.RGBA{45, 95, 215, 255}},
-	{prompt.Text{prompt.ZhCN: "绿色", prompt.ZhTW: "綠色", prompt.En: "green"}, color.RGBA{35, 150, 85, 255}},
-	{prompt.Text{prompt.ZhCN: "黄色", prompt.ZhTW: "黃色", prompt.En: "yellow"}, color.RGBA{240, 190, 0, 255}},
-	{prompt.Text{prompt.ZhCN: "紫色", prompt.ZhTW: "紫色", prompt.En: "purple"}, color.RGBA{135, 70, 190, 255}},
+	{prompt.Text{prompt.ZhCN: "红", prompt.ZhTW: "紅", prompt.En: "red"}, color.RGBA{220, 50, 55, 255}},
+	{prompt.Text{prompt.ZhCN: "蓝", prompt.ZhTW: "藍", prompt.En: "blue"}, color.RGBA{45, 95, 215, 255}},
+	{prompt.Text{prompt.ZhCN: "绿", prompt.ZhTW: "綠", prompt.En: "green"}, color.RGBA{35, 150, 85, 255}},
+	{prompt.Text{prompt.ZhCN: "黄", prompt.ZhTW: "黃", prompt.En: "yellow"}, color.RGBA{240, 190, 0, 255}},
+	{prompt.Text{prompt.ZhCN: "紫", prompt.ZhTW: "紫", prompt.En: "purple"}, color.RGBA{135, 70, 190, 255}},
 }
 
 type object struct {
@@ -69,11 +69,11 @@ type object struct {
 // desc lists the ways to name o, shortest first, in every language.
 func (o object) desc() []prompt.Text {
 	if o.kind == dice {
-		dots := fmt.Sprintf("the square with %d dots", o.dots)
+		dots := fmt.Sprintf("the %d-dot square", o.dots)
 		if o.dots == 1 {
-			dots = "the square with 1 dot"
+			dots = "the 1-dot square"
 		}
-		return []prompt.Text{{prompt.ZhCN: fmt.Sprintf("有 %d 个点的方块", o.dots), prompt.ZhTW: fmt.Sprintf("有 %d 個點的方塊", o.dots), prompt.En: dots}}
+		return []prompt.Text{{prompt.ZhCN: fmt.Sprintf("%d点方块", o.dots), prompt.ZhTW: fmt.Sprintf("%d點方塊", o.dots), prompt.En: dots}}
 	}
 	k := kindNames[o.kind]
 	size := prompt.Text{prompt.ZhCN: "小", prompt.ZhTW: "小", prompt.En: "small"}
@@ -81,7 +81,7 @@ func (o object) desc() []prompt.Text {
 		size = prompt.Text{prompt.ZhCN: "大", prompt.ZhTW: "大", prompt.En: "large"}
 	}
 	of := func(adj prompt.Text) prompt.Text {
-		return prompt.Text{prompt.ZhCN: adj[prompt.ZhCN] + "的" + k[prompt.ZhCN], prompt.ZhTW: adj[prompt.ZhTW] + "的" + k[prompt.ZhTW],
+		return prompt.Text{prompt.ZhCN: adj[prompt.ZhCN] + k[prompt.ZhCN], prompt.ZhTW: adj[prompt.ZhTW] + k[prompt.ZhTW],
 			prompt.En: "the " + adj[prompt.En] + " " + k[prompt.En]}
 	}
 	bare := prompt.Text{prompt.ZhCN: k[prompt.ZhCN], prompt.ZhTW: k[prompt.ZhTW], prompt.En: "the " + k[prompt.En]}
@@ -115,23 +115,26 @@ func pick[T any](r *rand.Rand, s []T) T { return s[r.IntN(len(s))] }
 
 func plan(r *rand.Rand) []object {
 	var kinds []kind
-	// Near-miss pairs force counting: two dice one dot apart, and two
-	// polygons one side apart.
-	d := 1 + r.IntN(5)
-	kinds = append(kinds, dice, dice)
-	if r.IntN(2) == 0 {
-		kinds = append(kinds, pentagon, hexagon)
-	} else {
-		kinds = append(kinds, triangle, pick(r, []kind{pentagon, hexagon}))
-	}
-	for n := 3 + r.IntN(3); n > 0; n-- {
-		kinds = append(kinds, pick(r, []kind{triangle, pentagon, hexagon, circle, star, dice}))
+	// Subitizing range (1..4 pips) keeps human recognition instant while still
+	// forcing exact dot discrimination against a d / d+1 near-miss pair;
+	// pentagon and hexagon never share the same board so humans never have to
+	// count polygon edges.
+	d := 1 + r.IntN(3)
+	poly := pick(r, []kind{pentagon, hexagon})
+	kinds = append(kinds, dice, dice, triangle, poly)
+	pool := []kind{triangle, poly, circle, star, dice}
+	for n := 2 + r.IntN(2); n > 0; n-- {
+		kinds = append(kinds, pick(r, pool))
 	}
 	objs := make([]object, len(kinds))
 	for i, k := range kinds {
-		objs[i] = object{kind: k, color: pick(r, palette), big: r.IntN(2) == 0, rot: r.Float64() * 2 * math.Pi}
+		rot := r.Float64() * 2 * math.Pi
 		if k == dice {
-			objs[i].dots = 1 + r.IntN(6)
+			rot = (r.Float64()*2 - 1) * (15.0 * math.Pi / 180.0)
+		}
+		objs[i] = object{kind: k, color: pick(r, palette), big: r.IntN(2) == 0, rot: rot}
+		if k == dice {
+			objs[i].dots = 1 + r.IntN(4)
 		}
 	}
 	objs[0].dots, objs[1].dots = d, d+1
@@ -142,14 +145,14 @@ func plan(r *rand.Rand) []object {
 func place(r *rand.Rand, objs []object) bool {
 	var placed []click.Target
 	for i := range objs {
-		radius := 13 + r.Float64()*3
+		radius := 11.8 + r.Float64()*1.5
 		if objs[i].big {
-			radius = 21 + r.Float64()*4
+			radius = 22.2 + r.Float64()*2.6
 		}
 		if objs[i].kind == dice {
 			// Dice carry no size description, and their pips must stay
 			// countable on a phone: always draw them large.
-			radius = 20 + r.Float64()*4
+			radius = 20.5 + r.Float64()*3.5
 		}
 		ok := false
 		for try := 0; try < 200; try++ {
@@ -234,7 +237,9 @@ func draw(img *image.RGBA, o object) {
 			return dx*dx+dy*dy <= ir2
 		})
 	case dice:
-		// A square inscribed in the bounding circle, with white pips.
+		// A square inscribed in the bounding circle, with high-contrast pips:
+		// bright dice faces (e.g. yellow) use deep charcoal pips (WCAG > 10:1),
+		// while darker faces use crisp white pips ringed by a 1.2 px charcoal rim.
 		sq := o
 		sq.rot = o.rot + math.Pi/4
 		poly(func(s float64) [][2]float64 { return regular(sq, 4, s) })
@@ -242,19 +247,35 @@ func draw(img *image.RGBA, o object) {
 		sin, cos := math.Sincos(o.rot)
 		pipR := math.Max(3, half*0.22)
 		pipR2 := pipR * pipR
+		ringR2 := (pipR + 1.2) * (pipR + 1.2)
+		charcoal := color.RGBA{18, 20, 26, 255}
+		brightFace := imagegen.Luma(o.color.c) >= 145
 		for _, p := range pips[o.dots] {
 			px, py := p[0]*half, p[1]*half
 			cx, cy := o.x+px*cos-py*sin, o.y+px*sin+py*cos
-			imagegen.FillShape(img, int(cx-pipR-1), int(cy-pipR-1), int(cx+pipR)+2, int(cy+pipR)+2, color.RGBA{255, 255, 255, 255}, 1,
-				func(x, y float64) bool {
-					dx, dy := x-cx, y-cy
-					return dx*dx+dy*dy <= pipR2
-				})
+			if brightFace {
+				imagegen.FillShape(img, int(cx-pipR-2), int(cy-pipR-2), int(cx+pipR)+3, int(cy+pipR)+3, charcoal, 1,
+					func(x, y float64) bool {
+						dx, dy := x-cx, y-cy
+						return dx*dx+dy*dy <= pipR2
+					})
+			} else {
+				imagegen.FillShape(img, int(cx-pipR-3), int(cy-pipR-3), int(cx+pipR)+4, int(cy+pipR)+4, charcoal, 0.92,
+					func(x, y float64) bool {
+						dx, dy := x-cx, y-cy
+						return dx*dx+dy*dy <= ringR2
+					})
+				imagegen.FillShape(img, int(cx-pipR-2), int(cy-pipR-2), int(cx+pipR)+3, int(cy+pipR)+3, color.RGBA{255, 255, 255, 255}, 1,
+					func(x, y float64) bool {
+						dx, dy := x-cx, y-cy
+						return dx*dx+dy*dy <= pipR2
+					})
+			}
 		}
 	}
 }
 
-// Generate draws a puzzle with 3 targets (4 a quarter of the time).
+// Generate draws a puzzle with 2 or 3 targets.
 func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 	for attempt := 0; attempt < 50; attempt++ {
 		objs := plan(r)
@@ -269,10 +290,7 @@ func Generate(r *rand.Rand, src imagegen.Source) (click.Puzzle, error) {
 				descs[i] = u
 			}
 		}
-		n := 3
-		if r.IntN(4) == 0 {
-			n = 4
-		}
+		n := 2 + r.IntN(2)
 		if len(candidates) < n {
 			continue
 		}
@@ -318,27 +336,27 @@ func shapePrompt(variant int, words map[string][]string) prompt.Text {
 	switch variant % 4 {
 	case 1:
 		return prompt.Text{
-			prompt.ZhCN: "按顺序依次点选：" + strings.Join(words[prompt.ZhCN], " → "),
-			prompt.ZhTW: "按順序依次點選：" + strings.Join(words[prompt.ZhTW], " → "),
-			prompt.En:   "Select one after another: " + strings.Join(words[prompt.En], " -> "),
+			prompt.ZhCN: "按序点：" + strings.Join(words[prompt.ZhCN], " → "),
+			prompt.ZhTW: "按序點：" + strings.Join(words[prompt.ZhTW], " → "),
+			prompt.En:   "Tap in order: " + strings.Join(words[prompt.En], " -> "),
 		}
 	case 2:
 		return prompt.Text{
-			prompt.ZhCN: "请按下列先后顺序点击图形：" + prompt.Join(prompt.ZhCN, words[prompt.ZhCN]),
-			prompt.ZhTW: "請按下列先後順序點擊圖形：" + prompt.Join(prompt.ZhTW, words[prompt.ZhTW]),
-			prompt.En:   "Tap the shapes in this exact sequence: " + prompt.Join(prompt.En, words[prompt.En]),
+			prompt.ZhCN: "请点击：" + prompt.Join(prompt.ZhCN, words[prompt.ZhCN]),
+			prompt.ZhTW: "請點擊：" + prompt.Join(prompt.ZhTW, words[prompt.ZhTW]),
+			prompt.En:   "Click in sequence: " + prompt.Join(prompt.En, words[prompt.En]),
 		}
 	case 3:
 		return prompt.Text{
-			prompt.ZhCN: "依次找出图中的 " + prompt.Join(prompt.ZhCN, words[prompt.ZhCN]) + " 并点击",
-			prompt.ZhTW: "依次找出圖中的 " + prompt.Join(prompt.ZhTW, words[prompt.ZhTW]) + " 並點擊",
-			prompt.En:   "Find and click from first to last: " + prompt.Join(prompt.En, words[prompt.En]),
+			prompt.ZhCN: "点选：" + strings.Join(words[prompt.ZhCN], " → "),
+			prompt.ZhTW: "點選：" + strings.Join(words[prompt.ZhTW], " → "),
+			prompt.En:   "Select: " + strings.Join(words[prompt.En], " -> "),
 		}
 	default:
 		return prompt.Text{
-			prompt.ZhCN: "请依次点击：" + prompt.Join(prompt.ZhCN, words[prompt.ZhCN]),
-			prompt.ZhTW: "請依次點擊：" + prompt.Join(prompt.ZhTW, words[prompt.ZhTW]),
-			prompt.En:   "Click in order: " + prompt.Join(prompt.En, words[prompt.En]),
+			prompt.ZhCN: "依次点：" + strings.Join(words[prompt.ZhCN], " → "),
+			prompt.ZhTW: "依次點：" + strings.Join(words[prompt.ZhTW], " → "),
+			prompt.En:   "Click in order: " + strings.Join(words[prompt.En], " -> "),
 		}
 	}
 }

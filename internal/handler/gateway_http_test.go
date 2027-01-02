@@ -414,10 +414,10 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 	sdkReq := httptest.NewRequest(http.MethodGet, "/sdk/v1/signals.js", nil)
 	sdkW := httptest.NewRecorder()
 	h.ServeHTTP(sdkW, sdkReq)
-	if sdkW.Code != 200 || sdkW.Header().Get("Cache-Control") != "public, max-age=300" {
+	if sdkW.Code != 200 || sdkW.Header().Get("Cache-Control") != "public, max-age=30" {
 		t.Fatalf("signals.js: %d %v", sdkW.Code, sdkW.Header())
 	}
-	re := regexp.MustCompile(`const SEAL_CONFIG = \{"bucket":"(\d+)","key":"([0-9a-f]{64})"\};`)
+	re := regexp.MustCompile(`const SEAL_CONFIG = \{"bucket":"(\d+)","key":"([0-9a-f]{64})","ts":(\d+)\};`)
 	m := re.FindStringSubmatch(sdkW.Body.String())
 	if m == nil {
 		t.Fatalf("SEAL_CONFIG not injected in /sdk/v1/signals.js")
@@ -427,8 +427,8 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 	cleanSig := risk.Signals{UserAgent: chromeUA, MsToClick: 1800, PointerMovesBeforeClick: 20, PointerType: "mouse"}
 	sealed := sealSignalsHTTP(t, bucket, keyHex, "app_public", "login", cleanSig)
 
-	// 2. Untrusted peer sending X-BG-TLS-Fingerprint=bot is IGNORED.
-	issueAndVerifyReasons := func(remote, xff, tlsFP, secCHUA, verifyClientIP, reqID string) ([]string, int, string) {
+	// 2. Untrusted peer sending X-BG-TLS-Fingerprint=bot and X-BG-ASN-Class=idc is IGNORED.
+	issueAndVerifyReasons := func(remote, xff, tlsFP, asnClass, secCHUA, verifyClientIP, reqID string) ([]string, int, string) {
 		t.Helper()
 		issueBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "action": "login", "signals_sealed": sealed})
 		req := httptest.NewRequest(http.MethodPost, "/v1/challenges", bytes.NewReader(issueBody))
@@ -441,6 +441,9 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 		}
 		if tlsFP != "" {
 			req.Header.Set(HeaderTLSFingerprint, tlsFP)
+		}
+		if asnClass != "" {
+			req.Header.Set(HeaderASNClass, asnClass)
 		}
 		if secCHUA != "" {
 			req.Header.Set("Sec-CH-UA", secCHUA)
@@ -458,6 +461,9 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 		sreq.RemoteAddr = remote
 		if xff != "" {
 			sreq.Header.Set("X-Forwarded-For", xff)
+		}
+		if asnClass != "" {
+			sreq.Header.Set(HeaderASNClass, asnClass)
 		}
 		sreq.Header.Set("Content-Type", "application/json")
 		sreq.Header.Set("Origin", origin)
@@ -482,22 +488,28 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 		return vout.RiskReasons, vw.Code, venv.Code
 	}
 
-	// Untrusted peer (192.0.2.10 not in 10.0.0.0/8) sends X-BG-TLS-Fingerprint: bot -> ignored!
-	reasons, status, _ := issueAndVerifyReasons("192.0.2.10:5000", "", "bot", "", "192.0.2.55", "r-untrusted-fp")
+	// Untrusted peer (192.0.2.10 not in 10.0.0.0/8) sends X-BG-TLS-Fingerprint: bot and X-BG-ASN-Class: idc -> both ignored!
+	reasons, status, _ := issueAndVerifyReasons("192.0.2.10:5000", "", "bot", "idc", "", "192.0.2.10", "r-untrusted-fp")
 	if status != 200 || len(reasons) != 0 {
-		t.Fatalf("untrusted peer TLS header must be ignored and same /24 clean: %d %v", status, reasons)
+		t.Fatalf("untrusted peer TLS/ASN headers must be ignored and same /32 clean: %d %v", status, reasons)
+	}
+	// Same /24 but different /32 on verify reports EXACT_IP_CHANGED (not VERIFY_IP_CHANGED), still ignoring untrusted proxy headers.
+	reasons, status, _ = issueAndVerifyReasons("192.0.2.10:5000", "", "bot", "hosting", "", "192.0.2.55", "r-untrusted-same24")
+	if status != 200 || !slices.Equal(reasons, []string{risk.ReasonExactIPChanged}) {
+		t.Fatalf("expected only EXACT_IP_CHANGED on same-/24 /32 drift from untrusted peer: %d %v", status, reasons)
 	}
 
-	// Trusted proxy (10.0.0.2) forwards JA4 without ALPN + HeadlessChrome Sec-CH-UA, and verify reports different /24!
-	reasons, status, _ = issueAndVerifyReasons("10.0.0.2:5000", "192.0.2.10", "t13d151600_8daaf6152771_b0da82dd1658", `"HeadlessChrome";v="140"`, "203.0.113.9", "r-trusted-fp")
+	// Trusted proxy (10.0.0.2) forwards JA4 without ALPN + structured X-BG-ASN-Class (>64 bytes) + HeadlessChrome Sec-CH-UA, and verify reports different /24!
+	reasons, status, _ = issueAndVerifyReasons("10.0.0.2:5000", "192.0.2.10", "t13d151600_8daaf6152771_b0da82dd1658", "asn=14061;org=DigitalOcean, LLC (New York Region 3);class=datacenter", `"HeadlessChrome";v="140"`, "203.0.113.9", "r-trusted-fp")
 	if status != 200 || !slices.Contains(reasons, risk.ReasonTLSUAMismatch) ||
+		!slices.Contains(reasons, risk.ReasonIDCNetwork) ||
 		!slices.Contains(reasons, risk.ReasonClientHintsMismatch) ||
 		!slices.Contains(reasons, risk.ReasonVerifyIPChanged) {
-		t.Fatalf("expected TLS_UA_MISMATCH, CLIENT_HINTS_MISMATCH, VERIFY_IP_CHANGED: %d %v", status, reasons)
+		t.Fatalf("expected TLS_UA_MISMATCH, IDC_NETWORK, CLIENT_HINTS_MISMATCH, VERIFY_IP_CHANGED: %d %v", status, reasons)
 	}
 
 	// Malformed client_ip on /v1/verify returns 400 INVALID_REQUEST.
-	_, badStatus, badCode := issueAndVerifyReasons("192.0.2.10:5000", "", "", "", "192.0.2.10:8080", "r-bad-client-ip")
+	_, badStatus, badCode := issueAndVerifyReasons("192.0.2.10:5000", "", "", "", "", "192.0.2.10:8080", "r-bad-client-ip")
 	if badStatus != 400 || badCode != "INVALID_REQUEST" {
 		t.Fatalf("malformed client_ip: %d %s", badStatus, badCode)
 	}
@@ -516,21 +528,34 @@ func TestHostedSDKSealingTrustedTLSAndVerifyClientIP(t *testing.T) {
 		patched := strings.Replace(sdkW.Body.String(), "'./spawn.js'", "'./spawn.js'", 1)
 		_ = os.WriteFile(filepath.Join(dir, "signals.mjs"), []byte(patched), 0o600)
 		script := `import { sealSignals } from './signals.mjs';
-const s = await sealSignals({ user_agent: ` + strconv.Quote(chromeUA) + `, ms_to_click: 1900, pointer_moves_before_click: 24, pointer_type: 'mouse', worker_mismatch: true }, 'app_public', 'login');
-process.stdout.write(s || '');`
+const sig = { user_agent: ` + strconv.Quote(chromeUA) + `, ms_to_click: 1900, pointer_moves_before_click: 24, pointer_type: 'mouse', worker_mismatch: true };
+const s1 = await sealSignals(sig, 'app_public', 'login', undefined, { ts: Math.floor(Date.now() / 1000) });
+process.stdout.write(s1 || '');`
 		cmd := exec.Command(node, "--input-type=module", "-e", script)
 		cmd.Dir = dir
 		jsOut, err := cmd.CombinedOutput()
-		if err != nil || !strings.HasPrefix(string(jsOut), "v1."+bucket+".") {
-			t.Fatalf("node sealSignals failed: %v %q", err, string(jsOut))
+		if err != nil || !strings.HasPrefix(string(jsOut), "v2."+bucket+".") {
+			t.Fatalf("node sealSignals v2 failed: %v %q", err, string(jsOut))
 		}
-		jsSealed := string(jsOut)
-		issueBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "action": "login", "signals_sealed": jsSealed})
+		jsSealedIssue := string(jsOut)
+		issueBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "action": "login", "signals_sealed": jsSealedIssue})
 		_, env := call(t, h, http.MethodPost, "/v1/challenges", "application/json", origin, "", string(issueBody))
 		var ch logic.IssueOutput
 		_ = json.Unmarshal(env.Data, &ch)
+
+		// Seal Solve payload with v2 bound to ch.ChallengeID.
+		solveScript := `import { sealSignals } from './signals.mjs';
+const sig = { user_agent: ` + strconv.Quote(chromeUA) + `, ms_to_click: 1900, pointer_moves_before_click: 24, pointer_type: 'mouse', worker_mismatch: true };
+const s2 = await sealSignals(sig, 'app_public', 'login', undefined, { ts: Math.floor(Date.now() / 1000), challengeId: ` + strconv.Quote(ch.ChallengeID) + ` });
+process.stdout.write(s2 || '');`
+		cmd2 := exec.Command(node, "--input-type=module", "-e", solveScript)
+		cmd2.Dir = dir
+		jsOut2, err := cmd2.CombinedOutput()
+		if err != nil || !strings.HasPrefix(string(jsOut2), "v2."+bucket+".") {
+			t.Fatalf("node sealSignals v2 solve failed: %v %q", err, string(jsOut2))
+		}
 		nonces, _ := pow.Solve(ch.Algorithm, ch.ChallengeID, ch.Params)
-		solveBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "challenge": ch.Challenge, "nonces": nonces, "signals_sealed": jsSealed})
+		solveBody, _ := json.Marshal(map[string]any{"app_key": "app_public", "challenge": ch.Challenge, "nonces": nonces, "signals_sealed": string(jsOut2), "step_up": true})
 		_, env = call(t, h, http.MethodPost, "/v1/solutions", "application/json", origin, "", string(solveBody))
 		var sol logic.SolveOutput
 		_ = json.Unmarshal(env.Data, &sol)

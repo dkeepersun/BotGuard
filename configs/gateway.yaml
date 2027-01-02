@@ -112,6 +112,9 @@ RateLimit:
   # does not hold back a tunnel or a proxy pool on one network. 80% of it
   # also counts as IP_HIGH_RATE. Raise it for large NATs. 0 disables.
   ChallengePerPrefixPerMinute: 1200
+  # Challenges per bgi1 intent_hash per minute across all IPs: above this adds
+  # INTENT_HIGH_RATE (+35), above 3x answers 429 RATE_LIMITED. 0 disables.
+  IntentChallengePerMinute: 6
 
 # Risk scoring (docs/challenge-types.md). For adaptive actions, a score >=
 # MediumThreshold draws an interactive kind at random from the action's kinds;
@@ -134,6 +137,15 @@ Risk:
   # answer 429 until the failures age out: past it another challenge is only
   # another guess. 0 disables.
   FailureBlockThreshold: 20
+  # Failed solves across an entire network prefix (/24 or /48) or targeting a
+  # single bgi1 intent_hash within the window before 429. 0 disables.
+  PrefixFailureBlockThreshold: 60
+  IntentFailureBlockThreshold: 10
+  # Consecutive uncompleted interactive challenges from one IP: >= Escalate
+  # adds CHALLENGE_GRINDING (+50) and locks the hardest kind; >= Block answers
+  # 429 and feeds the under-attack detector. 0 disables.
+  GrindingEscalateThreshold: 8
+  GrindingBlockThreshold: 20
   # Kind ladder a page may ask for (levels in /v1/challenges): a failed solve
   # moves the client one tier up, this many passes in a row one tier down;
   # the tier is forgotten this many seconds after the client's last solve.
@@ -194,8 +206,8 @@ PuzzlePool:
   Workers: 0
 
 Slider:
-  Tolerance: 4
+  Tolerance: 7
 
 # Rotate puzzles: allowed angle error (docs/rotate-challenge.md).
 Rotate:
-  ToleranceDegrees: 7
+  ToleranceDegrees: 10

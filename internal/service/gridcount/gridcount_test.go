@@ -9,10 +9,12 @@ import (
 	"github.com/dkeepersun/BotGuard/internal/service/imagegen"
 	"github.com/dkeepersun/BotGuard/internal/service/prompt"
 	"image/jpeg"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 func seeded(n uint64) *rand.Rand {
@@ -53,14 +55,17 @@ func TestGenerate(t *testing.T) {
 				t.Fatalf("seed %d: English prompt %q contains Han", i, p.Prompts[prompt.En])
 			}
 		}
+		if utf8.RuneCountInString(p.Prompt) > 8 {
+			t.Fatalf("seed %d: grid_count prompt %q exceeds 8 runes (%d)", i, p.Prompt, utf8.RuneCountInString(p.Prompt))
+		}
 		switch {
-		case strings.HasPrefix(p.Prompt, "请选出所有恰好有 "):
+		case strings.HasPrefix(p.Prompt, "选含"):
 			variants["v0"] = true
-		case strings.HasPrefix(p.Prompt, "找出刚好含 "):
+		case strings.HasPrefix(p.Prompt, "点有"):
 			variants["v1"] = true
-		case strings.HasPrefix(p.Prompt, "把正好有 "):
+		case strings.HasPrefix(p.Prompt, "选正好") || (strings.HasPrefix(p.Prompt, "选") && !strings.HasPrefix(p.Prompt, "选含")):
 			variants["v2"] = true
-		case strings.HasPrefix(p.Prompt, "请勾选图中"):
+		case strings.HasPrefix(p.Prompt, "找"):
 			variants["v3"] = true
 		default:
 			t.Fatalf("seed %d: unexpected prompt %q", i, p.Prompt)
@@ -78,9 +83,15 @@ func TestGenerate(t *testing.T) {
 		if _, err := fmtSscan(p.Prompt, &n); err != nil {
 			t.Fatalf("seed %d: prompt %q: %v", i, p.Prompt, err)
 		}
+		if n != 2 && n != 3 {
+			t.Fatalf("seed %d: target count %d outside {2, 3}", i, n)
+		}
 		// The answer is exactly the cells holding n of the target shape.
 		var want []int
 		for c, items := range cells {
+			if len(items) > maxItems {
+				t.Fatalf("seed %d: cell %d holds %d items > %d", i, c, len(items), maxItems)
+			}
 			got := 0
 			for _, it := range items {
 				if it.shape == target {
@@ -95,6 +106,9 @@ func TestGenerate(t *testing.T) {
 			x0, y0, x1, y1 := grid.Cell(Width, Height, Rows, Cols, c)
 			var placed []click.Target
 			for _, it := range items {
+				if (shapes[it.shape].name == "十字" || shapes[it.shape].name == "方块") && math.Abs(it.rot) > 0.18+1e-9 {
+					t.Fatalf("seed %d: %s rotation %.3f rad > 0.18", i, shapes[it.shape].name, it.rot)
+				}
 				if it.x-it.r < x0 || it.y-it.r < y0 || it.x+it.r > x1 || it.y+it.r > y1 {
 					t.Fatalf("seed %d: shape leaves cell %d", i, c)
 				}
